@@ -1,0 +1,294 @@
+package com.example.footballpredict.admin.db
+
+import android.content.Context
+import androidx.datastore.preferences.core.MutablePreferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.preferencesDataStore
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.security.MessageDigest
+import java.util.UUID
+
+private val Context.adminSettingsDataStore by preferencesDataStore(name = "unbeaten_admin_settings")
+
+object AdminSettings {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    private val KEY_MATCHWEEK = intPreferencesKey("selected_matchweek")
+    private val KEY_BATCH_ID = stringPreferencesKey("current_batch_id")
+    private val KEY_IS_LOCKED = booleanPreferencesKey("is_matchweek_locked")
+    private val KEY_LOCKED_AT = longPreferencesKey("locked_at_timestamp")
+    private val KEY_ALL_PICKS_SHARED = booleanPreferencesKey("is_all_picks_shared")
+    private val KEY_ADMIN_PASSCODE_HASH = stringPreferencesKey("admin_passcode_hash")
+    private val KEY_MW_STATES_JSON = stringPreferencesKey("matchweek_states_json")
+
+    private data class MatchweekState(
+        val batchId: String,
+        val isLocked: Boolean = false,
+        val lockedAt: Long? = null,
+        val isAllPicksShared: Boolean = false
+    )
+
+    private val mwStates = mutableMapOf<Int, MatchweekState>()
+
+    @Volatile
+    private var appContext: Context? = null
+
+    private val _selectedMatchweek = MutableStateFlow(11)
+    val selectedMatchweek: StateFlow<Int> = _selectedMatchweek.asStateFlow()
+
+    private val _currentBatchId = MutableStateFlow("mw_11_init")
+    val currentBatchId: StateFlow<String> = _currentBatchId.asStateFlow()
+
+    private val _isMatchweekLocked = MutableStateFlow(false)
+    val isMatchweekLocked: StateFlow<Boolean> = _isMatchweekLocked.asStateFlow()
+
+    private val _lockedAtTimestamp = MutableStateFlow<Long?>(null)
+    val lockedAtTimestamp: StateFlow<Long?> = _lockedAtTimestamp.asStateFlow()
+
+    private val _isAllPicksShared = MutableStateFlow(false)
+    val isAllPicksShared: StateFlow<Boolean> = _isAllPicksShared.asStateFlow()
+
+    private val _hasFallbackPasscode = MutableStateFlow(false)
+    val hasFallbackPasscode: StateFlow<Boolean> = _hasFallbackPasscode.asStateFlow()
+
+    @Volatile
+    private var storedPasscodeHash: String? = null
+
+    @Synchronized
+    private fun getOrCreateMwState(mw: Int): MatchweekState {
+        return mwStates.getOrPut(mw) {
+            MatchweekState(batchId = "mw_${mw}_init")
+        }
+    }
+
+    @Synchronized
+    private fun applyStateFlowsForMw(mw: Int) {
+        val state = getOrCreateMwState(mw)
+        _currentBatchId.value = state.batchId
+        _isMatchweekLocked.value = state.isLocked
+        _lockedAtTimestamp.value = state.lockedAt
+        _isAllPicksShared.value = state.isAllPicksShared
+    }
+
+    @Synchronized
+    private fun serializeMwStates(): String {
+        val root = org.json.JSONObject()
+        mwStates.forEach { (mw, st) ->
+            root.put(mw.toString(), org.json.JSONObject().apply {
+                put("batchId", st.batchId)
+                put("isLocked", st.isLocked)
+                put("lockedAt", st.lockedAt ?: 0L)
+                put("isAllPicksShared", st.isAllPicksShared)
+            })
+        }
+        return root.toString()
+    }
+
+    @Synchronized
+    private fun loadMwStatesFromJson(raw: String?) {
+        if (raw.isNullOrBlank()) return
+        runCatching {
+            val root = org.json.JSONObject(raw)
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val mw = k.toIntOrNull() ?: continue
+                val obj = root.optJSONObject(k) ?: continue
+                val lockedAtVal = obj.optLong("lockedAt", 0L).takeIf { it > 0L }
+                mwStates[mw] = MatchweekState(
+                    batchId = obj.optString("batchId", "mw_${mw}_init").ifBlank { "mw_${mw}_init" },
+                    isLocked = obj.optBoolean("isLocked", false),
+                    lockedAt = lockedAtVal,
+                    isAllPicksShared = obj.optBoolean("isAllPicksShared", false)
+                )
+            }
+        }
+    }
+
+    fun init(context: Context) {
+        val ctx = context.applicationContext
+        if (appContext != null) return
+        appContext = ctx
+        scope.launch {
+            runCatching {
+                val prefs = ctx.adminSettingsDataStore.data.first()
+                loadMwStatesFromJson(prefs[KEY_MW_STATES_JSON])
+                val savedMw = prefs[KEY_MATCHWEEK]
+                val activeMw = if (savedMw != null && savedMw >= 1) {
+                    savedMw
+                } else {
+                    com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.getRecommendedNextMatchweek()
+                }
+                _selectedMatchweek.value = activeMw
+                if (!mwStates.containsKey(activeMw)) {
+                    mwStates[activeMw] = MatchweekState(
+                        batchId = prefs[KEY_BATCH_ID]?.takeIf { it.isNotBlank() } ?: "mw_${activeMw}_init",
+                        isLocked = prefs[KEY_IS_LOCKED] ?: false,
+                        lockedAt = prefs[KEY_LOCKED_AT]?.takeIf { it > 0L },
+                        isAllPicksShared = prefs[KEY_ALL_PICKS_SHARED] ?: false
+                    )
+                }
+                applyStateFlowsForMw(activeMw)
+                prefs[KEY_ADMIN_PASSCODE_HASH]?.let {
+                    if (it.isNotBlank()) {
+                        storedPasscodeHash = it
+                        _hasFallbackPasscode.value = true
+                    }
+                }
+            }
+        }
+    }
+
+    @Synchronized
+    fun setMatchweek(matchweek: Int) {
+        _selectedMatchweek.value = matchweek
+        applyStateFlowsForMw(matchweek)
+        val statesJson = serializeMwStates()
+        val st = getOrCreateMwState(matchweek)
+        persist { prefs ->
+            prefs[KEY_MATCHWEEK] = matchweek
+            prefs[KEY_BATCH_ID] = st.batchId
+            prefs[KEY_IS_LOCKED] = st.isLocked
+            if (st.lockedAt != null) prefs[KEY_LOCKED_AT] = st.lockedAt else prefs.remove(KEY_LOCKED_AT)
+            prefs[KEY_ALL_PICKS_SHARED] = st.isAllPicksShared
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun bumpBatchId(matchweek: Int = _selectedMatchweek.value) {
+        val current = getOrCreateMwState(matchweek)
+        if (current.isLocked) return
+        val newBatchId = "mw_${matchweek}_${UUID.randomUUID().toString().take(8)}"
+        mwStates[matchweek] = current.copy(batchId = newBatchId)
+        if (_selectedMatchweek.value == matchweek) {
+            _currentBatchId.value = newBatchId
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            if (_selectedMatchweek.value == matchweek) {
+                prefs[KEY_BATCH_ID] = newBatchId
+            }
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    /**
+     * Permanently locks the current matchweek. There is intentionally NO unlock API for the
+     * active matchweek — only starting a new matchweek after matches finish resets the lock.
+     */
+    @Synchronized
+    fun lockPermanently(timestamp: Long = System.currentTimeMillis()) {
+        val mw = _selectedMatchweek.value
+        val current = getOrCreateMwState(mw)
+        if (current.isLocked) return
+        mwStates[mw] = current.copy(isLocked = true, lockedAt = timestamp)
+        _isMatchweekLocked.value = true
+        _lockedAtTimestamp.value = timestamp
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_IS_LOCKED] = true
+            prefs[KEY_LOCKED_AT] = timestamp
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun markAllPicksShared(timestamp: Long = System.currentTimeMillis()) {
+        val mw = _selectedMatchweek.value
+        if (!getOrCreateMwState(mw).isLocked) {
+            lockPermanently(timestamp)
+        }
+        val current = getOrCreateMwState(mw)
+        mwStates[mw] = current.copy(isAllPicksShared = true)
+        _isAllPicksShared.value = true
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_ALL_PICKS_SHARED] = true
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun startNewMatchweek(nextMatchweek: Int) {
+        val newBatchId = "mw_${nextMatchweek}_${UUID.randomUUID().toString().take(8)}"
+        mwStates[nextMatchweek] = MatchweekState(
+            batchId = newBatchId,
+            isLocked = false,
+            lockedAt = null,
+            isAllPicksShared = false
+        )
+        _selectedMatchweek.value = nextMatchweek
+        _currentBatchId.value = newBatchId
+        _isMatchweekLocked.value = false
+        _lockedAtTimestamp.value = null
+        _isAllPicksShared.value = false
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_MATCHWEEK] = nextMatchweek
+            prefs[KEY_BATCH_ID] = newBatchId
+            prefs[KEY_IS_LOCKED] = false
+            prefs.remove(KEY_LOCKED_AT)
+            prefs[KEY_ALL_PICKS_SHARED] = false
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    fun setFallbackPasscode(passcode: String) {
+        val hash = sha256(passcode.trim())
+        storedPasscodeHash = hash
+        _hasFallbackPasscode.value = true
+        persist { prefs ->
+            prefs[KEY_ADMIN_PASSCODE_HASH] = hash
+        }
+    }
+
+    fun verifyFallbackPasscode(passcode: String): Boolean {
+        val existing = storedPasscodeHash ?: return false
+        return MessageDigest.isEqual(
+            sha256(passcode.trim()).toByteArray(Charsets.UTF_8),
+            existing.toByteArray(Charsets.UTF_8)
+        )
+    }
+
+    @Synchronized
+    fun resetForTesting() {
+        mwStates.clear()
+        _selectedMatchweek.value = 11
+        _currentBatchId.value = "mw_11_init"
+        mwStates[11] = MatchweekState(batchId = "mw_11_init")
+        _isMatchweekLocked.value = false
+        _lockedAtTimestamp.value = null
+        _isAllPicksShared.value = false
+        storedPasscodeHash = null
+        _hasFallbackPasscode.value = false
+        appContext?.let { ctx ->
+            scope.launch {
+                runCatching { ctx.adminSettingsDataStore.edit { it.clear() } }
+            }
+        }
+    }
+
+    private fun sha256(input: String): String {
+        val digest = MessageDigest.getInstance("SHA-256").digest(input.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }
+    }
+
+    private fun persist(block: (MutablePreferences) -> Unit) {
+        val ctx = appContext ?: return
+        scope.launch {
+            runCatching { ctx.adminSettingsDataStore.edit(block) }
+        }
+    }
+}
