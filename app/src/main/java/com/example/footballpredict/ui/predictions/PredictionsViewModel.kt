@@ -23,7 +23,9 @@ import com.example.footballpredict.data.time.TimeIntegrityManager
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -71,12 +73,16 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     private val _scanComplete = MutableStateFlow(false)
     val scanComplete: StateFlow<Boolean> = _scanComplete.asStateFlow()
 
+    private val _scanProgressText = MutableStateFlow<String?>(null)
+    val scanProgressText: StateFlow<String?> = _scanProgressText.asStateFlow()
+
     private val scanMutex = Mutex()
     private val accumulatedPicksFramesForPredictions =
         mutableMapOf<String, MutableMap<Int, List<ParticipantPredictionEntity>>>()
 
     fun resetScanCompletion() {
         _scanComplete.value = false
+        _scanProgressText.value = null
         accumulatedFixturesFrames.clear()
         accumulatedPicksFramesForPredictions.clear()
     }
@@ -125,24 +131,14 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
         return currentFixtures.minOfOrNull { it.kickoffTimestamp } ?: System.currentTimeMillis()
     }
 
-    fun isGameweekLocked(): Boolean {
-        val firstKickoff = getFirstMatchKickoff()
-        return timeManager.isGameweekLocked(firstKickoff)
-    }
+    fun isGameweekLocked(): Boolean = false
 
-    fun getRemainingTimeUntilLock(): Long {
-        val firstKickoff = getFirstMatchKickoff()
-        return timeManager.getRemainingTimeUntilGameweekLock(firstKickoff)
-    }
+    fun getRemainingTimeUntilLock(): Long = Long.MAX_VALUE
 
     fun submitPrediction(fixture: FixtureWithTeams, homeScore: Int, awayScore: Int) {
         viewModelScope.launch {
             if (AppSettings.isAdminLocked.value) {
-                _predictionError.value = "Predictions are locked by Admin for Matchweek ${selectedMatchweek.value}."
-                return@launch
-            }
-            if (fixtures.value.isNotEmpty() && isGameweekLocked()) {
-                _predictionError.value = "Predictions closed 3 hours before the first kickoff for Matchweek ${selectedMatchweek.value}."
+                _predictionError.value = "Predictions are locked by Admin for Game #${selectedMatchweek.value}."
                 return@launch
             }
             dao.insertPrediction(
@@ -160,19 +156,12 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     fun lockAndSavePredictions() {
         viewModelScope.launch {
             if (AppSettings.isAdminLocked.value) {
-                _predictionError.value = "Cannot add predictions: Matchweek ${selectedMatchweek.value} is locked by Admin."
+                _predictionError.value = "Cannot add predictions: Game #${selectedMatchweek.value} is locked by Admin."
                 return@launch
             }
 
             val matchweek = selectedMatchweek.value
             val currentFixtures = dao.getFixturesForMatchweek(matchweek).first()
-            if (currentFixtures.isNotEmpty()) {
-                val firstKickoff = currentFixtures.minOf { it.kickoffTimestamp }
-                if (timeManager.isGameweekLocked(firstKickoff)) {
-                    _predictionError.value = "Prediction deadline passed (3 hours before first kickoff) for Matchweek $matchweek."
-                    return@launch
-                }
-            }
             val username = predictorIdentity.value.trim()
             if (username.isEmpty()) {
                 _predictionError.value = "Please enter a unique username before locking predictions!"
@@ -186,13 +175,12 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 leaderboardEntries.any { it.username.equals(username, ignoreCase = true) }
 
             if (isTaken) {
-                _predictionError.value = "Username '@$username' is already used for Matchweek $matchweek! Please choose a different unique username."
+                _predictionError.value = "Username '@$username' is already used for Game #$matchweek! Please choose a different unique username."
                 return@launch
             }
 
             val scoredFixtures = currentFixtures
                 .filter { it.predictedHomeScore != null && it.predictedAwayScore != null }
-                .sortedBy { it.fixtureId }
             val predictionsArray = JSONArray()
             val smsScores = mutableListOf<String>()
             scoredFixtures.forEach { f ->
@@ -214,6 +202,25 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
 
             activationManager.saveAssignedUsername(username)
 
+            val safeSmsUsername = username.replace("\\s+".toRegex(), "_")
+            val fullPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                put("t", "FP_SUB")
+                put("d", deviceId)
+                put("u", username)
+                put("mw", matchweek)
+                put("ts", timeManager.getCurrentMonotonicTime())
+                put("p", predictionsArray)
+            }).toString()
+
+            lastLockedExportJson = PayloadSigner.signUserPayload(JSONObject().apply {
+                put("type", "FP_PARTICIPANT_PREDICTION_EXPORT")
+                put("username", username)
+                put("deviceId", deviceId)
+                put("matchweek", matchweek)
+                put("predictions", predictionsArray)
+                put("exportedAt", System.currentTimeMillis())
+            }).toString()
+
             val entry = ParticipantPredictionEntity(
                 matchweek = matchweek,
                 username = username,
@@ -226,60 +233,48 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             val savedRow = dao.getParticipantPredictions(matchweek).first()
                 .firstOrNull { it.username.equals(username, ignoreCase = true) && it.deviceId == deviceId }
             lastLockedParticipantId = savedRow?.id
-            _lastLockedUsername.value = username
 
-            val safeSmsUsername = username.replace("\\s+".toRegex(), "_")
-            _lastSubmissionSmsText.value = "UNB GW$matchweek $safeSmsUsername ${smsScores.joinToString(" ")}"
-
-            val fullPayload = PayloadSigner.signUserPayload(JSONObject().apply {
-                put("t", "FP_SUB")
-                put("d", deviceId)
-                put("u", username)
-                put("mw", matchweek)
-                put("ts", timeManager.getCurrentMonotonicTime())
-                put("p", predictionsArray)
-            }).toString()
-            _lastSubmissionPayloadJson.value = fullPayload
-
-            lastLockedExportJson = PayloadSigner.signUserPayload(JSONObject().apply {
-                put("type", "FP_PARTICIPANT_PREDICTION_EXPORT")
-                put("username", username)
-                put("deviceId", deviceId)
-                put("matchweek", matchweek)
-                put("predictions", predictionsArray)
-                put("exportedAt", System.currentTimeMillis())
-            }).toString()
-
-            // Clear draft scores and username input so a different username can place fresh picks cleanly
+            // Clear draft scores and username input BEFORE signaling completion so next user picks never race
             dao.clearAllDraftPredictions()
             predictorIdentity.value = ""
+
+            _lastLockedUsername.value = username
+            _lastSubmissionSmsText.value = "UNB GN$matchweek $safeSmsUsername ${smsScores.joinToString(" ")}"
+            _lastSubmissionPayloadJson.value = fullPayload
 
             val singleBmp = createQrBitmap(fullPayload, 640, 640)
             _singleQrBitmap.value = singleBmp
             _submissionQrBitmap.value = singleBmp
 
-            val halfLen = fullPayload.length / 2
-            val part1 = fullPayload.substring(0, halfLen)
-            val part2 = fullPayload.substring(halfLen)
+            val subBatchId = "sub_${deviceId.take(6)}_${System.currentTimeMillis()}"
+            val monotonicTs = timeManager.getCurrentMonotonicTime()
+            val predItems = (0 until predictionsArray.length()).map { predictionsArray.getJSONObject(it) }
+            // Strictly 1 match prediction per animated QR frame for crisp low-density scanning
+            val frameBitmaps = mutableListOf<Bitmap>()
+            val chunks = predItems.chunked(1)
+            for ((idx, chunk) in chunks.withIndex()) {
+                val chunkArr = JSONArray().apply { chunk.forEach { put(it) } }
+                val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                    put("t", "FP_SUB")
+                    put("d", deviceId)
+                    put("u", username)
+                    put("mw", matchweek)
+                    put("batchId", subBatchId)
+                    put("f", idx + 1)
+                    put("total", chunks.size)
+                    put("ts", monotonicTs)
+                    put("p", chunkArr)
+                }).toString()
+                val bmp = createQrBitmap(framePayload, 720, 720)
+                if (bmp == null) {
+                    frameBitmaps.clear()
+                    break
+                }
+                frameBitmaps.add(bmp)
+            }
 
-            val frame1Json = JSONObject().apply {
-                put("f", 1)
-                put("total", 2)
-                put("data", part1)
-                put("u", username)
-            }.toString()
-
-            val frame2Json = JSONObject().apply {
-                put("f", 2)
-                put("total", 2)
-                put("data", part2)
-                put("u", username)
-            }.toString()
-
-            val bmp1 = createQrBitmap(frame1Json, 640, 640)
-            val bmp2 = createQrBitmap(frame2Json, 640, 640)
-            if (bmp1 != null && bmp2 != null) {
-                _animatedQrBitmaps.value = listOf(bmp1, bmp2)
+            if (frameBitmaps.isNotEmpty()) {
+                _animatedQrBitmaps.value = frameBitmaps
             } else if (singleBmp != null) {
                 _animatedQrBitmaps.value = listOf(singleBmp)
             }
@@ -344,7 +339,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 val payload = JSONObject(exportStr)
                 val uname = payload.optString("username", "User")
                 val mw = payload.optInt("matchweek", selectedMatchweek.value)
-                val file = File(context.cacheDir, "Prediction_${uname}_MW${mw}.fnc")
+                val file = File(context.cacheDir, "Prediction_${uname}_Game${mw}.fnc")
                 FncFileCodec.writeFncFile(file, payload)
                 markLastSubmissionSharedToAdmin()
                 return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -377,7 +372,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 put("exportedAt", System.currentTimeMillis())
             })
 
-            val file = File(context.cacheDir, "Prediction_${username}_MW${matchweek}.fnc")
+            val file = File(context.cacheDir, "Prediction_${username}_Game${matchweek}.fnc")
             FncFileCodec.writeFncFile(file, payload)
             markLastSubmissionSharedToAdmin()
 
@@ -441,7 +436,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                         (matchweek <= activeMw && incomingBatchId.endsWith("_0"))
                     if (isSameLockedBatch || matchweek < activeMw) {
                         accumulatedFixturesFrames.clear()
-                        _predictionError.value = "Matchweek $activeMw is locked by Admin. Wait for the next matchweek to be posted!"
+                        _predictionError.value = "Game #$activeMw is locked by Admin. Wait for the next game to be posted!"
                         return@withLock
                     }
                 }
@@ -470,10 +465,15 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
                     }
-                    _predictionError.value = "Loaded all ${allCombined.size} matches for Gameweek $matchweek!"
+                    val loadedMsg = "Loaded all ${allCombined.size} matches for Game #$matchweek!"
+                    _predictionError.value = loadedMsg
+                    _scanProgressText.value = loadedMsg
                     _scanComplete.value = true
                 } else {
-                    _predictionError.value = "Scanned frame ${frameMap.size} of $totalFrames. Keep scanner pointed to capture remaining frames."
+                    val progressMsg = "Scanned frame ${frameMap.size} of $totalFrames. Keep scanner pointed to capture remaining frames."
+                    _predictionError.value = progressMsg
+                    _scanProgressText.value = progressMsg
+                    _scanComplete.value = false
                 }
             }
             json.has("allPredictions") || payloadType == "FP_ALL_PICKS_EXPORT" || payloadType == "FP_PEER_PICKS_SHARE" -> {
@@ -518,8 +518,32 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     frameMap[frameIdx] = list
 
                     if (frameMap.size >= totalFrames || totalFrames <= 1) {
-                        val allCombined = frameMap.toSortedMap().values.flatten()
+                        val rawCombined = frameMap.toSortedMap().values.flatten()
                         accumulatedPicksFramesForPredictions.remove(frameKey)
+                        val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
+                        val displayNames = mutableMapOf<Pair<String, String>, String>()
+                        rawCombined.forEach { e ->
+                            val k = e.deviceId to e.username.lowercase()
+                            displayNames.putIfAbsent(k, e.username)
+                            val acc = grouped.getOrPut(k) { mutableListOf() }
+                            val arrParsed = runCatching { JSONArray(e.predictionsJson) }.getOrNull() ?: JSONArray()
+                            for (idx in 0 until arrParsed.length()) {
+                                val item = arrParsed.optJSONObject(idx) ?: continue
+                                val fid = item.optInt("fixtureId", item.optInt("id", -1))
+                                if (fid == -1 || acc.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
+                                    acc.add(item)
+                                }
+                            }
+                        }
+                        val allCombined = grouped.map { (k, predsList) ->
+                            ParticipantPredictionEntity(
+                                matchweek = mw,
+                                username = displayNames[k] ?: "Predictor",
+                                deviceId = k.first,
+                                predictionsJson = JSONArray().apply { predsList.forEach { put(it) } }.toString(),
+                                isSharedToAdmin = true
+                            )
+                        }
                         if (shouldLockAll) {
                             dao.deleteParticipantPredictionsForMatchweek(mw)
                             dao.insertParticipantPredictions(allCombined)
@@ -528,18 +552,22 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                             AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
                             AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
                             _predictionError.value = if (fromAdmin) {
-                                "Admin All-Picks data received for GW $mw — predictions are now locked!"
+                                "Admin All-Picks data received for Game #$mw — predictions are now locked!"
                             } else {
-                                "All-Picks data received for GW $mw — predictions are now locked!"
+                                "All-Picks data received for Game #$mw — predictions are now locked!"
                             }
                         } else {
                             allCombined.forEach { dao.deleteParticipantPredictionForUser(it.matchweek, it.username) }
                             dao.insertParticipantPredictions(allCombined)
-                            _predictionError.value = "Received peer predictions for GW $mw (${allCombined.size} entries)."
+                            _predictionError.value = "Received peer predictions for Game #$mw (${allCombined.size} entries)."
                         }
+                        _scanProgressText.value = _predictionError.value
                         _scanComplete.value = true
                     } else {
-                        _predictionError.value = "Scanned frame ${frameMap.size} of $totalFrames. Keep scanner pointed to capture remaining frames."
+                        val progressMsg = "Scanned frame ${frameMap.size} of $totalFrames. Keep scanner pointed to capture remaining frames."
+                        _predictionError.value = progressMsg
+                        _scanProgressText.value = progressMsg
+                        _scanComplete.value = false
                     }
                 } else {
                     _predictionError.value = "Unrecognized picks payload."
@@ -549,7 +577,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 _predictionError.value = "This is a Standings/Results payload. Open the Live Table tab to import it."
             }
             else -> {
-                _predictionError.value = "Unrecognized Gameweek fixtures payload."
+                _predictionError.value = "Unrecognized Game fixtures payload."
             }
         }
     }
@@ -643,7 +671,8 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     awayScore = null,
                     isFinished = false,
                     isCanceled = false,
-                    league = league
+                    league = league,
+                    sortOrder = fObj.optInt("sortOrder", i)
                 )
             )
         }
@@ -667,7 +696,11 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
         return try {
             val writer = QRCodeWriter()
-            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height)
+            val hints = mapOf(
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+                EncodeHintType.MARGIN to 2
+            )
+            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
             val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
             for (x in 0 until width) {
                 for (y in 0 until height) {

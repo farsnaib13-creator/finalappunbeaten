@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -40,7 +41,9 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.util.concurrent.Executors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -52,6 +55,7 @@ fun AdminActivationScreen(
     val deviceId = remember { activationManager.getDeviceId() }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isScanning by remember { mutableStateOf(false) }
+    var manualKeyInput by remember { mutableStateOf("") }
 
     val regQrBitmap = remember(deviceId) {
         val payload = "FP_ADMIN_REG:$deviceId"
@@ -59,7 +63,8 @@ fun AdminActivationScreen(
     }
 
     Scaffold(
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = MaterialTheme.colorScheme.background,
+        modifier = Modifier.testTag("admin_activation_screen")
     ) { innerPadding ->
         Column(
             modifier = Modifier
@@ -68,9 +73,9 @@ fun AdminActivationScreen(
                 .verticalScroll(rememberScrollState())
                 .padding(24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            Spacer(modifier = Modifier.height(10.dp))
+            Spacer(modifier = Modifier.height(6.dp))
 
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer,
@@ -81,47 +86,117 @@ fun AdminActivationScreen(
                     modifier = Modifier.padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Icon(Icons.Default.Shield, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
+                    Icon(
+                        Icons.Default.Shield,
+                        contentDescription = "Activation Shield",
+                        modifier = Modifier.size(48.dp),
+                        tint = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
                     Spacer(modifier = Modifier.height(8.dp))
-                    Text("Unbeaten Admin Activation", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = ComposeColor.White)
+                    Text(
+                        "Unbeaten Admin Activation",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
-                    Text("1. Scan this QR code using the Seller App.\n2. Tap below to scan the activation key.", fontSize = 12.sp, textAlign = TextAlign.Center, color = ComposeColor.White.copy(alpha = 0.8f))
+                    Text(
+                        "1. Scan this QR code with the Unbeaten Activator app.\n2. Scan back the Activation Key QR (stays activated across restarts).",
+                        fontSize = 12.sp,
+                        textAlign = TextAlign.Center,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                    )
                 }
             }
 
             regQrBitmap?.let { bmp ->
                 Image(
                     bitmap = bmp.asImageBitmap(),
-                    contentDescription = "Admin Reg QR",
+                    contentDescription = "Admin Registration QR",
                     modifier = Modifier
-                        .size(200.dp)
-                        .background(ComposeColor.White, shape = RoundedCornerShape(12.dp))
-                        .padding(8.dp)
+                        .size(210.dp)
+                        .background(ComposeColor.White, shape = RoundedCornerShape(14.dp))
+                        .padding(10.dp)
                 )
             }
 
-            Text("Serial ID: $deviceId", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+            Text(
+                "Serial ID: $deviceId",
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.testTag("admin_reg_serial_text")
+            )
 
             errorMessage?.let {
-                Text(it, color = MaterialTheme.colorScheme.error, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                Text(
+                    it,
+                    color = MaterialTheme.colorScheme.error,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.Center
+                )
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
-
             Button(
-                onClick = { isScanning = true },
+                onClick = {
+                    errorMessage = null
+                    isScanning = true
+                },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(54.dp),
+                    .height(54.dp)
+                    .testTag("admin_scan_activator_button"),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
             ) {
-                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp), tint = ComposeColor.White)
+                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Scan Activator Key", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = ComposeColor.White)
+                Text("Scan Activator Key QR", fontWeight = FontWeight.Bold, fontSize = 15.sp)
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+
+            Text(
+                "Or Enter Activation Key Manually",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = manualKeyInput,
+                onValueChange = {
+                    manualKeyInput = it
+                    errorMessage = null
+                },
+                label = { Text("Activation Key (or FP_ADMIN_ACT:...)") },
+                singleLine = true,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_activation_key_input")
+            )
+
+            OutlinedButton(
+                onClick = {
+                    val success = activationManager.verifyAndActivate(manualKeyInput)
+                    if (success) {
+                        errorMessage = null
+                        onActivated()
+                    } else {
+                        errorMessage = "Invalid Activation Key! Verify Serial ID in the Activator app."
+                    }
+                },
+                enabled = manualKeyInput.isNotBlank(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("admin_activation_verify_button"),
+                shape = RoundedCornerShape(14.dp)
+            ) {
+                Text("Activate Admin", fontWeight = FontWeight.Bold)
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 
@@ -144,7 +219,7 @@ fun AdminActivationScreen(
                                 isScanning = false
                                 onActivated()
                             } else {
-                                errorMessage = "Invalid Activation Key! Scan key from Seller App."
+                                errorMessage = "Invalid Activation Key! Scan key from Activator App."
                                 isScanning = false
                             }
                         }
@@ -247,7 +322,11 @@ fun AdminActivationScannerView(
 private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
     return try {
         val writer = QRCodeWriter()
-        val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height)
+        val hints = mapOf(
+            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+            EncodeHintType.MARGIN to 2
+        )
+        val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
         val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
         for (x in 0 until width) {
             for (y in 0 until height) {

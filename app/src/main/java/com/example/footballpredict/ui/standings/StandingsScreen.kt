@@ -53,6 +53,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import coil.compose.AsyncImage
@@ -118,12 +120,21 @@ fun StandingsScreen(
     val fixturesForStandings by viewModel.fixturesForStandings.collectAsState()
     val currentUsername by viewModel.currentUsername.collectAsState()
     val scanMessage by viewModel.scanMessage.collectAsState()
+    val scanComplete by viewModel.scanComplete.collectAsState()
+    val scanProgressText by viewModel.scanProgressText.collectAsState()
     val localDeviceId = remember { viewModel.localDeviceId }
     val coroutineScope = rememberCoroutineScope()
 
     var searchQuery by remember { mutableStateOf("") }
     var expandedUserIndex by remember { mutableStateOf<Int?>(null) }
     var showScanDialog by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scanComplete, showScanDialog) {
+        if (scanComplete && showScanDialog) {
+            showScanDialog = false
+            viewModel.resetScanCompletion()
+        }
+    }
     var showScoresDialog by remember { mutableStateOf(false) }
     var showWifiReceiveDialog by remember { mutableStateOf(false) }
     var showExportShareDialog by remember { mutableStateOf(false) }
@@ -245,7 +256,10 @@ fun StandingsScreen(
                     ) {
                         // SCAN QR Button
                         Button(
-                            onClick = { showScanDialog = true },
+                            onClick = {
+                                viewModel.resetScanCompletion()
+                                showScanDialog = true
+                            },
                             modifier = Modifier
                                 .weight(1f)
                                 .heightIn(min = 48.dp)
@@ -672,7 +686,10 @@ fun StandingsScreen(
     // 1. Scan QR Dialog (4th Attached Picture)
     if (showScanDialog) {
         AlertDialog(
-            onDismissRequest = { showScanDialog = false },
+            onDismissRequest = {
+                viewModel.resetScanCompletion()
+                showScanDialog = false
+            },
             modifier = Modifier.fillMaxWidth(0.95f),
             title = {
                 Row(
@@ -684,7 +701,10 @@ fun StandingsScreen(
                         Text("Scan Live Results", fontWeight = FontWeight.Bold, fontSize = 16.sp)
                         Text("Point camera at Admin's Results & Leaderboard QR", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                     }
-                    TextButton(onClick = { showScanDialog = false }) { Text("✕") }
+                    TextButton(onClick = {
+                        viewModel.resetScanCompletion()
+                        showScanDialog = false
+                    }) { Text("✕") }
                 }
             },
             text = {
@@ -705,8 +725,24 @@ fun StandingsScreen(
                         StandingsQrScanner(
                             onQrScanned = { raw ->
                                 viewModel.processScannedAdminResultsQr(raw)
-                                showScanDialog = false
                             }
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = scanProgressText
+                                ?: "Point camera at Standings or All Picks QR — stays open until all frames are scanned.",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("standings_scan_progress")
                         )
                     }
 
@@ -777,7 +813,14 @@ fun StandingsScreen(
                 }
             },
             confirmButton = {
-                Button(onClick = { showScanDialog = false }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp)) {
+                Button(
+                    onClick = {
+                        viewModel.resetScanCompletion()
+                        showScanDialog = false
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
                     Text("Close", fontWeight = FontWeight.Bold)
                 }
             }
@@ -895,252 +938,265 @@ fun StandingsScreen(
 
         val resolvedCount = statusMap.value.entries.count { it.value || canceledMap.value[it.key] == true }
 
-        AlertDialog(
+        Dialog(
             onDismissRequest = { showScoresDialog = false },
-            modifier = Modifier.fillMaxWidth(0.95f),
-            title = {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column {
-                        Text("Enter Match Scores", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text(
-                            "Enter match scores ($resolvedCount/${fixturesList.size} Resolved)",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.outline
-                        )
-                    }
-                    TextButton(onClick = { showScoresDialog = false }) { Text("✕") }
-                }
-            },
-            text = {
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth(0.96f)
+                    .fillMaxHeight(0.88f)
+                    .testTag("standings_scores_dialog"),
+                shape = RoundedCornerShape(24.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                tonalElevation = 6.dp
+            ) {
                 Column(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 440.dp)
-                        .verticalScroll(rememberScrollState()),
+                        .fillMaxSize()
+                        .padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Button(
-                            onClick = {
-                                val newStatus = statusMap.value.toMutableMap()
-                                val newCanceled = canceledMap.value.toMutableMap()
-                                fixturesList.forEach {
-                                    newStatus[it.fixtureId] = true
-                                    newCanceled[it.fixtureId] = false
-                                }
-                                statusMap.value = newStatus
-                                canceledMap.value = newCanceled
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(4.dp)
-                        ) {
-                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Mark All Full-Time", fontSize = 11.sp)
+                        Column {
+                            Text("Enter Match Scores", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(
+                                "Enter match scores ($resolvedCount/${fixturesList.size} Resolved)",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.outline
+                            )
                         }
-                        OutlinedButton(
-                            onClick = {
-                                val newStatus = statusMap.value.toMutableMap()
-                                val newCanceled = canceledMap.value.toMutableMap()
-                                fixturesList.forEach {
-                                    newStatus[it.fixtureId] = false
-                                    newCanceled[it.fixtureId] = false
-                                }
-                                statusMap.value = newStatus
-                                canceledMap.value = newCanceled
-                            },
-                            modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp),
-                            contentPadding = PaddingValues(4.dp)
+                        IconButton(
+                            onClick = { showScoresDialog = false },
+                            modifier = Modifier.size(48.dp)
                         ) {
-                            Text("Reset All to Pending", fontSize = 11.sp)
+                            Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                         }
                     }
 
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceVariant,
-                        shape = RoundedCornerShape(8.dp)
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Text(
-                            text = "Standings calculate for Full-Time matches. Canceled matches award 0 points to every predictor; Pending fixtures are skipped.",
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(10.dp)
-                        )
-                    }
-
-                    fixturesList.forEach { fixture ->
-                        val fId = fixture.fixtureId
-                        val isCanceled = canceledMap.value[fId] == true
-                        val isFullTime = !isCanceled && statusMap.value[fId] == true
-                        val (hScore, aScore) = resultMap.value[fId] ?: (0 to 0)
-
-                        Card(
+                        Row(
                             modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Column(
+                            Button(
+                                onClick = {
+                                    val newStatus = statusMap.value.toMutableMap()
+                                    val newCanceled = canceledMap.value.toMutableMap()
+                                    fixturesList.forEach {
+                                        newStatus[it.fixtureId] = true
+                                        newCanceled[it.fixtureId] = false
+                                    }
+                                    statusMap.value = newStatus
+                                    canceledMap.value = newCanceled
+                                },
                                 modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(4.dp)
                             ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text("MW ${fixture.matchweek} • ${fixture.homeTeamShort} vs ${fixture.awayTeamShort}", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.outline)
-                                    Surface(
-                                        color = when {
-                                            isCanceled -> Color(0xFFF59E0B)
-                                            isFullTime -> Color(0xFF00C853)
-                                            else -> MaterialTheme.colorScheme.surfaceVariant
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        modifier = Modifier.clickable {
-                                            canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, false) }
-                                            statusMap.value = statusMap.value.toMutableMap().apply { put(fId, !isFullTime) }
-                                        }
-                                    ) {
-                                        Text(
-                                            text = when {
-                                                isCanceled -> "CANCELED (0 PTS)"
-                                                isFullTime -> "FULL-TIME"
-                                                else -> "PENDING"
-                                            },
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = if (isFullTime || isCanceled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Mark All Full-Time", fontSize = 11.sp)
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    val newStatus = statusMap.value.toMutableMap()
+                                    val newCanceled = canceledMap.value.toMutableMap()
+                                    fixturesList.forEach {
+                                        newStatus[it.fixtureId] = false
+                                        newCanceled[it.fixtureId] = false
                                     }
-                                }
+                                    statusMap.value = newStatus
+                                    canceledMap.value = newCanceled
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(4.dp)
+                            ) {
+                                Text("Reset All to Pending", fontSize = 11.sp)
+                            }
+                        }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                                        TeamLogo(teamName = fixture.homeTeamName, league = fixture.league, modifier = Modifier.size(24.dp))
-                                        Text(fixture.homeTeamName, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    }
-                                    Text("VS", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 4.dp))
-                                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                                        Text(fixture.awayTeamName, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
-                                        TeamLogo(teamName = fixture.awayTeamName, league = fixture.league, modifier = Modifier.size(24.dp))
-                                    }
-                                }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "Standings calculate for Full-Time matches. Canceled matches award 0 points to every predictor; Pending fixtures are skipped.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(10.dp)
+                            )
+                        }
 
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.Center,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    ScoreStepperSmall(
-                                        value = hScore,
-                                        enabled = !isCanceled,
-                                        onValueChange = { newH ->
-                                            resultMap.value = resultMap.value.toMutableMap().apply { put(fId, newH to aScore) }
-                                            statusMap.value = statusMap.value.toMutableMap().apply { put(fId, true) }
-                                        }
-                                    )
-                                    Text(" : ", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                    ScoreStepperSmall(
-                                        value = aScore,
-                                        enabled = !isCanceled,
-                                        onValueChange = { newA ->
-                                            resultMap.value = resultMap.value.toMutableMap().apply { put(fId, hScore to newA) }
-                                            statusMap.value = statusMap.value.toMutableMap().apply { put(fId, true) }
-                                        }
-                                    )
-                                }
+                        fixturesList.forEach { fixture ->
+                            val fId = fixture.fixtureId
+                            val isCanceled = canceledMap.value[fId] == true
+                            val isFullTime = !isCanceled && statusMap.value[fId] == true
+                            val (hScore, aScore) = resultMap.value[fId] ?: (0 to 0)
 
-                                // Quick preset pills
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceEvenly
-                                ) {
-                                    listOf("1 - 0", "2 - 0", "2 - 1", "3 - 1", "3 - 0", "1 - 1").forEach { preset ->
-                                        OutlinedButton(
-                                            enabled = !isCanceled,
-                                            onClick = {
-                                                val parts = preset.split("-")
-                                                val pH = parts[0].trim().toInt()
-                                                val pA = parts[1].trim().toInt()
-                                                resultMap.value = resultMap.value.toMutableMap().apply { put(fId, pH to pA) }
-                                                statusMap.value = statusMap.value.toMutableMap().apply { put(fId, true) }
-                                                canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, false) }
-                                            },
-                                            contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(preset, fontSize = 10.sp)
-                                        }
-                                    }
-                                }
-
-                                OutlinedButton(
-                                    onClick = {
-                                        val nextCanceled = !isCanceled
-                                        canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, nextCanceled) }
-                                        if (nextCanceled) {
-                                            statusMap.value = statusMap.value.toMutableMap().apply { put(fId, false) }
-                                        }
-                                    },
+                            Card(
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(16.dp),
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            ) {
+                                Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("match_canceled_button_${fId}"),
-                                    shape = RoundedCornerShape(10.dp),
-                                    colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (isCanceled) Color(0xFFF59E0B) else Color.Transparent,
-                                        contentColor = if (isCanceled) Color.White else Color(0xFFF59E0B)
-                                    ),
-                                    border = BorderStroke(1.dp, Color(0xFFF59E0B))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    Text(
-                                        text = if (isCanceled) "Match Canceled (0 Pts) ✓" else "Match Canceled",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 12.sp
-                                    )
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            "MW ${fixture.matchweek} • ${fixture.homeTeamShort} vs ${fixture.awayTeamShort}",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.outline
+                                        )
+                                        Surface(
+                                            color = when {
+                                                isCanceled -> Color(0xFFF59E0B)
+                                                isFullTime -> Color(0xFF00C853)
+                                                else -> MaterialTheme.colorScheme.surfaceVariant
+                                            },
+                                            shape = RoundedCornerShape(8.dp),
+                                            modifier = Modifier.clickable {
+                                                canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, false) }
+                                                statusMap.value = statusMap.value.toMutableMap().apply { put(fId, !isFullTime) }
+                                            }
+                                        ) {
+                                            Text(
+                                                text = when {
+                                                    isCanceled -> "CANCELED (0 PTS)"
+                                                    isFullTime -> "FULL-TIME"
+                                                    else -> "PENDING"
+                                                },
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (isFullTime || isCanceled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                            )
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            TeamLogo(teamName = fixture.homeTeamName, league = fixture.league, modifier = Modifier.size(28.dp))
+                                            Text(fixture.homeTeamName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        }
+                                        Text("VS", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 4.dp))
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            modifier = Modifier.weight(1f)
+                                        ) {
+                                            Text(fixture.awayTeamName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
+                                            TeamLogo(teamName = fixture.awayTeamName, league = fixture.league, modifier = Modifier.size(28.dp))
+                                        }
+                                    }
+
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        ScoreStepperSmall(
+                                            value = hScore,
+                                            enabled = !isCanceled,
+                                            onValueChange = { newH ->
+                                                resultMap.value = resultMap.value.toMutableMap().apply { put(fId, newH to aScore) }
+                                                statusMap.value = statusMap.value.toMutableMap().apply { put(fId, true) }
+                                            }
+                                        )
+                                        Text(" : ", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                        ScoreStepperSmall(
+                                            value = aScore,
+                                            enabled = !isCanceled,
+                                            onValueChange = { newA ->
+                                                resultMap.value = resultMap.value.toMutableMap().apply { put(fId, hScore to newA) }
+                                                statusMap.value = statusMap.value.toMutableMap().apply { put(fId, true) }
+                                            }
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            val nextCanceled = !isCanceled
+                                            canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, nextCanceled) }
+                                            if (nextCanceled) {
+                                                statusMap.value = statusMap.value.toMutableMap().apply { put(fId, false) }
+                                            }
+                                        },
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .heightIn(min = 48.dp)
+                                            .testTag("match_canceled_button_${fId}"),
+                                        shape = RoundedCornerShape(10.dp),
+                                        colors = ButtonDefaults.outlinedButtonColors(
+                                            containerColor = if (isCanceled) Color(0xFFF59E0B) else Color.Transparent,
+                                            contentColor = if (isCanceled) Color.White else Color(0xFFF59E0B)
+                                        ),
+                                        border = BorderStroke(1.dp, Color(0xFFF59E0B))
+                                    ) {
+                                        Text(
+                                            text = if (isCanceled) "Match Canceled (0 Pts) ✓" else "Match Canceled",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showScoresDialog = false
-                        viewModel.saveMatchScoresAndCalculateStandingsLocally(
-                            resultMap = resultMap.value,
-                            statusMap = statusMap.value,
-                            canceledMap = canceledMap.value
-                        )
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("standings_calculate_button"),
-                    shape = RoundedCornerShape(12.dp)
-                ) {
-                    Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Calculate Standings", fontWeight = FontWeight.Bold)
+
+                    Button(
+                        onClick = {
+                            showScoresDialog = false
+                            viewModel.saveMatchScoresAndCalculateStandingsLocally(
+                                resultMap = resultMap.value,
+                                statusMap = statusMap.value,
+                                canceledMap = canceledMap.value
+                            )
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("standings_calculate_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Calculate Standings", fontWeight = FontWeight.Bold)
+                    }
                 }
             }
-        )
+        }
     }
 }
 
@@ -1201,6 +1257,8 @@ fun StandingsQrScanner(
                     val barcodeScanner = BarcodeScanning.getClient()
                     val executor = Executors.newSingleThreadExecutor()
                     val isProcessingFrame = AtomicBoolean(false)
+                    var lastScannedRaw = ""
+                    var lastScannedAtMs = 0L
 
                     @SuppressLint("UnsafeOptInUsageError")
                     val imageAnalysis = ImageAnalysis.Builder()
@@ -1213,9 +1271,14 @@ fun StandingsQrScanner(
                                     val image = InputImage.fromMediaImage(mediaImage, rotation)
                                     barcodeScanner.process(image)
                                         .addOnSuccessListener { barcodes ->
+                                            val now = System.currentTimeMillis()
                                             for (barcode in barcodes) {
                                                 barcode.rawValue?.let { raw ->
-                                                    onQrScanned(raw)
+                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                        lastScannedRaw = raw
+                                                        lastScannedAtMs = now
+                                                        onQrScanned(raw)
+                                                    }
                                                 }
                                             }
                                         }

@@ -14,5 +14,6 @@ data class FixtureEntity(
     val awayScore: Int? = null,
     val isFinished: Boolean = false,
     val isCanceled: Boolean = false,
-    val league: String = "Premier League"
+    val league: String = "Premier League",
+    val sortOrder: Int = 0
 )

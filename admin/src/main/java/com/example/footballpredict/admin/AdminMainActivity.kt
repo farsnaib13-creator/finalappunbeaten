@@ -27,18 +27,23 @@ import androidx.compose.material.icons.filled.KeyboardArrowRight
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.BarChart
@@ -47,6 +52,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClearAll
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FolderOpen
@@ -83,6 +89,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.viewmodel.compose.viewModel
 import coil.compose.AsyncImage
+import com.example.footballpredict.admin.activation.AdminActivationManager
+import com.example.footballpredict.admin.activation.AdminActivationScreen
 import com.example.footballpredict.admin.api.PremierLeagueApiRepository
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminPredictionEntity
@@ -135,16 +143,25 @@ class AdminMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        val activationManager = AdminActivationManager(applicationContext)
         setContent {
             var isDarkTheme by remember { mutableStateOf(true) }
+            val isActivated by activationManager.isActivated.collectAsState()
 
             MaterialTheme(
                 colorScheme = if (isDarkTheme) AdminDarkColorScheme else AdminLightColorScheme
             ) {
-                AdminAppContent(
-                    isDarkTheme = isDarkTheme,
-                    onToggleTheme = { isDarkTheme = !isDarkTheme }
-                )
+                if (!isActivated) {
+                    AdminActivationScreen(
+                        activationManager = activationManager,
+                        onActivated = { activationManager.refreshActivationState() }
+                    )
+                } else {
+                    AdminAppContent(
+                        isDarkTheme = isDarkTheme,
+                        onToggleTheme = { isDarkTheme = !isDarkTheme }
+                    )
+                }
             }
         }
     }
@@ -205,10 +222,19 @@ fun AdminAppContent(
     val lockedAtTimestamp by viewModel.lockedAtTimestamp.collectAsState()
     val isAllPicksShared by viewModel.isAllPicksShared.collectAsState()
     val hasFallbackPasscode by viewModel.hasFallbackPasscode.collectAsState()
+    val scanComplete by viewModel.scanComplete.collectAsState()
+    val scanProgressText by viewModel.scanProgressText.collectAsState()
 
     val latestReceivingLocked by rememberUpdatedState(isMatchweekLocked)
     var selectedTab by remember { mutableStateOf(0) } // 0: Fixtures, 1: Results, 2: Standings, 3: Predict, 4: Preds
     var showAdminScanner by remember { mutableStateOf(false) }
+
+    LaunchedEffect(scanComplete, showAdminScanner) {
+        if (scanComplete && showAdminScanner) {
+            showAdminScanner = false
+            viewModel.resetScanCompletion()
+        }
+    }
     var showSmsImportDialog by remember { mutableStateOf(false) }
     var wifiStatusText by remember { mutableStateOf("Listening on port ${WifiDirectTransferHelper.DEFAULT_PORT}") }
     val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
@@ -499,7 +525,7 @@ fun AdminAppContent(
                                 )
                                 Column {
                                     Text(
-                                        text = "🔒 MW $selectedMatchweek PERMANENTLY LOCKED",
+                                        text = "🔒 Game #$selectedMatchweek PERMANENTLY LOCKED",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onErrorContainer
@@ -632,13 +658,13 @@ fun AdminAppContent(
                                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                                 ) {
                                                     Text(
-                                                        text = "🔒 Matchweek $selectedMatchweek Permanently Locked",
+                                                        text = "🔒 Game #$selectedMatchweek Permanently Locked",
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 13.sp,
                                                         color = MaterialTheme.colorScheme.onErrorContainer
                                                     )
                                                     Text(
-                                                        text = "Locked at: $lockedStr\nCannot be unlocked. Finish all matches and use 'Clear Matchweek & Post New' in Fixtures to open next week.",
+                                                        text = "Locked at: $lockedStr\nCannot be unlocked. Finish all matches and use 'Clear & New' in Fixtures to open the next game.",
                                                         fontSize = 11.sp,
                                                         color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.9f)
                                                     )
@@ -745,9 +771,14 @@ fun AdminAppContent(
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
                                             Button(
-                                                onClick = { if (!isMatchweekLocked) showAdminScanner = true },
+                                                onClick = {
+                                                    if (!isMatchweekLocked) {
+                                                        viewModel.resetScanCompletion()
+                                                        showAdminScanner = true
+                                                    }
+                                                },
                                                 enabled = !isMatchweekLocked,
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_scan_qr_button"),
                                                 shape = RoundedCornerShape(10.dp)
                                             ) {
                                                 Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(15.dp))
@@ -859,11 +890,11 @@ fun AdminAppContent(
                 pendingAfterLockAction = null
             },
             modifier = Modifier.testTag("admin_lock_confirm_dialog"),
-            title = { Text("Lock Matchweek $selectedMatchweek Predictions?", fontWeight = FontWeight.Bold) },
+            title = { Text("Lock Game #$selectedMatchweek Predictions?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "Do you want to lock predictions for Matchweek $selectedMatchweek?\n\n" +
-                        "Once locked, you CANNOT unlock it. Neither participants nor Admin can add or change predictions until all matches finish and a new matchweek is posted.",
+                    "Do you want to lock predictions for Game #$selectedMatchweek?\n\n" +
+                        "Once locked, you CANNOT unlock it. Neither participants nor Admin can add or change predictions until all matches finish and a new game is posted.",
                     fontSize = 13.sp
                 )
             },
@@ -876,7 +907,7 @@ fun AdminAppContent(
                             @Suppress("DEPRECATION")
                             val credentialIntent = keyguardManager.createConfirmDeviceCredentialIntent(
                                 "Admin Lock Verification",
-                                "Enter your device password/PIN to lock Matchweek $selectedMatchweek predictions permanently."
+                                "Enter your device password/PIN to lock Game #$selectedMatchweek predictions permanently."
                             )
                             if (credentialIntent != null) {
                                 deviceCredentialLauncher.launch(credentialIntent)
@@ -927,9 +958,9 @@ fun AdminAppContent(
                 Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = if (hasFallbackPasscode) {
-                            "Enter your Admin lock password to permanently lock Matchweek $selectedMatchweek predictions."
+                            "Enter your Admin lock password to permanently lock Game #$selectedMatchweek predictions."
                         } else {
-                            "No OS screen lock detected on this device. Create a password (min 4 characters) to permanently lock Matchweek $selectedMatchweek."
+                            "No OS screen lock detected on this device. Create a password (min 4 characters) to permanently lock Game #$selectedMatchweek."
                         },
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1037,7 +1068,7 @@ fun AdminAppContent(
         }
         AlertDialog(
             onDismissRequest = { animatedAllPicksQrBitmaps = emptyList() },
-            title = { Text("All Predictions Animated QR (GW $selectedMatchweek)", fontWeight = FontWeight.Bold) },
+            title = { Text("All Predictions Animated QR (Game #$selectedMatchweek)", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1047,7 +1078,7 @@ fun AdminAppContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Users scanning this QR receive all ${allPredictions.size} predictions and are locked until next matchweek.",
+                        "Users scanning this QR receive all ${allPredictions.size} predictions (max 2 picks per frame for crisp clarity) and are locked until the next game.",
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center
                     )
@@ -1107,7 +1138,7 @@ fun AdminAppContent(
     wifiAllPicksPayload?.let { payload ->
         com.example.footballpredict.admin.util.AdminWifiDirectSendDialog(
             title = "Share All Predictions via Wi-Fi Direct",
-            subtitle = "Send all ${allPredictions.size} GW $selectedMatchweek predictions directly to participants and lock editing.",
+            subtitle = "Send all ${allPredictions.size} Game #$selectedMatchweek predictions directly to participants and lock editing.",
             payloadJson = payload,
             onDismiss = { wifiAllPicksPayload = null },
             onSentSuccess = { msg ->
@@ -1118,29 +1149,61 @@ fun AdminAppContent(
 
     if (showAdminScanner) {
         AlertDialog(
-            onDismissRequest = { showAdminScanner = false },
-            title = { Text("Scan Participant Prediction QR", fontWeight = FontWeight.Bold) },
+            onDismissRequest = {
+                viewModel.resetScanCompletion()
+                showAdminScanner = false
+            },
+            modifier = Modifier.testTag("admin_scan_dialog"),
+            title = { Text("Scan Participant / All Picks QR", fontWeight = FontWeight.Bold) },
             text = {
-                Box(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(280.dp)
-                        .background(Color.Black, shape = RoundedCornerShape(12.dp)),
-                    contentAlignment = Alignment.Center
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    AdminQrScanner(
-                        onQrCodeScanned = { raw ->
-                            if (!isMatchweekLocked) {
-                                viewModel.processScannedQrCode(raw)
-                                showAdminScanner = false
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(280.dp)
+                            .background(Color.Black, shape = RoundedCornerShape(12.dp)),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AdminQrScanner(
+                            onQrCodeScanned = { raw ->
+                                if (!isMatchweekLocked) {
+                                    viewModel.processScannedQrCode(raw)
+                                }
                             }
-                        }
-                    )
+                        )
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = scanProgressText
+                                ?: "Point camera at QR — stays open automatically until every animated frame is scanned.",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("admin_scan_progress")
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showAdminScanner = false }) {
-                    Text("Cancel")
+                TextButton(
+                    onClick = {
+                        viewModel.resetScanCompletion()
+                        showAdminScanner = false
+                    }
+                ) {
+                    Text("Close")
                 }
             }
         )
@@ -1161,7 +1224,7 @@ fun AdminAppContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "Paste incoming SMS prediction text (e.g. UNB GW26 CoachSam 2-1 1-0 ...) or copied prediction payload:",
+                        text = "Paste incoming SMS prediction text (e.g. UNB GN26 CoachSam 2-1 1-0 ...) or copied prediction payload:",
                         fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1171,7 +1234,7 @@ fun AdminAppContent(
                             smsTextInput = it
                             smsErrorText = null
                         },
-                        placeholder = { Text("UNB GW26 CoachSam 2-1 1-0 ...") },
+                        placeholder = { Text("UNB GN26 CoachSam 2-1 1-0 ...") },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(120.dp)
@@ -1213,7 +1276,7 @@ fun AdminAppContent(
     resultsQrBitmap?.let { bmp ->
         AlertDialog(
             onDismissRequest = { viewModel.dismissResultsDialog() },
-            title = { Text("MW $selectedMatchweek Sync & Standings QR", fontWeight = FontWeight.Bold) },
+            title = { Text("Game #$selectedMatchweek Sync & Standings QR", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier
@@ -1230,7 +1293,7 @@ fun AdminAppContent(
                     Spacer(modifier = Modifier.height(12.dp))
                     Image(
                         bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Gameweek Sync QR Code",
+                        contentDescription = "Game Sync QR Code",
                         modifier = Modifier
                             .size(240.dp)
                             .background(Color.White)
@@ -1267,7 +1330,9 @@ fun AdminStandingsTab(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val matchResultsMap = remember(currentMatchResults) { currentMatchResults.associateBy { it.fixtureId } }
+    val matchResultsMap = remember(currentMatchResults) {
+        currentMatchResults.filter { !it.isPending }.associateBy { it.fixtureId }
+    }
     var expandedUserIndex by remember { mutableStateOf<Int?>(null) }
 
     val firstPrize by viewModel.firstPrize.collectAsState()
@@ -1453,7 +1518,7 @@ fun AdminStandingsTab(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "Matchweek $selectedMatchweek Calculated Standings",
+                            text = "Game #$selectedMatchweek Calculated Standings",
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -1491,6 +1556,7 @@ fun AdminStandingsTab(
                                 coroutineScope.launch {
                                     val uri = PdfGenerator.generateStandingsPdf(context, selectedMatchweek, rankedLeaderboard, firstPrize, secondPrize, thirdPrize)
                                     uri?.let {
+                                        viewModel.markStandingsPdfSaved()
                                         val intent = Intent(Intent.ACTION_SEND).apply {
                                             type = "application/pdf"
                                             putExtra(Intent.EXTRA_STREAM, it)
@@ -1500,7 +1566,9 @@ fun AdminStandingsTab(
                                     } ?: snackbarHostState.showSnackbar("Please enter the prize amounts for the top three contestants before exporting PDF!")
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_export_standings_pdf_button"),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                         ) {
@@ -1793,7 +1861,7 @@ fun AdminStandingsTab(
     wifiStandingsPayload?.let { payload ->
         com.example.footballpredict.admin.util.AdminWifiDirectSendDialog(
             title = "Send Standings via Wi-Fi Direct",
-            subtitle = "Send GW $selectedMatchweek results, canceled matches, and leaderboard directly to participant devices.",
+            subtitle = "Send Game #$selectedMatchweek results, canceled matches, and leaderboard directly to participant devices.",
             payloadJson = payload,
             onDismiss = { wifiStandingsPayload = null },
             onSentSuccess = { msg ->
@@ -1880,26 +1948,47 @@ fun AdminFixturePublisherTab(
     val snackbarHostState = remember { SnackbarHostState() }
     val fixturesList by viewModel.publishedFixtures.collectAsState()
     val isMatchweekLocked by viewModel.isMatchweekLocked.collectAsState()
+    val isFixturesPosted by viewModel.isFixturesPosted.collectAsState()
+    val isStandingsCalculated by viewModel.isStandingsCalculated.collectAsState()
+    val isStandingsPdfSaved by viewModel.isStandingsPdfSaved.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
+    var standingsPdfWarningText by remember { mutableStateOf<String?>(null) }
     var unfinishedWarningText by remember { mutableStateOf<String?>(null) }
+    var showRearrangeDeletePredsDialog by remember { mutableStateOf(false) }
+    var pendingReorderList by remember { mutableStateOf<List<Map<String, Any>>?>(null) }
     var animatedFixturesBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var wifiFixturesPayload by remember { mutableStateOf<String?>(null) }
 
-    val hasPredictions = remember(allPredictions, selectedMatchweek) {
-        allPredictions.any { it.matchweek == selectedMatchweek }
+    val predCountForWeek = remember(allPredictions, selectedMatchweek) {
+        allPredictions.count { it.matchweek == selectedMatchweek }
     }
+    val hasPredictions = predCountForWeek > 0
     val allFinished = remember(fixturesList, matchResults) {
         if (fixturesList.isEmpty()) true
         else {
-            val resultIds = matchResults.map { it.fixtureId }.toSet()
+            val resultById = matchResults.associateBy { it.fixtureId }
             fixturesList.indices.all { idx ->
                 val fId = (fixturesList[idx]["id"] as? Int) ?: (selectedMatchweek * 100 + idx + 1)
-                resultIds.contains(fId)
+                val res = resultById[fId]
+                res != null && !res.isPending
             }
         }
     }
-    val isFixturesLocked = isMatchweekLocked || (hasPredictions && !allFinished)
+    // Fixtures remain editable until Admin posts them or All Picks permanently locks the week
+    val isEditBlocked = isMatchweekLocked || isFixturesPosted
+
+    // Drag-to-reorder state
+    val listState = rememberLazyListState()
+    var localOrder by remember { mutableStateOf(fixturesList) }
+    var draggedFixtureId by remember { mutableStateOf<Int?>(null) }
+    var dragOffsetY by remember { mutableStateOf(0f) }
+
+    LaunchedEffect(fixturesList) {
+        if (draggedFixtureId == null) {
+            localOrder = fixturesList
+        }
+    }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -1915,13 +2004,8 @@ fun AdminFixturePublisherTab(
                     bottom = 2.dp
                 ),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            GameweekSelectorHeader(
-                selectedMatchweek = selectedMatchweek,
-                onMatchweekSelected = { mw -> viewModel.selectMatchweek(mw) }
-            )
-
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1929,17 +2013,35 @@ fun AdminFixturePublisherTab(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier.testTag("admin_active_gw_badge")
+                ) {
+                    Text(
+                        text = "Game #$selectedMatchweek",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                    )
+                }
+
                 Button(
                     onClick = {
-                        if (isFixturesLocked) {
+                        if (isMatchweekLocked) {
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Matchweek $selectedMatchweek is locked. Finish results and use 'Clear & New'.")
+                                snackbarHostState.showSnackbar("Game #$selectedMatchweek is locked after All Picks.")
+                            }
+                        } else if (isFixturesPosted) {
+                            coroutineScope.launch {
+                                snackbarHostState.showSnackbar("Tap 'Edit Matches' below before adding new fixtures.")
                             }
                         } else {
                             showAddDialog = true
                         }
                     },
-                    enabled = !isFixturesLocked,
+                    enabled = !isEditBlocked,
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 38.dp)
@@ -1954,9 +2056,9 @@ fun AdminFixturePublisherTab(
 
                 OutlinedButton(
                     onClick = { viewModel.suggestFixturesFromSchedule() },
-                    enabled = !isFixturesLocked,
+                    enabled = !isEditBlocked,
                     modifier = Modifier
-                        .weight(0.9f)
+                        .weight(0.85f)
                         .heightIn(min = 38.dp)
                         .testTag("admin_suggest_matches_button"),
                     shape = RoundedCornerShape(10.dp),
@@ -1970,7 +2072,16 @@ fun AdminFixturePublisherTab(
                 OutlinedButton(
                     onClick = {
                         if (!allFinished) {
-                            unfinishedWarningText = "Please enter results or mark CANCELED for all Matchweek $selectedMatchweek matches before clearing and advancing."
+                            unfinishedWarningText = "Please enter results or mark CANCELED for all Game #$selectedMatchweek matches before clearing."
+                        } else if (fixturesList.isNotEmpty() && (!isStandingsCalculated || !isStandingsPdfSaved)) {
+                            standingsPdfWarningText = when {
+                                !isStandingsCalculated && !isStandingsPdfSaved ->
+                                    "You have not calculated Standings or saved the Standings PDF file for Game #$selectedMatchweek yet. Calculate Standings and export the PDF first, or clear anyway?"
+                                isStandingsCalculated && !isStandingsPdfSaved ->
+                                    "Standings were calculated for Game #$selectedMatchweek, but you have not saved them as a PDF file yet. Export the Standings PDF first, or clear anyway?"
+                                else ->
+                                    "Standings have not been recalculated after recent score updates for Game #$selectedMatchweek. Calculate Standings & save PDF first, or clear anyway?"
+                            }
                         } else {
                             showClearConfirmDialog = true
                         }
@@ -1989,6 +2100,7 @@ fun AdminFixturePublisherTab(
             }
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
@@ -1996,8 +2108,8 @@ fun AdminFixturePublisherTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 contentPadding = PaddingValues(vertical = 4.dp)
             ) {
-                if (isFixturesLocked) {
-                    item {
+                if (isMatchweekLocked) {
+                    item(key = "header_locked_banner") {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(12.dp),
@@ -2012,7 +2124,7 @@ fun AdminFixturePublisherTab(
                             ) {
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "🔒 GW $selectedMatchweek locked. Finish matches & use 'Clear & New' to advance.",
+                                    text = "Game #$selectedMatchweek permanently locked after All Picks. Finish results & use 'Clear & New'.",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
@@ -2021,10 +2133,30 @@ fun AdminFixturePublisherTab(
                             }
                         }
                     }
+                } else if (hasPredictions) {
+                    item(key = "header_predictions_notice") {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(
+                                text = if (isFixturesPosted) {
+                                    "Matches posted. Tap 'Edit Matches' below if you need to adjust & re-share before All Picks locks."
+                                } else {
+                                    "Draft/Edit Mode: Add, edit, or drag handles to reorder matches, then tap 'Post Matches'."
+                                },
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                            )
+                        }
+                    }
                 }
 
-                if (fixturesList.isEmpty()) {
-                    item {
+                if (localOrder.isEmpty()) {
+                    item(key = "empty_fixtures_card") {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(14.dp),
@@ -2047,7 +2179,7 @@ fun AdminFixturePublisherTab(
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
-                                    text = "Tap 'Suggest' to auto-populate official Premier League fixtures based on system date & time.",
+                                    text = "Tap 'Suggest' to auto-populate Premier League fixtures or 'Add Match' to enter any Game Number.",
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                     textAlign = TextAlign.Center
@@ -2055,7 +2187,7 @@ fun AdminFixturePublisherTab(
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Button(
                                     onClick = { viewModel.suggestFixturesFromSchedule() },
-                                    enabled = !isFixturesLocked,
+                                    enabled = !isEditBlocked,
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                                     modifier = Modifier.heightIn(min = 36.dp).testTag("admin_suggest_empty_button")
@@ -2068,7 +2200,7 @@ fun AdminFixturePublisherTab(
                         }
                     }
                 } else {
-                    item {
+                    item(key = "warning_banner") {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
                             shape = RoundedCornerShape(12.dp),
@@ -2083,7 +2215,7 @@ fun AdminFixturePublisherTab(
                             ) {
                                 Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
                                 Text(
-                                    text = "⚠️ WARNING: Reordering or changing match positions will alter match sequence and sync IDs!",
+                                    text = "Drag the handle icon on any card to reorder matches, then tap 'Post Matches' below before sharing!",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer
@@ -2092,7 +2224,7 @@ fun AdminFixturePublisherTab(
                         }
                     }
 
-                    itemsIndexed(fixturesList, key = { idx, f -> (f["id"] as? Int) ?: idx }) { index, fixture ->
+                    itemsIndexed(localOrder, key = { idx, f -> (f["id"] as? Int) ?: idx }) { index, fixture ->
                         val fixtureId = (fixture["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
                         var homeName by remember(fixtureId, fixture["homeTeamName"]) { mutableStateOf(fixture["homeTeamName"].toString()) }
                         var awayName by remember(fixtureId, fixture["awayTeamName"]) { mutableStateOf(fixture["awayTeamName"].toString()) }
@@ -2103,10 +2235,19 @@ fun AdminFixturePublisherTab(
                             mutableStateOf((fixture["time"] as? String)?.ifBlank { "15:00" } ?: "15:00")
                         }
                         val itemLeague = (fixture["league"] as? String) ?: "Premier League"
+                        val isDragging = draggedFixtureId == fixtureId
 
                         Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zIndex(if (isDragging) 1f else 0f)
+                                .graphicsLayer {
+                                    translationY = if (isDragging) dragOffsetY else 0f
+                                    scaleX = if (isDragging) 1.02f else 1f
+                                    scaleY = if (isDragging) 1.02f else 1f
+                                }
+                                .testTag("admin_fixture_card_$fixtureId"),
+                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 12.dp else 6.dp),
                             shape = RoundedCornerShape(20.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
@@ -2125,15 +2266,89 @@ fun AdminFixturePublisherTab(
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        if (!isEditBlocked) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(36.dp)
+                                                    .testTag("fixture_drag_handle_$fixtureId")
+                                                    .pointerInput(fixtureId, localOrder.size) {
+                                                        detectVerticalDragGestures(
+                                                            onDragStart = {
+                                                                draggedFixtureId = fixtureId
+                                                                dragOffsetY = 0f
+                                                            },
+                                                            onVerticalDrag = { change, dragAmount ->
+                                                                change.consume()
+                                                                dragOffsetY += dragAmount
+                                                                val currentIdx = localOrder.indexOfFirst { (it["id"] as? Int) == fixtureId }
+                                                                if (currentIdx >= 0) {
+                                                                    val itemHeightPx = listState.layoutInfo.visibleItemsInfo
+                                                                        .firstOrNull { info -> info.key == fixtureId }
+                                                                        ?.size?.toFloat() ?: 340f
+                                                                    val threshold = (itemHeightPx * 0.55f).coerceAtLeast(100f)
+                                                                    if (dragOffsetY > threshold && currentIdx < localOrder.lastIndex) {
+                                                                        val mutable = localOrder.toMutableList()
+                                                                        val moved = mutable.removeAt(currentIdx)
+                                                                        mutable.add(currentIdx + 1, moved)
+                                                                        localOrder = mutable
+                                                                        dragOffsetY -= itemHeightPx
+                                                                    } else if (dragOffsetY < -threshold && currentIdx > 0) {
+                                                                        val mutable = localOrder.toMutableList()
+                                                                        val moved = mutable.removeAt(currentIdx)
+                                                                        mutable.add(currentIdx - 1, moved)
+                                                                        localOrder = mutable
+                                                                        dragOffsetY += itemHeightPx
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDragEnd = {
+                                                                draggedFixtureId = null
+                                                                dragOffsetY = 0f
+                                                                val orderChanged = localOrder.map { it["id"] } != fixturesList.map { it["id"] }
+                                                                if (orderChanged) {
+                                                                    if (hasPredictions) {
+                                                                        pendingReorderList = localOrder
+                                                                        showRearrangeDeletePredsDialog = true
+                                                                    } else {
+                                                                        viewModel.updatePublishedFixtures(localOrder)
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                draggedFixtureId = null
+                                                                dragOffsetY = 0f
+                                                                localOrder = fixturesList
+                                                            }
+                                                        )
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.DragIndicator,
+                                                    contentDescription = "Drag to Reorder Match",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(22.dp)
+                                                )
+                                            }
+                                        }
+
                                         Surface(
-                                            color = if (isFixturesLocked) MaterialTheme.colorScheme.errorContainer else Color(0xFF00C853),
+                                            color = when {
+                                                isMatchweekLocked -> MaterialTheme.colorScheme.errorContainer
+                                                isFixturesPosted -> Color(0xFF0284C7)
+                                                else -> Color(0xFF00C853)
+                                            },
                                             shape = RoundedCornerShape(8.dp)
                                         ) {
                                             Text(
-                                                text = if (isFixturesLocked) "LOCKED" else "OPEN",
+                                                text = when {
+                                                    isMatchweekLocked -> "LOCKED"
+                                                    isFixturesPosted -> "POSTED"
+                                                    else -> "EDITABLE"
+                                                },
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = if (isFixturesLocked) MaterialTheme.colorScheme.onErrorContainer else Color.White,
+                                                color = if (isMatchweekLocked) MaterialTheme.colorScheme.onErrorContainer else Color.White,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
@@ -2150,83 +2365,54 @@ fun AdminFixturePublisherTab(
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
-
-                                        if (!isFixturesLocked) {
-                                            IconButton(
-                                                onClick = {
-                                                    if (index > 0) {
-                                                        val mutableList = fixturesList.toMutableList()
-                                                        val item = mutableList.removeAt(index)
-                                                        mutableList.add(index - 1, item)
-                                                        viewModel.updatePublishedFixtures(mutableList)
-                                                    }
-                                                },
-                                                enabled = index > 0,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up", modifier = Modifier.size(16.dp))
-                                            }
-                                            IconButton(
-                                                onClick = {
-                                                    if (index < fixturesList.size - 1) {
-                                                        val mutableList = fixturesList.toMutableList()
-                                                        val item = mutableList.removeAt(index)
-                                                        mutableList.add(index + 1, item)
-                                                        viewModel.updatePublishedFixtures(mutableList)
-                                                    }
-                                                },
-                                                enabled = index < fixturesList.size - 1,
-                                                modifier = Modifier.size(28.dp)
-                                            ) {
-                                                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down", modifier = Modifier.size(16.dp))
-                                            }
-                                        }
                                     }
 
                                     IconButton(
                                         onClick = {
-                                            if (isFixturesLocked) {
+                                            if (isEditBlocked) {
                                                 coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar("Cannot delete fixtures while Matchweek $selectedMatchweek is locked!")
+                                                    val reason = if (isMatchweekLocked) {
+                                                        "Cannot delete fixtures after All Picks lock!"
+                                                    } else {
+                                                        "Tap 'Edit Matches' first to delete a match."
+                                                    }
+                                                    snackbarHostState.showSnackbar(reason)
                                                 }
                                             } else {
                                                 viewModel.deleteMatchFixture(fixtureId)
                                             }
                                         },
-                                        modifier = Modifier.size(32.dp)
+                                        modifier = Modifier.size(36.dp)
                                     ) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = if (isFixturesLocked) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error)
+                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = if (isEditBlocked) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error)
                                     }
                                 }
 
                                 Spacer(modifier = Modifier.height(8.dp))
 
-                                Row(
+                                Column(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
                                 ) {
-                                    Box(modifier = Modifier.weight(1.4f)) {
-                                        SystemDateDropdownSelector(
-                                            selectedDate = fixtureDate,
-                                            enabled = !isFixturesLocked,
-                                            label = "Date",
-                                            onDateSelected = { pickedDate ->
-                                                fixtureDate = pickedDate
-                                                viewModel.updateMatchFixture(fixtureId, date = pickedDate, time = fixtureTime)
-                                            }
-                                        )
-                                    }
-                                    Box(modifier = Modifier.weight(1f)) {
-                                        KickoffTimeDropdownSelector(
-                                            selectedTime = fixtureTime,
-                                            enabled = !isFixturesLocked,
-                                            label = "Time",
-                                            onTimeSelected = { pickedTime ->
-                                                fixtureTime = pickedTime
-                                                viewModel.updateMatchFixture(fixtureId, date = fixtureDate, time = pickedTime)
-                                            }
-                                        )
-                                    }
+                                    SystemDateDropdownSelector(
+                                        selectedDate = fixtureDate,
+                                        enabled = !isEditBlocked,
+                                        label = "Date",
+                                        onDateSelected = { pickedDate ->
+                                            fixtureDate = pickedDate
+                                            viewModel.updateMatchFixture(fixtureId, date = pickedDate, time = fixtureTime)
+                                        }
+                                    )
+                                    FourDigitTimeStepper(
+                                        selectedTime = fixtureTime,
+                                        enabled = !isEditBlocked,
+                                        label = "Kickoff Time (HH:MM)",
+                                        tagPrefix = "fixture_time_$fixtureId",
+                                        onTimeSelected = { pickedTime ->
+                                            fixtureTime = pickedTime
+                                            viewModel.updateMatchFixture(fixtureId, date = fixtureDate, time = pickedTime)
+                                        }
+                                    )
                                 }
 
                                 Spacer(modifier = Modifier.height(10.dp))
@@ -2246,14 +2432,15 @@ fun AdminFixturePublisherTab(
                                             label = "Home",
                                             selectedTeam = homeName,
                                             selectedLeague = itemLeague,
+                                            enabled = !isEditBlocked,
                                             onTeamSelected = { team, _ ->
-                                                if (!isFixturesLocked) {
+                                                if (!isEditBlocked) {
                                                     homeName = team
                                                     viewModel.updateMatchFixture(fixtureId, homeTeamName = team)
                                                 }
                                             },
                                             onCustomTeamEntered = { team ->
-                                                if (!isFixturesLocked) {
+                                                if (!isEditBlocked) {
                                                     homeName = team
                                                     viewModel.updateMatchFixture(fixtureId, homeTeamName = team)
                                                 }
@@ -2273,14 +2460,15 @@ fun AdminFixturePublisherTab(
                                             label = "Away",
                                             selectedTeam = awayName,
                                             selectedLeague = itemLeague,
+                                            enabled = !isEditBlocked,
                                             onTeamSelected = { team, _ ->
-                                                if (!isFixturesLocked) {
+                                                if (!isEditBlocked) {
                                                     awayName = team
                                                     viewModel.updateMatchFixture(fixtureId, awayTeamName = team)
                                                 }
                                             },
                                             onCustomTeamEntered = { team ->
-                                                if (!isFixturesLocked) {
+                                                if (!isEditBlocked) {
                                                     awayName = team
                                                     viewModel.updateMatchFixture(fixtureId, awayTeamName = team)
                                                 }
@@ -2296,6 +2484,55 @@ fun AdminFixturePublisherTab(
 
             Spacer(modifier = Modifier.height(4.dp))
 
+            // Post Matches / Edit Toggle Button
+            Button(
+                onClick = {
+                    if (isFixturesPosted) {
+                        if (hasPredictions) {
+                            pendingReorderList = null
+                            showRearrangeDeletePredsDialog = true
+                        } else {
+                            viewModel.setFixturesPosted(false)
+                        }
+                    } else {
+                        if (localOrder != fixturesList) {
+                            if (hasPredictions) {
+                                pendingReorderList = localOrder
+                                showRearrangeDeletePredsDialog = true
+                            } else {
+                                viewModel.updatePublishedFixtures(localOrder)
+                                viewModel.setFixturesPosted(true)
+                            }
+                        } else {
+                            viewModel.setFixturesPosted(true)
+                        }
+                    }
+                },
+                enabled = !isMatchweekLocked && localOrder.isNotEmpty(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 42.dp)
+                    .testTag("admin_post_edit_matches_button"),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isFixturesPosted) Color(0xFFF59E0B) else Color(0xFF00C853)
+                )
+            ) {
+                Icon(
+                    imageVector = if (isFixturesPosted) Icons.Default.Edit else Icons.Default.Check,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp),
+                    tint = Color.White
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isFixturesPosted) "Edit" else "Post Matches",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = Color.White
+                )
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -2303,7 +2540,7 @@ fun AdminFixturePublisherTab(
             ) {
                 Button(
                     onClick = {
-                        val uri = viewModel.generateGameweekFixturesJsonFile(context, fixturesList)
+                        val uri = viewModel.generateGameweekFixturesJsonFile(context, localOrder)
                         uri?.let {
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "application/json"
@@ -2313,6 +2550,7 @@ fun AdminFixturePublisherTab(
                             context.startActivity(Intent.createChooser(intent, "Share Matches FNC File via Quick Share"))
                         }
                     },
+                    enabled = localOrder.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
@@ -2325,8 +2563,9 @@ fun AdminFixturePublisherTab(
 
                 Button(
                     onClick = {
-                        animatedFixturesBitmaps = viewModel.generateGameweekFixturesAnimatedQrBitmaps(fixturesList)
+                        animatedFixturesBitmaps = viewModel.generateGameweekFixturesAnimatedQrBitmaps(localOrder)
                     },
+                    enabled = localOrder.isNotEmpty(),
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
@@ -2339,8 +2578,9 @@ fun AdminFixturePublisherTab(
 
                 Button(
                     onClick = {
-                        wifiFixturesPayload = viewModel.generateGameweekFixturesJsonPayload(fixturesList).toString()
+                        wifiFixturesPayload = viewModel.generateGameweekFixturesJsonPayload(localOrder).toString()
                     },
+                    enabled = localOrder.isNotEmpty(),
                     modifier = Modifier
                         .weight(1f)
                         .testTag("admin_share_fixtures_wifi_button"),
@@ -2369,14 +2609,86 @@ fun AdminFixturePublisherTab(
         )
     }
 
+    standingsPdfWarningText?.let { warning ->
+        AlertDialog(
+            onDismissRequest = { standingsPdfWarningText = null },
+            modifier = Modifier.testTag("admin_clear_standings_pdf_warning_dialog"),
+            title = { Text("Standings / PDF Not Saved", fontWeight = FontWeight.Bold) },
+            text = { Text(warning, fontSize = 13.sp) },
+            confirmButton = {
+                Button(
+                    onClick = { standingsPdfWarningText = null },
+                    modifier = Modifier.testTag("admin_clear_go_save_button")
+                ) {
+                    Text("Go Save First", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        standingsPdfWarningText = null
+                        showClearConfirmDialog = true
+                    },
+                    modifier = Modifier.testTag("admin_clear_anyway_button")
+                ) {
+                    Text("Clear Anyway", color = MaterialTheme.colorScheme.error)
+                }
+            }
+        )
+    }
+
+    if (showRearrangeDeletePredsDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showRearrangeDeletePredsDialog = false
+                pendingReorderList = null
+                localOrder = fixturesList
+            },
+            modifier = Modifier.testTag("admin_rearrange_delete_preds_dialog"),
+            title = { Text("Received Predictions Will Be Deleted", fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    "You have already received $predCountForWeek prediction(s) for Game #$selectedMatchweek. Rearranging or editing the fixtures now will DELETE all received predictions so scores stay aligned.\n\nProceed?",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val toCommit = pendingReorderList
+                        showRearrangeDeletePredsDialog = false
+                        pendingReorderList = null
+                        viewModel.rearrangeFixturesDeletingPredictions(toCommit)
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("admin_rearrange_confirm_delete_button")
+                ) {
+                    Text("Delete Predictions & Edit", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showRearrangeDeletePredsDialog = false
+                        pendingReorderList = null
+                        localOrder = fixturesList
+                    },
+                    modifier = Modifier.testTag("admin_rearrange_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
     if (showClearConfirmDialog) {
         AlertDialog(
             onDismissRequest = { showClearConfirmDialog = false },
             modifier = Modifier.testTag("admin_clear_matchweek_confirm_dialog"),
-            title = { Text("Clear Matchweek & Post New?", fontWeight = FontWeight.Bold) },
+            title = { Text("Clear Matches & Start Fresh?", fontWeight = FontWeight.Bold) },
             text = {
                 Text(
-                    "This will archive Matchweek $selectedMatchweek results/standings, clear its active fixtures, and start fresh on Matchweek ${selectedMatchweek + 1} (unlocking predictions for the new week).\n\nProceed?",
+                    "This will archive Game #$selectedMatchweek and clear its current matches, predictions, and lock.\n\nAfter clearing, tap 'Add Match' to enter the new Game Number yourself and add your new fixtures.\n\nProceed?",
                     fontSize = 13.sp
                 )
             },
@@ -2390,7 +2702,7 @@ fun AdminFixturePublisherTab(
                     },
                     modifier = Modifier.testTag("admin_clear_matchweek_confirm_yes")
                 ) {
-                    Text("Yes, Start GW ${selectedMatchweek + 1}", fontWeight = FontWeight.Bold)
+                    Text("Yes, Clear Matches", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -2404,7 +2716,7 @@ fun AdminFixturePublisherTab(
     wifiFixturesPayload?.let { payload ->
         com.example.footballpredict.admin.util.AdminWifiDirectSendDialog(
             title = "Send Matches via Wi-Fi Direct",
-            subtitle = "Push Gameweek $selectedMatchweek fixtures directly to a participant device.",
+            subtitle = "Push Game #$selectedMatchweek fixtures directly to a participant device.",
             payloadJson = payload,
             onDismiss = { wifiFixturesPayload = null },
             onSentSuccess = { msg ->
@@ -2428,7 +2740,7 @@ fun AdminFixturePublisherTab(
 
         AlertDialog(
             onDismissRequest = { animatedFixturesBitmaps = emptyList() },
-            title = { Text("Gameweek $selectedMatchweek Fixtures Animated QR", fontWeight = FontWeight.Bold) },
+            title = { Text("Game #$selectedMatchweek Fixtures Animated QR", fontWeight = FontWeight.Bold) },
             text = {
                 Column(
                     modifier = Modifier
@@ -2437,7 +2749,7 @@ fun AdminFixturePublisherTab(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Text("Scan these animated frames in the User App to load match fixtures!", fontSize = 11.sp, textAlign = TextAlign.Center)
+                    Text("1 match per QR frame for maximum scan clarity! Scan in the User App to load fixtures.", fontSize = 11.sp, textAlign = TextAlign.Center)
                     Surface(
                         color = Color.White,
                         shape = RoundedCornerShape(20.dp),
@@ -2497,6 +2809,7 @@ fun AdminFixturePublisherTab(
         val leagueOptions = listOf("Premier League", "Champions League", "UEFA Nations League", "La Liga", "Ligue 1", "Bundesliga", "Other")
 
         val systemTodayDate = remember { buildSystemDateOptions().first().first }
+        var newGameweekText by remember { mutableStateOf(selectedMatchweek.toString()) }
         var newHome by remember { mutableStateOf("Arsenal") }
         var newAway by remember { mutableStateOf("Chelsea") }
         var newDate by remember { mutableStateOf(systemTodayDate) }
@@ -2512,6 +2825,50 @@ fun AdminFixturePublisherTab(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
+                    // Game Number input inside Add New Match dialog (supports numbers beyond 52 up to 9999)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newGameweekText,
+                            onValueChange = { input ->
+                                val digits = input.filter { it.isDigit() }.take(4)
+                                newGameweekText = digits
+                            },
+                            label = { Text("Game Number") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            modifier = Modifier
+                                .weight(1f)
+                                .testTag("add_match_gameweek_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        FilledTonalIconButton(
+                            onClick = {
+                                val current = newGameweekText.toIntOrNull() ?: selectedMatchweek
+                                if (current > 1) newGameweekText = (current - 1).toString()
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("add_match_gameweek_minus")
+                        ) {
+                            Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        }
+                        FilledTonalIconButton(
+                            onClick = {
+                                val current = newGameweekText.toIntOrNull() ?: selectedMatchweek
+                                if (current < 9999) newGameweekText = (current + 1).toString()
+                            },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .testTag("add_match_gameweek_plus")
+                        ) {
+                            Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                        }
+                    }
+
                     ExposedDropdownMenuBox(
                         expanded = leagueExpanded,
                         onExpandedChange = { leagueExpanded = !leagueExpanded },
@@ -2567,11 +2924,11 @@ fun AdminFixturePublisherTab(
                         onDateSelected = { newDate = it }
                     )
 
-                    KickoffTimeDropdownSelector(
+                    FourDigitTimeStepper(
                         selectedTime = newTime,
                         enabled = true,
                         label = "Kickoff Time (GMT+3)",
-                        dropdownTag = "add_match_time_dropdown",
+                        tagPrefix = "add_match_time",
                         onTimeSelected = { newTime = it }
                     )
                 }
@@ -2579,12 +2936,14 @@ fun AdminFixturePublisherTab(
             confirmButton = {
                 Button(
                     onClick = {
+                        val mwNum = (newGameweekText.toIntOrNull() ?: selectedMatchweek).coerceIn(1, 9999)
                         viewModel.addMatchFixture(
                             league = newLeague,
                             homeTeamName = newHome,
                             awayTeamName = newAway,
                             date = newDate,
-                            time = newTime
+                            time = newTime,
+                            targetMatchweek = mwNum
                         )
                         showAddDialog = false
                     },
@@ -2677,60 +3036,147 @@ fun SystemDateDropdownSelector(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun KickoffTimeDropdownSelector(
+fun FourDigitTimeStepper(
     selectedTime: String,
     enabled: Boolean,
-    label: String = "Kickoff Time",
-    dropdownTag: String? = null,
+    label: String = "Kickoff Time (HH:MM)",
+    tagPrefix: String = "time_stepper",
     onTimeSelected: (String) -> Unit
 ) {
-    var expanded by remember { mutableStateOf(false) }
-    val baseTimes = remember {
-        listOf("12:00", "13:30", "15:00", "16:30", "17:30", "18:00", "19:30", "20:00", "21:00", "22:00")
-    }
-    val timeOptions = remember(selectedTime, baseTimes) {
-        if (selectedTime.isNotBlank() && baseTimes.none { it == selectedTime }) {
-            listOf(selectedTime) + baseTimes
-        } else {
-            baseTimes
-        }
+    val (h1, h2, m1, m2) = remember(selectedTime) {
+        val parts = selectedTime.split(":")
+        val hh = (parts.getOrNull(0)?.toIntOrNull() ?: 15).coerceIn(0, 23)
+        val mm = (parts.getOrNull(1)?.toIntOrNull() ?: 0).coerceIn(0, 59)
+        listOf(hh / 10, hh % 10, mm / 10, mm % 10)
     }
 
-    ExposedDropdownMenuBox(
-        expanded = expanded && enabled,
-        onExpandedChange = { if (enabled) expanded = !expanded },
-        modifier = Modifier.fillMaxWidth()
+    fun emit(nh1: Int, nh2: Int, nm1: Int, nm2: Int) {
+        val clampedH1 = nh1.coerceIn(0, 2)
+        val maxH2 = if (clampedH1 == 2) 3 else 9
+        val clampedH2 = nh2.coerceIn(0, maxH2)
+        val clampedM1 = nm1.coerceIn(0, 5)
+        val clampedM2 = nm2.coerceIn(0, 9)
+        onTimeSelected("$clampedH1$clampedH2:$clampedM1$clampedM2")
+    }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag(tagPrefix)
     ) {
-        OutlinedTextField(
-            value = selectedTime,
-            onValueChange = {},
-            readOnly = true,
-            enabled = enabled,
-            label = { Text(label, fontSize = 10.sp) },
-            trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
-            modifier = Modifier
-                .fillMaxWidth()
-                .then(if (dropdownTag != null) Modifier.testTag(dropdownTag) else Modifier)
-                .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled),
-            textStyle = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-            singleLine = true,
-            shape = RoundedCornerShape(12.dp)
-        )
-        ExposedDropdownMenu(
-            expanded = expanded && enabled,
-            onDismissRequest = { expanded = false },
-            modifier = Modifier.heightIn(max = 260.dp)
+        Column(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            timeOptions.forEach { t ->
-                DropdownMenuItem(
-                    text = { Text(t, fontSize = 12.sp, fontWeight = if (t == selectedTime) FontWeight.Bold else FontWeight.Normal) },
-                    onClick = {
-                        onTimeSelected(t)
-                        expanded = false
-                    }
+            Text(
+                text = label,
+                fontSize = 10.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(modifier = Modifier.height(4.dp))
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                DigitStepperColumn(
+                    digit = h1,
+                    min = 0,
+                    max = 2,
+                    enabled = enabled,
+                    upTag = "${tagPrefix}_h1_up",
+                    downTag = "${tagPrefix}_h1_down",
+                    valueTag = "${tagPrefix}_h1_value",
+                    onChange = { emit(it, h2, m1, m2) }
                 )
+                DigitStepperColumn(
+                    digit = h2,
+                    min = 0,
+                    max = if (h1 == 2) 3 else 9,
+                    enabled = enabled,
+                    upTag = "${tagPrefix}_h2_up",
+                    downTag = "${tagPrefix}_h2_down",
+                    valueTag = "${tagPrefix}_h2_value",
+                    onChange = { emit(h1, it, m1, m2) }
+                )
+                Text(
+                    ":",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.padding(horizontal = 2.dp)
+                )
+                DigitStepperColumn(
+                    digit = m1,
+                    min = 0,
+                    max = 5,
+                    enabled = enabled,
+                    upTag = "${tagPrefix}_m1_up",
+                    downTag = "${tagPrefix}_m1_down",
+                    valueTag = "${tagPrefix}_m1_value",
+                    onChange = { emit(h1, h2, it, m2) }
+                )
+                DigitStepperColumn(
+                    digit = m2,
+                    min = 0,
+                    max = 9,
+                    enabled = enabled,
+                    upTag = "${tagPrefix}_m2_up",
+                    downTag = "${tagPrefix}_m2_down",
+                    valueTag = "${tagPrefix}_m2_value",
+                    onChange = { emit(h1, h2, m1, it) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DigitStepperColumn(
+    digit: Int,
+    min: Int,
+    max: Int,
+    enabled: Boolean,
+    upTag: String,
+    downTag: String,
+    valueTag: String,
+    onChange: (Int) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+        ) {
+            IconButton(
+                onClick = { onChange(if (digit >= max) min else digit + 1) },
+                enabled = enabled,
+                modifier = Modifier
+                    .size(30.dp)
+                    .testTag(upTag)
+            ) {
+                Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Increase digit", modifier = Modifier.size(16.dp))
+            }
+            Text(
+                text = digit.toString(),
+                fontWeight = FontWeight.Bold,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                modifier = Modifier.testTag(valueTag)
+            )
+            IconButton(
+                onClick = { onChange(if (digit <= min) max else digit - 1) },
+                enabled = enabled,
+                modifier = Modifier
+                    .size(30.dp)
+                    .testTag(downTag)
+            ) {
+                Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Decrease digit", modifier = Modifier.size(16.dp))
             }
         }
     }
@@ -2742,6 +3188,7 @@ fun TeamDropdownSelector(
     label: String,
     selectedTeam: String,
     selectedLeague: String,
+    enabled: Boolean = true,
     onTeamSelected: (String, String) -> Unit,
     onCustomTeamEntered: (String) -> Unit
 ) {
@@ -2752,7 +3199,8 @@ fun TeamDropdownSelector(
     if (selectedLeague == "Other") {
         OutlinedTextField(
             value = selectedTeam,
-            onValueChange = { onCustomTeamEntered(it) },
+            onValueChange = { if (enabled) onCustomTeamEntered(it) },
+            enabled = enabled,
             label = { Text(label, fontSize = 10.sp) },
             modifier = Modifier.fillMaxWidth(),
             singleLine = true,
@@ -2760,24 +3208,25 @@ fun TeamDropdownSelector(
         )
     } else {
         ExposedDropdownMenuBox(
-            expanded = expanded,
-            onExpandedChange = { expanded = !expanded },
+            expanded = expanded && enabled,
+            onExpandedChange = { if (enabled) expanded = !expanded },
             modifier = Modifier.fillMaxWidth()
         ) {
             OutlinedTextField(
                 value = selectedTeam,
                 onValueChange = {},
                 readOnly = true,
+                enabled = enabled,
                 label = { Text(label, fontSize = 10.sp) },
-                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded) },
+                trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = expanded && enabled) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, true),
+                    .menuAnchor(MenuAnchorType.PrimaryNotEditable, enabled),
                 textStyle = TextStyle(fontSize = 11.sp, fontWeight = FontWeight.Bold),
                 singleLine = true
             )
             ExposedDropdownMenu(
-                expanded = expanded,
+                expanded = expanded && enabled,
                 onDismissRequest = { expanded = false }
             ) {
                 teams.forEach { team ->
@@ -2826,7 +3275,7 @@ fun GameweekSelectorHeader(
             ) {
                 Icon(Icons.Default.SportsSoccer, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
                 Text(
-                    text = "Gameweek",
+                    text = "Game Number",
                     fontWeight = FontWeight.Bold,
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -2842,7 +3291,7 @@ fun GameweekSelectorHeader(
                     onClick = { if (selectedMatchweek > 1) onMatchweekSelected(selectedMatchweek - 1) },
                     modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Previous GW", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Previous Game Number", modifier = Modifier.size(18.dp))
                 }
 
                 ExposedDropdownMenuBox(
@@ -2862,7 +3311,7 @@ fun GameweekSelectorHeader(
                             .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
                     ) {
                         Text(
-                            text = "GW $selectedMatchweek",
+                            text = "Game #$selectedMatchweek",
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                             maxLines = 1
@@ -2876,11 +3325,11 @@ fun GameweekSelectorHeader(
                         onDismissRequest = { expanded = false },
                         modifier = Modifier.heightIn(max = 260.dp)
                     ) {
-                        for (mw in 1..maxOf(50, selectedMatchweek + 10)) {
+                        for (mw in 1..maxOf(100, selectedMatchweek + 20)) {
                             DropdownMenuItem(
                                 text = {
                                     Text(
-                                        text = "Matchweek $mw",
+                                        text = "Game #$mw",
                                         fontWeight = if (mw == selectedMatchweek) FontWeight.Bold else FontWeight.Normal,
                                         fontSize = 12.sp
                                     )
@@ -2898,7 +3347,7 @@ fun GameweekSelectorHeader(
                     onClick = { onMatchweekSelected(selectedMatchweek + 1) },
                     modifier = Modifier.size(32.dp)
                 ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Next GW", modifier = Modifier.size(18.dp))
+                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Next Game Number", modifier = Modifier.size(18.dp))
                 }
             }
         }
@@ -2918,39 +3367,10 @@ fun AdminMatchResultsTab(
         currentMatchResults.associateBy { it.fixtureId }
     }
 
-    var scoreState by remember(selectedMatchweek) {
-        mutableStateOf(
-            publishedFixtures.mapIndexed { index, f ->
-                val fixtureId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                val res = resultMap[fixtureId]
-                fixtureId to (res?.homeScore?.toString() to res?.awayScore?.toString())
-            }.toMap()
-        )
-    }
-
-    var setScoresMap by remember(selectedMatchweek) {
-        mutableStateOf(
-            publishedFixtures.mapIndexed { index, f ->
-                val fixtureId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                val res = resultMap[fixtureId]
-                fixtureId to (res != null && !res.isCanceled)
-            }.toMap()
-        )
-    }
-
-    var canceledMap by remember(selectedMatchweek) {
-        mutableStateOf(
-            publishedFixtures.mapIndexed { index, f ->
-                val fixtureId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                val res = resultMap[fixtureId]
-                fixtureId to (res?.isCanceled == true)
-            }.toMap()
-        )
-    }
-
     val completedCount = publishedFixtures.indices.count { index ->
         val fixtureId = (publishedFixtures[index]["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-        setScoresMap[fixtureId] == true || canceledMap[fixtureId] == true
+        val res = resultMap[fixtureId]
+        res != null && !res.isPending
     }
 
     Column(
@@ -2963,58 +3383,67 @@ fun AdminMatchResultsTab(
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Matchweek $selectedMatchweek Match Scores",
+                    text = "Game #$selectedMatchweek Match Scores",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "Enter match scores ($completedCount/${publishedFixtures.size} Resolved)",
+                    text = "$completedCount/${publishedFixtures.size} Resolved (changes auto-saved)",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
+        }
 
-            if (publishedFixtures.isNotEmpty()) {
+        if (publishedFixtures.isNotEmpty()) {
+            Spacer(modifier = Modifier.height(8.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.clickable {
-                        val updatedScores = publishedFixtures.mapIndexed { index, f ->
-                            val fixtureId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                            val existing = scoreState[fixtureId]
-                            val hVal = existing?.first?.takeIf { !it.isNullOrBlank() } ?: "0"
-                            val aVal = existing?.second?.takeIf { !it.isNullOrBlank() } ?: "0"
-                            fixtureId to (hVal to aVal)
-                        }.toMap()
-                        val updatedSet = publishedFixtures.mapIndexed { index, f ->
-                            val fixtureId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                            fixtureId to true
-                        }.toMap()
-                        val updatedCanceled = publishedFixtures.mapIndexed { index, f ->
-                            val fixtureId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                            fixtureId to false
-                        }.toMap()
-                        scoreState = updatedScores
-                        setScoresMap = updatedSet
-                        canceledMap = updatedCanceled
-                    }
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { viewModel.setAllMatchResultsPending(false) }
+                        .testTag("admin_mark_all_ft_button")
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
                     ) {
                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Mark All Full-Time", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                     }
                 }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { viewModel.setAllMatchResultsPending(true) }
+                        .testTag("admin_set_all_pending_button")
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.Center
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Set All Pending", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
             }
         }
 
-        Spacer(modifier = Modifier.height(14.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (publishedFixtures.isEmpty()) {
             Box(
@@ -3041,7 +3470,7 @@ fun AdminMatchResultsTab(
                     .testTag("admin_results_list"),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                itemsIndexed(publishedFixtures) { index, match ->
+                itemsIndexed(publishedFixtures, key = { idx, m -> (m["id"] as? Int) ?: idx }) { index, match ->
                     val fixtureId = (match["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
                     val homeTeamName = (match["homeTeamName"] as? String) ?: "Home"
                     val awayTeamName = (match["awayTeamName"] as? String) ?: "Away"
@@ -3049,14 +3478,17 @@ fun AdminMatchResultsTab(
                     val dateStr = (match["date"] as? String) ?: "21 Nov 2026"
                     val timeStr = (match["time"] as? String) ?: "15:00"
 
-                    val (hScoreStr, aScoreStr) = scoreState[fixtureId] ?: ("" to "")
-                    val hScore = hScoreStr?.toIntOrNull() ?: 0
-                    val aScore = aScoreStr?.toIntOrNull() ?: 0
-                    val isCanceled = canceledMap[fixtureId] ?: false
-                    val isSet = (setScoresMap[fixtureId] ?: false) && !isCanceled
+                    val saved = resultMap[fixtureId]
+                    val hScore = saved?.homeScore ?: 0
+                    val aScore = saved?.awayScore ?: 0
+                    val isPending = saved == null || saved.isPending
+                    val isCanceled = !isPending && saved?.isCanceled == true
+                    val isFullTime = !isPending && !isCanceled
 
                     Card(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_result_card_$fixtureId"),
                         elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
                         shape = RoundedCornerShape(20.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -3075,21 +3507,35 @@ fun AdminMatchResultsTab(
                                 Surface(
                                     color = when {
                                         isCanceled -> Color(0xFFF59E0B)
-                                        isSet -> Color(0xFF00C853)
-                                        else -> MaterialTheme.colorScheme.primaryContainer
+                                        isFullTime -> Color(0xFF00C853)
+                                        else -> MaterialTheme.colorScheme.surfaceVariant
                                     },
-                                    shape = RoundedCornerShape(8.dp)
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .clickable {
+                                            viewModel.upsertMatchResult(
+                                                AdminMatchResultEntity(
+                                                    fixtureId = fixtureId,
+                                                    matchweek = selectedMatchweek,
+                                                    homeScore = hScore,
+                                                    awayScore = aScore,
+                                                    isCanceled = false,
+                                                    isPending = !isPending
+                                                )
+                                            )
+                                        }
+                                        .testTag("admin_result_status_badge_$fixtureId")
                                 ) {
                                     Text(
                                         text = when {
                                             isCanceled -> "MATCH CANCELED (0 PTS)"
-                                            isSet -> "SCORE SET ($hScore - $aScore)"
-                                            else -> "FULL-TIME"
+                                            isFullTime -> "FULL-TIME ($hScore - $aScore)"
+                                            else -> "PENDING"
                                         },
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isCanceled || isSet) Color.White else MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                        color = if (isCanceled || isFullTime) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
 
@@ -3137,25 +3583,35 @@ fun AdminMatchResultsTab(
                                 ) {
                                     ScoreEntryStepper(
                                         value = hScore,
-                                        enabled = !isSet && !isCanceled,
+                                        enabled = isPending,
                                         onValueChange = { newH ->
-                                            if (!isSet && !isCanceled) {
-                                                scoreState = scoreState.toMutableMap().apply {
-                                                    put(fixtureId, newH.toString() to aScore.toString())
-                                                }
-                                            }
+                                            viewModel.upsertMatchResult(
+                                                AdminMatchResultEntity(
+                                                    fixtureId = fixtureId,
+                                                    matchweek = selectedMatchweek,
+                                                    homeScore = newH,
+                                                    awayScore = aScore,
+                                                    isCanceled = false,
+                                                    isPending = true
+                                                )
+                                            )
                                         }
                                     )
                                     Text(":", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
                                     ScoreEntryStepper(
                                         value = aScore,
-                                        enabled = !isSet && !isCanceled,
+                                        enabled = isPending,
                                         onValueChange = { newA ->
-                                            if (!isSet && !isCanceled) {
-                                                scoreState = scoreState.toMutableMap().apply {
-                                                    put(fixtureId, hScore.toString() to newA.toString())
-                                                }
-                                            }
+                                            viewModel.upsertMatchResult(
+                                                AdminMatchResultEntity(
+                                                    fixtureId = fixtureId,
+                                                    matchweek = selectedMatchweek,
+                                                    homeScore = hScore,
+                                                    awayScore = newA,
+                                                    isCanceled = false,
+                                                    isPending = true
+                                                )
+                                            )
                                         }
                                     )
                                 }
@@ -3189,18 +3645,20 @@ fun AdminMatchResultsTab(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (!isSet) {
+                                if (isPending) {
                                     Button(
                                         onClick = {
-                                            canceledMap = canceledMap.toMutableMap().apply { put(fixtureId, false) }
-                                            scoreState = scoreState.toMutableMap().apply {
-                                                put(fixtureId, hScore.toString() to aScore.toString())
-                                            }
-                                            setScoresMap = setScoresMap.toMutableMap().apply {
-                                                put(fixtureId, true)
-                                            }
+                                            viewModel.upsertMatchResult(
+                                                AdminMatchResultEntity(
+                                                    fixtureId = fixtureId,
+                                                    matchweek = selectedMatchweek,
+                                                    homeScore = hScore,
+                                                    awayScore = aScore,
+                                                    isCanceled = false,
+                                                    isPending = false
+                                                )
+                                            )
                                         },
-                                        enabled = !isCanceled,
                                         modifier = Modifier
                                             .weight(1f)
                                             .heightIn(min = 48.dp)
@@ -3210,14 +3668,21 @@ fun AdminMatchResultsTab(
                                     ) {
                                         Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Set Score", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White, maxLines = 1)
+                                        Text("Set Full-Time", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White, maxLines = 1)
                                     }
                                 } else {
                                     Button(
                                         onClick = {
-                                            setScoresMap = setScoresMap.toMutableMap().apply {
-                                                put(fixtureId, false)
-                                            }
+                                            viewModel.upsertMatchResult(
+                                                AdminMatchResultEntity(
+                                                    fixtureId = fixtureId,
+                                                    matchweek = selectedMatchweek,
+                                                    homeScore = hScore,
+                                                    awayScore = aScore,
+                                                    isCanceled = false,
+                                                    isPending = true
+                                                )
+                                            )
                                         },
                                         modifier = Modifier
                                             .weight(1f)
@@ -3228,17 +3693,23 @@ fun AdminMatchResultsTab(
                                     ) {
                                         Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Edit Score", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        Text("Set Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                                     }
                                 }
 
                                 OutlinedButton(
                                     onClick = {
                                         val nextCanceled = !isCanceled
-                                        canceledMap = canceledMap.toMutableMap().apply { put(fixtureId, nextCanceled) }
-                                        if (nextCanceled) {
-                                            setScoresMap = setScoresMap.toMutableMap().apply { put(fixtureId, false) }
-                                        }
+                                        viewModel.upsertMatchResult(
+                                            AdminMatchResultEntity(
+                                                fixtureId = fixtureId,
+                                                matchweek = selectedMatchweek,
+                                                homeScore = if (nextCanceled) 0 else hScore,
+                                                awayScore = if (nextCanceled) 0 else aScore,
+                                                isCanceled = nextCanceled,
+                                                isPending = !nextCanceled
+                                            )
+                                        )
                                     },
                                     modifier = Modifier
                                         .weight(1f)
@@ -3270,24 +3741,17 @@ fun AdminMatchResultsTab(
 
             Button(
                 onClick = {
-                    val resultsToSave = publishedFixtures.mapIndexedNotNull { index, match ->
+                    val resultsToSave = publishedFixtures.mapIndexed { index, match ->
                         val fixtureId = (match["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
-                        val isCanceled = canceledMap[fixtureId] ?: false
-                        val isSet = setScoresMap[fixtureId] ?: false
-                        val (hStr, aStr) = scoreState[fixtureId] ?: (null to null)
-                        if (!isCanceled && !isSet && hStr.isNullOrBlank() && aStr.isNullOrBlank()) {
-                            null
-                        } else {
-                            val h = if (isCanceled) 0 else (hStr?.toIntOrNull() ?: 0)
-                            val a = if (isCanceled) 0 else (aStr?.toIntOrNull() ?: 0)
-                            AdminMatchResultEntity(
-                                fixtureId = fixtureId,
-                                matchweek = selectedMatchweek,
-                                homeScore = h,
-                                awayScore = a,
-                                isCanceled = isCanceled
-                            )
-                        }
+                        val existing = resultMap[fixtureId]
+                        existing ?: AdminMatchResultEntity(
+                            fixtureId = fixtureId,
+                            matchweek = selectedMatchweek,
+                            homeScore = 0,
+                            awayScore = 0,
+                            isCanceled = false,
+                            isPending = true
+                        )
                     }
                     viewModel.saveResultsAndCalculateStandings(resultsToSave) {
                         onDoneCalculated()
@@ -3358,7 +3822,8 @@ fun AdminSelfPredictTab(
     var username by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var successMsg by remember { mutableStateOf<String?>(null) }
-    var scoreMap by remember(selectedMatchweek, publishedFixtures) {
+    var resetCounter by remember { mutableStateOf(0) }
+    var scoreMap by remember(selectedMatchweek, publishedFixtures, resetCounter) {
         mutableStateOf(
             publishedFixtures.mapIndexed { idx, f ->
                 val fId = (f["id"] as? Int) ?: (selectedMatchweek * 100 + idx + 1)
@@ -3376,7 +3841,7 @@ fun AdminSelfPredictTab(
     ) {
         Column {
             Text(
-                text = "Place Admin Prediction (GW $selectedMatchweek)",
+                text = "Place Admin Prediction (Game #$selectedMatchweek)",
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 color = MaterialTheme.colorScheme.onSurface
@@ -3407,7 +3872,7 @@ fun AdminSelfPredictTab(
                 ) {
                     Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
                     Text(
-                        text = "Predictions locked since $formattedTime. Neither Admin nor users can place or edit predictions until matches finish and a new matchweek is posted.",
+                        text = "Predictions locked since $formattedTime. Neither Admin nor users can place or edit predictions until matches finish and a new game is posted.",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onErrorContainer
@@ -3459,7 +3924,7 @@ fun AdminSelfPredictTab(
                 contentAlignment = Alignment.Center
             ) {
                 Text(
-                    text = "No fixtures posted for Matchweek $selectedMatchweek yet.\nAdd matches in the Fixtures tab first.",
+                    text = "No fixtures posted for Game #$selectedMatchweek yet.\nAdd matches in the Fixtures tab first.",
                     textAlign = TextAlign.Center,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -3531,6 +3996,7 @@ fun AdminSelfPredictTab(
                     viewModel.placeAdminPrediction(username, scoreMap) { ok, msg ->
                         if (ok) {
                             username = ""
+                            resetCounter++
                             errorMsg = null
                             successMsg = msg
                         } else {
@@ -3655,7 +4121,7 @@ fun AdminPredictionCard(pred: AdminPredictionEntity) {
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = "MW ${pred.matchweek}",
+                            text = "Game #${pred.matchweek}",
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -3738,6 +4204,8 @@ fun AdminQrScanner(
                         val barcodeScanner = BarcodeScanning.getClient()
                         val executor = Executors.newSingleThreadExecutor()
                         val isAnalyzing = AtomicBoolean(false)
+                        var lastScannedRaw = ""
+                        var lastScannedAtMs = 0L
 
                         @SuppressLint("TrustAllX509TrustManager", "UnsafeOptInUsageError")
                         val imageAnalysis = ImageAnalysis.Builder()
@@ -3752,9 +4220,14 @@ fun AdminQrScanner(
                                         )
                                         barcodeScanner.process(image)
                                             .addOnSuccessListener { barcodes ->
+                                                val now = System.currentTimeMillis()
                                                 for (barcode in barcodes) {
                                                     barcode.rawValue?.let { raw ->
-                                                        onQrCodeScanned(raw)
+                                                        if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                            lastScannedRaw = raw
+                                                            lastScannedAtMs = now
+                                                            onQrCodeScanned(raw)
+                                                        }
                                                     }
                                                 }
                                             }

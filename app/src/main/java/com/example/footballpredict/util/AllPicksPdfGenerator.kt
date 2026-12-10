@@ -41,7 +41,7 @@ object AllPicksPdfGenerator {
 
             paint.textSize = 13f
             paint.isFakeBoldText = false
-            canvas.drawText("Gameweek $matchweek All Participant Predictions (${predictions.size} Players)", 40f, 68f, paint)
+            canvas.drawText("Game #$matchweek All Participant Predictions (${predictions.size} Players)", 40f, 68f, paint)
 
             var startY = 120f
 
@@ -94,7 +94,7 @@ object AllPicksPdfGenerator {
 
             pdfDocument.finishPage(page)
 
-            val pdfFile = File(context.cacheDir, "Gameweek_${matchweek}_All_Picks.pdf")
+            val pdfFile = File(context.cacheDir, "Game_${matchweek}_All_Picks.pdf")
             val outputStream = FileOutputStream(pdfFile)
             pdfDocument.writeTo(outputStream)
             pdfDocument.close()

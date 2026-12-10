@@ -42,7 +42,7 @@ object PdfGenerator {
 
             paint.textSize = 14f
             paint.isFakeBoldText = false
-            canvas.drawText("Matchweek $matchweek Official Standings & Leaderboard", 40f, 68f, paint)
+            canvas.drawText("Game #$matchweek Official Standings & Leaderboard", 40f, 68f, paint)
 
             // Prizes Section
             paint.color = Color.parseColor("#F1F5F9")
@@ -100,7 +100,7 @@ object PdfGenerator {
 
             pdfDocument.finishPage(page)
 
-            val pdfFile = File(context.cacheDir, "Matchweek_${matchweek}_Standings.pdf")
+            val pdfFile = File(context.cacheDir, "Game_${matchweek}_Standings.pdf")
             val outputStream = FileOutputStream(pdfFile)
             pdfDocument.writeTo(outputStream)
             pdfDocument.close()

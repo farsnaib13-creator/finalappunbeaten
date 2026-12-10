@@ -15,7 +15,9 @@ import com.example.footballpredict.admin.scoring.ScoringCalculator
 import com.example.footballpredict.admin.util.FncFileCodec
 import com.example.footballpredict.admin.util.PayloadSigner
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -44,7 +46,14 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     val isMatchweekLocked: StateFlow<Boolean> = AdminSettings.isMatchweekLocked
     val lockedAtTimestamp: StateFlow<Long?> = AdminSettings.lockedAtTimestamp
     val isAllPicksShared: StateFlow<Boolean> = AdminSettings.isAllPicksShared
+    val isFixturesPosted: StateFlow<Boolean> = AdminSettings.isFixturesPosted
+    val isStandingsCalculated: StateFlow<Boolean> = AdminSettings.isStandingsCalculated
+    val isStandingsPdfSaved: StateFlow<Boolean> = AdminSettings.isStandingsPdfSaved
     val hasFallbackPasscode: StateFlow<Boolean> = AdminSettings.hasFallbackPasscode
+
+    fun markStandingsPdfSaved() {
+        AdminSettings.setStandingsPdfSaved(true, selectedMatchweek.value)
+    }
 
     val allPredictions: StateFlow<List<AdminPredictionEntity>> = selectedMatchweek
         .flatMapLatest { mw -> dao.getPredictionsForMatchweek(mw) }
@@ -98,6 +107,20 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private val predictionsMutex = Mutex()
 
     private val accumulatedAdminPicksFrames = mutableMapOf<String, MutableMap<Int, List<AdminPredictionEntity>>>()
+    private val accumulatedSubFrames = mutableMapOf<String, MutableMap<Int, JSONArray>>()
+
+    private val _scanComplete = MutableStateFlow(false)
+    val scanComplete: StateFlow<Boolean> = _scanComplete.asStateFlow()
+
+    private val _scanProgressText = MutableStateFlow<String?>(null)
+    val scanProgressText: StateFlow<String?> = _scanProgressText.asStateFlow()
+
+    fun resetScanCompletion() {
+        _scanComplete.value = false
+        _scanProgressText.value = null
+        accumulatedAdminPicksFrames.clear()
+        accumulatedSubFrames.clear()
+    }
 
     init {
         viewModelScope.launch {
@@ -134,12 +157,12 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 AdminSettings.setMatchweek(targetMw)
 
                 if (isMatchweekLocked.value) {
-                    _statusMessage.value = "Matchweek $targetMw is locked. Cannot suggest fixtures."
+                    _statusMessage.value = "Game #$targetMw is locked. Cannot suggest fixtures."
                     return@withLock
                 }
                 val scheduled = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.allFixturesByMatchweek[targetMw] ?: emptyList()
                 if (scheduled.isEmpty()) {
-                    _statusMessage.value = "No scheduled Premier League fixtures found for GW $targetMw."
+                    _statusMessage.value = "No scheduled Premier League fixtures found for Game #$targetMw."
                     return@withLock
                 }
 
@@ -159,40 +182,100 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         kickoffTimestamp = m.kickoffTimestamp,
                         date = m.date,
                         time = m.timeGmtPlus3,
-                        league = "Premier League"
+                        league = "Premier League",
+                        sortOrder = idx
                     )
                 }
 
+                AdminSettings.setFixturesPosted(false, targetMw)
+                AdminSettings.bumpBatchId(targetMw)
                 _publishedFixtures.value = entities.map { it.toFixtureMap() }
                 dao.deleteFixturesForMatchweek(targetMw)
                 dao.insertFixtures(entities)
-                AdminSettings.bumpBatchId(targetMw)
                 if (localWriteGeneration == gen) {
                     localWriteGeneration = 0L
                 }
-                _statusMessage.value = "Suggested & loaded ${entities.size} GMT+3 fixtures for GW $targetMw based on system date."
+                _statusMessage.value = "Suggested & loaded ${entities.size} GMT+3 fixtures for Game #$targetMw based on system date."
             }
+        }
+    }
+
+    fun setFixturesPosted(posted: Boolean) {
+        val mw = selectedMatchweek.value
+        if (isMatchweekLocked.value && !posted) {
+            _statusMessage.value = "Game #$mw is permanently locked after All Picks. Finish results and clear game to edit."
+            return
+        }
+        AdminSettings.setFixturesPosted(posted, mw)
+        if (posted) {
+            AdminSettings.bumpBatchId(mw)
+            _statusMessage.value = "Matches posted for Game #$mw! Ready to share with users."
+        } else {
+            _statusMessage.value = "Edit mode active for Game #$mw. Drag handles to reorder or edit fixtures."
         }
     }
 
     fun updatePublishedFixtures(fixtures: List<Map<String, Any>>) {
         val mw = selectedMatchweek.value
+        if (isMatchweekLocked.value) return
+        val normalized = fixtures.mapIndexed { idx, f -> f + ("sortOrder" to idx) }
         val gen = System.nanoTime()
         localWriteGeneration = gen
-        _publishedFixtures.value = fixtures
+        _publishedFixtures.value = normalized
+        AdminSettings.bumpBatchId(mw)
         viewModelScope.launch {
             fixtureMutex.withLock {
-                val entities = fixtures.mapIndexed { idx, f ->
+                val entities = normalized.mapIndexed { idx, f ->
                     AdminFixtureEntity.fromFixtureMap(mw, idx, f)
                 }
                 dao.deleteFixturesForMatchweek(mw)
                 if (entities.isNotEmpty()) {
                     dao.insertFixtures(entities)
                 }
-                AdminSettings.bumpBatchId(mw)
-                kotlinx.coroutines.delay(400)
+                kotlinx.coroutines.delay(250)
                 if (localWriteGeneration == gen) {
                     localWriteGeneration = 0L
+                }
+            }
+        }
+    }
+
+    fun rearrangeFixturesDeletingPredictions(reorderedFixtures: List<Map<String, Any>>?) {
+        val mw = selectedMatchweek.value
+        if (isMatchweekLocked.value) {
+            _statusMessage.value = "Game #$mw is permanently locked after All Picks. Finish results and clear game to edit."
+            return
+        }
+        viewModelScope.launch {
+            fixtureMutex.withLock {
+                val deletedPredsCount = dao.getPredictionsForMatchweek(mw).first().size
+                dao.deletePredictionsForMatchweek(mw)
+                AdminSettings.setFixturesPosted(false, mw)
+                AdminSettings.setStandingsCalculated(false, mw)
+                AdminSettings.setStandingsPdfSaved(false, mw)
+                AdminSettings.bumpBatchId(mw)
+
+                if (reorderedFixtures != null) {
+                    val normalized = reorderedFixtures.mapIndexed { idx, f -> f + ("sortOrder" to idx) }
+                    val gen = System.nanoTime()
+                    localWriteGeneration = gen
+                    _publishedFixtures.value = normalized
+                    val entities = normalized.mapIndexed { idx, f ->
+                        AdminFixtureEntity.fromFixtureMap(mw, idx, f)
+                    }
+                    dao.deleteFixturesForMatchweek(mw)
+                    if (entities.isNotEmpty()) {
+                        dao.insertFixtures(entities)
+                    }
+                    kotlinx.coroutines.delay(150)
+                    if (localWriteGeneration == gen) {
+                        localWriteGeneration = 0L
+                    }
+                }
+                _statusMessage.value = if (deletedPredsCount > 0) {
+                    "Fixtures unlocked/rearranged and $deletedPredsCount received prediction(s) deleted for Game #$mw."
+                } else {
+                    "Edit mode enabled for Game #$mw."
                 }
             }
         }
@@ -203,26 +286,26 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         homeTeamName: String,
         awayTeamName: String,
         date: String,
-        time: String
+        time: String,
+        targetMatchweek: Int = selectedMatchweek.value
     ) {
         viewModelScope.launch {
             fixtureMutex.withLock {
-                if (isMatchweekLocked.value) {
-                    _statusMessage.value = "Matchweek ${selectedMatchweek.value} is locked. Finish matches and clear matchweek to post new ones."
+                val mw = targetMatchweek.coerceIn(1, 9999)
+                if (AdminSettings.isMatchweekLockedFor(mw)) {
+                    _statusMessage.value = "Game #$mw is permanently locked after All Picks. Finish matches and clear game to post new ones."
                     return@withLock
                 }
-                val mw = selectedMatchweek.value
-                val preds = dao.getPredictionsForMatchweek(mw).first()
-                val results = dao.getMatchResultsForMatchweek(mw).first()
-                if (preds.isNotEmpty() && results.isEmpty()) {
-                    _statusMessage.value = "Cannot modify fixtures after participant predictions are received."
-                    return@withLock
+                val switchedMw = mw != selectedMatchweek.value
+                if (switchedMw) {
+                    AdminSettings.setMatchweek(mw)
                 }
 
-                val existing = dao.getFixturesForMatchweek(mw).first()
+                val existing = dao.getFixturesForMatchweekOnce(mw)
                 val maxIdFromDb = existing.maxOfOrNull { it.id } ?: (mw * 100)
-                val maxIdFromMem = _publishedFixtures.value.mapNotNull { it["id"] as? Int }.maxOrNull() ?: (mw * 100)
+                val maxIdFromMem = if (switchedMw) (mw * 100) else (_publishedFixtures.value.mapNotNull { it["id"] as? Int }.maxOrNull() ?: (mw * 100))
                 val nextId = (maxOf(maxIdFromDb, maxIdFromMem) + 1).coerceAtLeast(mw * 100 + 1)
+                val nextSortOrder = (existing.maxOfOrNull { it.sortOrder } ?: -1) + 1
                 val parsedKickoff = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.parseGmtPlus3KickoffMillis(date, time)
                 val entity = AdminFixtureEntity(
                     id = nextId,
@@ -236,11 +319,17 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     kickoffTimestamp = parsedKickoff,
                     date = date,
                     time = time,
-                    league = league
+                    league = league,
+                    sortOrder = nextSortOrder
                 )
-                _publishedFixtures.value = _publishedFixtures.value + entity.toFixtureMap()
-                dao.insertFixture(entity)
+                AdminSettings.setFixturesPosted(false, mw)
                 AdminSettings.bumpBatchId(mw)
+                dao.insertFixture(entity)
+                _publishedFixtures.value = if (switchedMw) {
+                    dao.getFixturesForMatchweekOnce(mw).map { it.toFixtureMap() }
+                } else {
+                    _publishedFixtures.value + entity.toFixtureMap()
+                }
             }
         }
     }
@@ -256,7 +345,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             fixtureMutex.withLock {
                 if (isMatchweekLocked.value) return@withLock
                 val mw = selectedMatchweek.value
-                val current = dao.getFixturesForMatchweek(mw).first()
+                val current = dao.getFixturesForMatchweekOnce(mw)
                 val target = current.firstOrNull { it.id == fixtureId } ?: return@withLock
                 val finalHome = homeTeamName ?: target.homeTeamName
                 val finalAway = awayTeamName ?: target.awayTeamName
@@ -278,11 +367,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     date = finalDate,
                     time = finalTime
                 )
+                AdminSettings.bumpBatchId(mw)
                 dao.insertFixture(updated)
                 _publishedFixtures.value = _publishedFixtures.value.map { m ->
                     if ((m["id"] as? Int) == fixtureId) updated.toFixtureMap() else m
                 }
-                AdminSettings.bumpBatchId(mw)
             }
         }
     }
@@ -291,19 +380,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             fixtureMutex.withLock {
                 if (isMatchweekLocked.value) {
-                    _statusMessage.value = "Matchweek ${selectedMatchweek.value} is locked. Cannot delete matches."
+                    _statusMessage.value = "Game #${selectedMatchweek.value} is locked after All Picks. Cannot delete matches."
                     return@withLock
                 }
                 val mw = selectedMatchweek.value
-                val preds = dao.getPredictionsForMatchweek(mw).first()
-                val results = dao.getMatchResultsForMatchweek(mw).first()
-                if (preds.isNotEmpty() && results.isEmpty()) {
-                    _statusMessage.value = "Cannot delete fixtures after participant predictions are received."
-                    return@withLock
-                }
+                AdminSettings.bumpBatchId(mw)
                 _publishedFixtures.value = _publishedFixtures.value.filterNot { (it["id"] as? Int) == fixtureId }
                 dao.deleteFixtureById(fixtureId)
-                AdminSettings.bumpBatchId(mw)
             }
         }
     }
@@ -314,7 +397,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         val resultsById = currentMatchResults.value.associateBy { it.fixtureId }
         return fixtures.indices.all { idx ->
             val fId = (fixtures[idx]["id"] as? Int) ?: (selectedMatchweek.value * 100 + idx + 1)
-            resultsById.containsKey(fId)
+            val res = resultsById[fId]
+            res != null && !res.isPending
         }
     }
 
@@ -327,54 +411,31 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val results = dao.getMatchResultsForMatchweek(mw).first().associateBy { it.fixtureId }
 
                 if (fixtures.isNotEmpty() && (preds.isNotEmpty() || isMatchweekLocked.value)) {
-                    val unresolved = fixtures.count { !results.containsKey(it.id) }
+                    val unresolved = fixtures.count {
+                        val r = results[it.id]
+                        r == null || r.isPending
+                    }
                     if (unresolved > 0) {
-                        val msg = "Finish all matches in Results first ($unresolved of ${fixtures.size} still pending) before clearing Matchweek $mw."
+                        val msg = "Finish all matches in Results first ($unresolved of ${fixtures.size} still pending) before clearing Game #$mw."
                         _statusMessage.value = msg
                         onResult(false, msg)
                         return@withLock
                     }
                 }
 
-                // Archive completed matchweek before moving to the next matchweek
+                // Archive completed game before clearing active matches; Admin selects next Game Number in Add Match.
                 DatabaseArchiver.archiveGameweekData(getApplication(), mw, dao)
                 dao.deleteFixturesForMatchweek(mw)
+                dao.deleteMatchResultsForMatchweek(mw)
+                dao.deletePredictionsForMatchweek(mw)
                 _publishedFixtures.value = emptyList()
 
-                val nextMw = mw + 1
-                AdminSettings.startNewMatchweek(nextMw)
+                AdminSettings.clearCurrentMatchweekState(mw)
                 firstPrize.value = ""
                 secondPrize.value = ""
                 thirdPrize.value = ""
 
-                val scheduled = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.allFixturesByMatchweek[nextMw] ?: emptyList()
-                if (scheduled.isNotEmpty()) {
-                    val gen = System.nanoTime()
-                    localWriteGeneration = gen
-                    val entities = scheduled.mapIndexed { idx, m ->
-                        AdminFixtureEntity(
-                            id = nextMw * 100 + idx + 1,
-                            matchweek = nextMw,
-                            homeTeamId = AdminFixtureEntity.deterministicTeamId("Premier League", m.homeTeam),
-                            homeTeamName = m.homeTeam,
-                            homeTeamShort = m.homeTeam.take(3).uppercase(),
-                            awayTeamId = AdminFixtureEntity.deterministicTeamId("Premier League", m.awayTeam),
-                            awayTeamName = m.awayTeam,
-                            awayTeamShort = m.awayTeam.take(3).uppercase(),
-                            kickoffTimestamp = m.kickoffTimestamp,
-                            date = m.date,
-                            time = m.timeGmtPlus3,
-                            league = "Premier League"
-                        )
-                    }
-                    _publishedFixtures.value = entities.map { it.toFixtureMap() }
-                    dao.insertFixtures(entities)
-                    if (localWriteGeneration == gen) {
-                        localWriteGeneration = 0L
-                    }
-                }
-
-                val msg = "Matchweek $mw cleared & archived! Loaded GMT+3 matches for Matchweek $nextMw."
+                val msg = "Game #$mw matches cleared & archived! Tap 'Add Match' to enter a Game Number and add new fixtures."
                 _statusMessage.value = msg
                 onResult(true, msg)
             }
@@ -389,7 +450,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         if (isMatchweekLocked.value) return
         val now = System.currentTimeMillis()
         AdminSettings.lockPermanently(now)
-        _statusMessage.value = "Matchweek ${selectedMatchweek.value} is now permanently locked!"
+        _statusMessage.value = "Game #${selectedMatchweek.value} is now permanently locked!"
     }
 
     fun setFallbackPasscodeAndLock(passcode: String): String? {
@@ -419,7 +480,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             predictionsMutex.withLock {
                 val mw = selectedMatchweek.value
                 if (isMatchweekLocked.value) {
-                    val msg = "Matchweek $mw is locked. Admin cannot add or change predictions until matches finish and a new matchweek is posted."
+                    val msg = "Game #$mw is locked. Admin cannot add or change predictions until matches finish and a new game is posted."
                     _statusMessage.value = msg
                     onComplete(false, msg)
                     return@withLock
@@ -447,7 +508,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         it.baseUsername.equals(username, ignoreCase = true)
                 }
                 if (duplicate) {
-                    val msg = "Username '@$username' is already used for Matchweek $mw! Please enter a different username."
+                    val msg = "Username '@$username' is already used for Game #$mw! Please enter a different username."
                     _statusMessage.value = msg
                     onComplete(false, msg)
                     return@withLock
@@ -480,7 +541,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 dao.insertPrediction(adminEntity)
                 exportDataToRootDirectory()
 
-                val msg = "Admin prediction placed for '@$username' (GW $mw)!"
+                val msg = "Admin prediction placed for '@$username' (Game #$mw)!"
                 _statusMessage.value = msg
                 onComplete(true, msg)
             }
@@ -495,7 +556,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             predictionsMutex.withLock {
                 try {
                     if (isMatchweekLocked.value) {
-                        val msg = "Matchweek ${selectedMatchweek.value} is locked. New SMS predictions are blocked."
+                        val msg = "Game #${selectedMatchweek.value} is locked. New SMS predictions are blocked."
                         _statusMessage.value = msg
                         onComplete(false, msg)
                         return@withLock
@@ -514,6 +575,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                             val importStatus = processIncomingPredictionPayloadLocked(trimmed, isLocked = false)
                             val ok = !importStatus.startsWith("Invalid", ignoreCase = true) &&
                                 !importStatus.startsWith("Error", ignoreCase = true) &&
+                                !importStatus.startsWith("Game #", ignoreCase = true) &&
                                 !importStatus.startsWith("Matchweek", ignoreCase = true) &&
                                 !importStatus.startsWith("Prediction is for", ignoreCase = true) &&
                                 !importStatus.startsWith("Unrecognized", ignoreCase = true) &&
@@ -525,18 +587,20 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
                     val tokens = trimmed.split("\\s+".toRegex()).filter { it.isNotBlank() }
                     if (tokens.size < 4) {
-                        onComplete(false, "Invalid text format. Format must be: UNB GW<matchweek> <Username> <H-A> <H-A> ...")
+                        onComplete(false, "Invalid text format. Format must be: UNB GN<game_number> <Username> <H-A> <H-A> ...")
                         return@withLock
                     }
 
                     val tag = tokens[0]
                     if (!tag.startsWith("UNB", ignoreCase = true)) {
-                        onComplete(false, "Invalid SMS prefix. Text must start with 'UNB' (e.g. UNB GW26 CoachSam ...)")
+                        onComplete(false, "Invalid SMS prefix. Text must start with 'UNB' (e.g. UNB GN26 CoachSam ...)")
                         return@withLock
                     }
 
                     val (mwToken, usernameStartIdx) = if (
-                        (tokens[1].equals("GW", ignoreCase = true) || tokens[1].equals("MW", ignoreCase = true)) &&
+                        (tokens[1].equals("GN", ignoreCase = true) ||
+                            tokens[1].equals("GW", ignoreCase = true) ||
+                            tokens[1].equals("MW", ignoreCase = true)) &&
                         tokens.size >= 5
                     ) {
                         tokens[2] to 3
@@ -546,13 +610,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
                     val mw = mwToken.replace("[^0-9]".toRegex(), "").toIntOrNull()
                     if (mw == null || mw <= 0) {
-                        onComplete(false, "Invalid Gameweek number in SMS.")
+                        onComplete(false, "Invalid Game Number in SMS.")
                         return@withLock
                     }
 
                     val activeMw = selectedMatchweek.value
                     if (mw != activeMw) {
-                        onComplete(false, "SMS is for GW $mw, but active Matchweek is GW $activeMw. Switch matchweek or resend for GW $activeMw.")
+                        onComplete(false, "SMS is for Game #$mw, but active Game Number is Game #$activeMw. Switch game number or resend for Game #$activeMw.")
                         return@withLock
                     }
 
@@ -566,13 +630,19 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                                 "matchweek" to f.matchweek,
                                 "homeTeamName" to f.homeTeamName,
                                 "awayTeamName" to f.awayTeamName,
-                                "league" to f.league
+                                "league" to f.league,
+                                "sortOrder" to f.sortOrder
                             )
                         }
-                    }).sortedBy { (it["id"] as? Int) ?: Int.MAX_VALUE }
+                    }).sortedWith(
+                        compareBy<Map<String, Any>>(
+                            { (it["sortOrder"] as? Int) ?: Int.MAX_VALUE },
+                            { (it["id"] as? Int) ?: Int.MAX_VALUE }
+                        )
+                    )
 
                     if (mwFixtures.isEmpty()) {
-                        onComplete(false, "No published fixtures found for Gameweek $mw in database.")
+                        onComplete(false, "No published fixtures found for Game #$mw in database.")
                         return@withLock
                     }
 
@@ -589,7 +659,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     if (firstScoreIdx == 0) {
-                        onComplete(false, "Missing username in SMS text. Format: UNB GW$mw <Username> <H-A> ...")
+                        onComplete(false, "Missing username in SMS text. Format: UNB GN$mw <Username> <H-A> ...")
                         return@withLock
                     }
 
@@ -620,7 +690,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     if (scorePairs.size != mwFixtures.size) {
                         onComplete(
                             false,
-                            "Expected ${mwFixtures.size} scores for GW $mw, found ${scorePairs.size}."
+                            "Expected ${mwFixtures.size} scores for Game #$mw, found ${scorePairs.size}."
                         )
                         return@withLock
                     }
@@ -656,15 +726,56 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun upsertMatchResult(result: AdminMatchResultEntity) {
+        viewModelScope.launch {
+            dao.upsertMatchResult(result)
+            AdminSettings.setStandingsCalculated(false, result.matchweek)
+            AdminSettings.setStandingsPdfSaved(false, result.matchweek)
+        }
+    }
+
+    fun setAllMatchResultsPending(pending: Boolean) {
+        viewModelScope.launch {
+            val mw = selectedMatchweek.value
+            val fixtures = _publishedFixtures.value
+            val existingById = currentMatchResults.value.associateBy { it.fixtureId }
+            val updated = fixtures.mapIndexed { idx, f ->
+                val fId = (f["id"] as? Int) ?: (mw * 100 + idx + 1)
+                val existing = existingById[fId]
+                AdminMatchResultEntity(
+                    fixtureId = fId,
+                    matchweek = mw,
+                    homeScore = existing?.homeScore ?: 0,
+                    awayScore = existing?.awayScore ?: 0,
+                    isCanceled = if (pending) false else (existing?.isCanceled ?: false),
+                    isPending = pending
+                )
+            }
+            if (updated.isNotEmpty()) {
+                dao.insertMatchResults(updated)
+            }
+            AdminSettings.setStandingsCalculated(false, mw)
+            AdminSettings.setStandingsPdfSaved(false, mw)
+            _statusMessage.value = if (pending) {
+                "All matches set to PENDING for Game #$mw."
+            } else {
+                "All matches marked FULL-TIME for Game #$mw."
+            }
+        }
+    }
+
     fun saveMatchResults(results: List<AdminMatchResultEntity>) {
         viewModelScope.launch {
             dao.insertMatchResults(results)
+            val mw = selectedMatchweek.value
+            AdminSettings.setStandingsCalculated(false, mw)
+            AdminSettings.setStandingsPdfSaved(false, mw)
             exportDataToRootDirectory()
-            val archiveFile = DatabaseArchiver.archiveGameweekData(getApplication(), selectedMatchweek.value, dao)
+            val archiveFile = DatabaseArchiver.archiveGameweekData(getApplication(), mw, dao)
             _statusMessage.value = if (archiveFile != null) {
-                "Saved official scores & auto-archived GW ${selectedMatchweek.value} data!"
+                "Saved official scores & auto-archived Game #$mw data!"
             } else {
-                "Saved official scores for MW ${selectedMatchweek.value}!"
+                "Saved official scores for Game #$mw!"
             }
         }
     }
@@ -673,15 +784,20 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             dao.insertMatchResults(results)
             val matchweek = selectedMatchweek.value
+            AdminSettings.setStandingsCalculated(true, matchweek)
 
             DatabaseArchiver.archiveGameweekData(getApplication(), matchweek, dao)
             exportDataToRootDirectory()
 
-            val canceledCount = results.count { it.isCanceled }
-            _statusMessage.value = if (canceledCount > 0) {
-                "Standings calculated for MW $matchweek ($canceledCount canceled match(es) awarded 0 pts)!"
-            } else {
-                "Standings calculated and archived for Matchweek $matchweek!"
+            val canceledCount = results.count { !it.isPending && it.isCanceled }
+            val pendingCount = results.count { it.isPending }
+            _statusMessage.value = when {
+                pendingCount > 0 ->
+                    "Standings updated for Game #$matchweek ($pendingCount match(es) still pending)!"
+                canceledCount > 0 ->
+                    "Standings calculated for Game #$matchweek ($canceledCount canceled match(es) awarded 0 pts)!"
+                else ->
+                    "Standings calculated and archived for Game #$matchweek!"
             }
             onCalculated()
         }
@@ -905,7 +1021,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             try {
                 val payloadStr = generateAllPredictionsExportPayloadJson() ?: return@withContext null
                 val mw = selectedMatchweek.value
-                val cacheFile = File(context.cacheDir, "FootballPredict_GW${mw}_All_Predictions.fnc")
+                val cacheFile = File(context.cacheDir, "FootballPredict_Game${mw}_All_Predictions.fnc")
                 FncFileCodec.writeFncFile(cacheFile, JSONObject(payloadStr))
                 FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheFile)
             } catch (e: Exception) {
@@ -930,46 +1046,51 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val lockedAt = AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis()
                 val batchId = AdminSettings.currentBatchId.value
                 val exportedAt = System.currentTimeMillis()
-                for (chunkSize in listOf(3, 2, 1)) {
-                    val chunked = preds.chunked(chunkSize)
-                    val attemptBitmaps = mutableListOf<Bitmap>()
-                    var allEncoded = true
-                    chunked.forEachIndexed { idx, chunk ->
-                        val arr = JSONArray()
-                        chunk.forEach { p ->
-                            arr.put(JSONObject().apply {
-                                put("username", p.username)
-                                put("baseUsername", p.baseUsername)
-                                put("isDuplicateUsername", p.isDuplicateUsername)
-                                put("deviceId", p.deviceId)
-                                put("matchweek", p.matchweek)
-                                put("predictionsJson", p.predictionsJson)
-                            })
+
+                // Chunk each participant's predictions into small slices (max 2 match scores per QR frame) for sharp scanning
+                data class PickSlice(val pred: AdminPredictionEntity, val scores: List<JSONObject>)
+                val slices = mutableListOf<PickSlice>()
+                preds.forEach { p ->
+                    val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
+                    val objs = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                    if (objs.isEmpty()) {
+                        slices.add(PickSlice(p, emptyList()))
+                    } else {
+                        objs.chunked(2).forEach { sub ->
+                            slices.add(PickSlice(p, sub))
                         }
-                        val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
-                            put("type", "FP_ALL_PICKS_EXPORT")
-                            put("fromAdmin", true)
-                            put("isLocked", true)
-                            put("lockedAt", lockedAt)
-                            put("batchId", batchId)
-                            put("matchweek", mw)
-                            put("f", idx + 1)
-                            put("total", chunked.size)
-                            put("allPredictions", arr)
-                            put("exportedAt", exportedAt)
-                        }).toString()
-                        val bmp = createQrBitmap(framePayload, 640, 640)
-                        if (bmp == null) {
-                            allEncoded = false
-                            return@forEachIndexed
-                        }
-                        attemptBitmaps.add(bmp)
-                    }
-                    if (allEncoded && attemptBitmaps.size == chunked.size) {
-                        return@withContext attemptBitmaps
                     }
                 }
-                emptyList()
+
+                val bitmaps = mutableListOf<Bitmap>()
+                slices.forEachIndexed { idx, slice ->
+                    val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                    val entryArr = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("username", slice.pred.username)
+                            put("baseUsername", slice.pred.baseUsername)
+                            put("isDuplicateUsername", slice.pred.isDuplicateUsername)
+                            put("deviceId", slice.pred.deviceId)
+                            put("matchweek", slice.pred.matchweek)
+                            put("predictions", scoresArr)
+                        })
+                    }
+                    val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
+                        put("type", "FP_ALL_PICKS_EXPORT")
+                        put("fromAdmin", true)
+                        put("isLocked", true)
+                        put("lockedAt", lockedAt)
+                        put("batchId", batchId)
+                        put("matchweek", mw)
+                        put("f", idx + 1)
+                        put("total", slices.size)
+                        put("allPredictions", entryArr)
+                        put("exportedAt", exportedAt)
+                    }).toString()
+                    val bmp = createQrBitmap(framePayload, 720, 720) ?: return@withContext emptyList()
+                    bitmaps.add(bmp)
+                }
+                bitmaps
             } catch (e: Exception) {
                 e.printStackTrace()
                 emptyList()
@@ -1063,6 +1184,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 put("date", f["date"] ?: "21 Nov 2026")
                 put("time", f["time"] ?: "15:00")
                 put("league", leagueName)
+                put("sortOrder", f["sortOrder"] ?: index)
             })
         }
 
@@ -1081,7 +1203,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val matchweek = selectedMatchweek.value
             val payloadJson = generateGameweekFixturesJsonPayload(fixturesList)
 
-            val exportFile = File(context.cacheDir, "FootballPredict_GW${matchweek}_Fixtures.fnc")
+            val exportFile = File(context.cacheDir, "FootballPredict_Game${matchweek}_Fixtures.fnc")
             FncFileCodec.writeFncFile(exportFile, payloadJson)
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exportFile)
@@ -1093,63 +1215,51 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     fun generateGameweekFixturesAnimatedQrBitmaps(fixturesList: List<Map<String, Any>>): List<Bitmap> {
         if (fixturesList.isEmpty()) return emptyList()
-        try {
+        return try {
             val matchweek = selectedMatchweek.value
             val batchId = AdminSettings.currentBatchId.value
-            for (chunkSize in listOf(3, 2, 1)) {
-                val chunkedFixtures = fixturesList.chunked(chunkSize)
-                val attemptBitmaps = mutableListOf<Bitmap>()
-                var allEncoded = true
-
-                chunkedFixtures.forEachIndexed { idx, chunk ->
-                    val fixturesJsonArray = JSONArray()
-                    chunk.forEachIndexed { localIdx, f ->
-                        val globalIndex = idx * chunkSize + localIdx
-                        val hName = (f["homeTeamName"] as? String) ?: "Arsenal"
-                        val aName = (f["awayTeamName"] as? String) ?: "Chelsea"
-                        val leagueName = (f["league"] as? String) ?: "Premier League"
-                        fixturesJsonArray.put(JSONObject().apply {
-                            put("id", f["id"] ?: (matchweek * 100 + globalIndex + 1))
-                            put("matchweek", f["matchweek"] ?: matchweek)
-                            put("homeTeamId", f["homeTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, hName))
-                            put("homeTeamName", hName)
-                            put("homeTeamShort", f["homeTeamShort"] ?: hName.take(3).uppercase())
-                            put("awayTeamId", f["awayTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, aName))
-                            put("awayTeamName", aName)
-                            put("awayTeamShort", f["awayTeamShort"] ?: aName.take(3).uppercase())
-                            put("kickoffTimestamp", f["kickoffTimestamp"] ?: System.currentTimeMillis())
-                            put("date", f["date"] ?: "21 Nov 2026")
-                            put("time", f["time"] ?: "15:00")
-                            put("league", leagueName)
-                        })
-                    }
-
-                    val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
-                        put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
-                        put("fromAdmin", true)
-                        put("matchweek", matchweek)
-                        put("batchId", batchId)
-                        put("f", idx + 1)
-                        put("total", chunkedFixtures.size)
-                        put("fixtures", fixturesJsonArray)
-                    }).toString()
-
-                    val bmp = createQrBitmap(framePayload, 640, 640)
-                    if (bmp == null) {
-                        allEncoded = false
-                        return@forEachIndexed
-                    }
-                    attemptBitmaps.add(bmp)
+            val bitmaps = mutableListOf<Bitmap>()
+            // Strictly 1 match per QR frame for low-density, crisp camera scanning
+            fixturesList.forEachIndexed { idx, f ->
+                val hName = (f["homeTeamName"] as? String) ?: "Arsenal"
+                val aName = (f["awayTeamName"] as? String) ?: "Chelsea"
+                val leagueName = (f["league"] as? String) ?: "Premier League"
+                val fixturesJsonArray = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("id", f["id"] ?: (matchweek * 100 + idx + 1))
+                        put("matchweek", f["matchweek"] ?: matchweek)
+                        put("homeTeamId", f["homeTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, hName))
+                        put("homeTeamName", hName)
+                        put("homeTeamShort", f["homeTeamShort"] ?: hName.take(3).uppercase())
+                        put("awayTeamId", f["awayTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, aName))
+                        put("awayTeamName", aName)
+                        put("awayTeamShort", f["awayTeamShort"] ?: aName.take(3).uppercase())
+                        put("kickoffTimestamp", f["kickoffTimestamp"] ?: System.currentTimeMillis())
+                        put("date", f["date"] ?: "21 Nov 2026")
+                        put("time", f["time"] ?: "15:00")
+                        put("league", leagueName)
+                        put("sortOrder", f["sortOrder"] ?: idx)
+                    })
                 }
 
-                if (allEncoded && attemptBitmaps.size == chunkedFixtures.size) {
-                    return attemptBitmaps
-                }
+                val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
+                    put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+                    put("fromAdmin", true)
+                    put("matchweek", matchweek)
+                    put("batchId", batchId)
+                    put("f", idx + 1)
+                    put("total", fixturesList.size)
+                    put("fixtures", fixturesJsonArray)
+                }).toString()
+
+                val bmp = createQrBitmap(framePayload, 720, 720) ?: return emptyList()
+                bitmaps.add(bmp)
             }
+            bitmaps
         } catch (e: Exception) {
             e.printStackTrace()
+            emptyList()
         }
-        return emptyList()
     }
 
     fun processScannedQrCode(qrContent: String, isLocked: Boolean = isMatchweekLocked.value) {
@@ -1218,7 +1328,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     private suspend fun processIncomingPredictionPayloadLocked(rawContent: String, isLocked: Boolean): String {
         if (isLocked || isMatchweekLocked.value) {
-            val msg = "Matchweek ${selectedMatchweek.value} is locked. New incoming predictions are blocked."
+            val msg = "Game #${selectedMatchweek.value} is locked. New incoming predictions are blocked."
             _statusMessage.value = msg
             return msg
         }
@@ -1228,7 +1338,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val activeMw = selectedMatchweek.value
             val matchweek = json.optInt("matchweek", json.optInt("mw", activeMw))
             if (matchweek != activeMw) {
-                val msg = "Prediction is for Matchweek $matchweek, but Admin active Matchweek is $activeMw."
+                val msg = "Prediction is for Game #$matchweek, but Admin active Game Number is Game #$activeMw."
                 _statusMessage.value = msg
                 return msg
             }
@@ -1274,13 +1384,35 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     if (frameMap.size >= totalFrames || totalFrames <= 1) {
                         val allCombined = frameMap.toSortedMap().values.flatten()
                         accumulatedAdminPicksFrames.remove(batchKey)
-                        val candidates = allCombined.map { Triple(it.username, it.deviceId, it.predictionsJson) }
+                        val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
+                        val displayNames = mutableMapOf<Pair<String, String>, String>()
+                        allCombined.forEach { entity ->
+                            val k = entity.deviceId to entity.username.lowercase()
+                            displayNames.putIfAbsent(k, entity.username)
+                            val listForUser = grouped.getOrPut(k) { mutableListOf() }
+                            val arrParsed = runCatching { JSONArray(entity.predictionsJson) }.getOrNull() ?: JSONArray()
+                            for (idx in 0 until arrParsed.length()) {
+                                val item = arrParsed.optJSONObject(idx) ?: continue
+                                val fid = item.optInt("fixtureId", item.optInt("id", -1))
+                                if (fid == -1 || listForUser.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
+                                    listForUser.add(item)
+                                }
+                            }
+                        }
+                        val candidates = grouped.map { (key, predsList) ->
+                            val mergedArr = JSONArray().apply { predsList.forEach { put(it) } }
+                            Triple(displayNames[key] ?: "Predictor", key.first, mergedArr.toString())
+                        }
                         val msg = insertValidatedEntries(matchweek, candidates)
                         _statusMessage.value = msg
+                        _scanProgressText.value = msg
+                        _scanComplete.value = true
                         msg
                     } else {
                         val msg = "Frame ${frameMap.size} of $totalFrames scanned. Keep camera pointed to capture remaining frames."
                         _statusMessage.value = msg
+                        _scanProgressText.value = msg
+                        _scanComplete.value = false
                         msg
                     }
                 }
@@ -1308,6 +1440,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                     _statusMessage.value = msg
+                    _scanProgressText.value = msg
+                    _scanComplete.value = true
                     msg
                 }
 
@@ -1323,6 +1457,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     val msg = insertValidatedEntries(matchweek, candidates)
                     _statusMessage.value = msg
+                    _scanProgressText.value = msg
+                    _scanComplete.value = true
                     msg
                 }
 
@@ -1331,12 +1467,47 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val username = json.optString("username", json.optString("u", "Predictor"))
                     val rawPredsArray = json.optJSONArray("predictions") ?: json.optJSONArray("p")
                     val normalizedPredsArray = normalizePredictionsArray(rawPredsArray)
-                    val msg = insertValidatedEntries(
-                        matchweek,
-                        listOf(Triple(username, deviceId, normalizedPredsArray.toString()))
-                    )
-                    _statusMessage.value = msg
-                    msg
+                    if (totalFrames > 1) {
+                        val subKey = "${matchweek}_${deviceId}_${username}_${json.optString("batchId", json.optString("b", "sub"))}"
+                        val subMap = accumulatedSubFrames.getOrPut(subKey) { mutableMapOf() }
+                        subMap[frameIdx] = normalizedPredsArray
+                        if (subMap.size < totalFrames) {
+                            val msg = "Frame ${subMap.size} of $totalFrames scanned for '@$username'. Keep camera aimed to capture remaining matches."
+                            _statusMessage.value = msg
+                            _scanProgressText.value = msg
+                            _scanComplete.value = false
+                            return msg
+                        }
+                        val combinedArray = JSONArray()
+                        val seenFixtureIds = mutableSetOf<Int>()
+                        subMap.toSortedMap().values.forEach { chunkArr ->
+                            for (i in 0 until chunkArr.length()) {
+                                val obj = chunkArr.getJSONObject(i)
+                                val fId = obj.optInt("fixtureId")
+                                if (seenFixtureIds.add(fId)) {
+                                    combinedArray.put(obj)
+                                }
+                            }
+                        }
+                        accumulatedSubFrames.remove(subKey)
+                        val msg = insertValidatedEntries(
+                            matchweek,
+                            listOf(Triple(username, deviceId, combinedArray.toString()))
+                        )
+                        _statusMessage.value = msg
+                        _scanProgressText.value = msg
+                        _scanComplete.value = true
+                        msg
+                    } else {
+                        val msg = insertValidatedEntries(
+                            matchweek,
+                            listOf(Triple(username, deviceId, normalizedPredsArray.toString()))
+                        )
+                        _statusMessage.value = msg
+                        _scanProgressText.value = msg
+                        _scanComplete.value = true
+                        msg
+                    }
                 }
 
                 else -> {
@@ -1385,7 +1556,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 return null
             }
 
-            val matchResultMap = matchResults.associateBy { it.fixtureId }
+            val resolvedResults = matchResults.filter { !it.isPending }
+            val matchResultMap = resolvedResults.associateBy { it.fixtureId }
             val leaderboardRowsList = mutableListOf<LeaderboardRow>()
 
             userPredictions.forEach { userPred ->
@@ -1469,7 +1641,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val share3 = if (rank3Count > 0) tPool / rank3Count else 0
 
             val scoresJsonArray = JSONArray()
-            matchResults.forEach { r ->
+            resolvedResults.forEach { r ->
                 scoresJsonArray.put(JSONObject().apply {
                     put("fixtureId", r.fixtureId)
                     put("homeScore", r.homeScore)
@@ -1545,7 +1717,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val matchweek = selectedMatchweek.value
             val payloadJson = generateGameweekSyncJsonPayload(requirePrizes = true) ?: return null
 
-            val file = File(context.cacheDir, "FootballPredict_GW${matchweek}_StandingsAndResults.fnc")
+            val file = File(context.cacheDir, "FootballPredict_Game${matchweek}_StandingsAndResults.fnc")
             FncFileCodec.writeFncFile(file, payloadJson)
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
@@ -1558,7 +1730,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
         return try {
             val writer = QRCodeWriter()
-            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height)
+            val hints = mapOf(
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+                EncodeHintType.MARGIN to 2
+            )
+            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
             val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
             for (x in 0 until width) {
                 for (y in 0 until height) {

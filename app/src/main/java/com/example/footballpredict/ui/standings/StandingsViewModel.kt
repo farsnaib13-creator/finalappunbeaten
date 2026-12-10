@@ -67,6 +67,20 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
     private val _scanMessage = MutableStateFlow<String?>(null)
     val scanMessage: StateFlow<String?> = _scanMessage.asStateFlow()
 
+    private val _scanComplete = MutableStateFlow(false)
+    val scanComplete: StateFlow<Boolean> = _scanComplete.asStateFlow()
+
+    private val _scanProgressText = MutableStateFlow<String?>(null)
+    val scanProgressText: StateFlow<String?> = _scanProgressText.asStateFlow()
+
+    private val accumulatedStandingsFrames = mutableMapOf<String, MutableMap<Int, JSONObject>>()
+
+    fun resetScanCompletion() {
+        _scanComplete.value = false
+        _scanProgressText.value = null
+        accumulatedStandingsFrames.clear()
+    }
+
     init {
         AppSettings.init(application)
     }
@@ -244,7 +258,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
         return try {
             val mw = activeMatchweek.value
             val payload = JSONObject(buildStandingsShareJson())
-            val file = File(context.cacheDir, "User_Standings_GW${mw}.fnc")
+            val file = File(context.cacheDir, "User_Standings_Game${mw}.fnc")
             FncFileCodec.writeFncFile(file, payload)
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         } catch (e: Exception) {
@@ -325,9 +339,47 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
         val matchweek = json.optInt("matchweek", activeMatchweek.value)
         val lockedAt = json.optLong("lockedAt", System.currentTimeMillis())
         val batchId = json.optString("batchId", AppSettings.currentBatchId.value ?: "")
+        val frameIdx = json.optInt("f", 1)
+        val totalFrames = json.optInt("total", 1)
+        val payloadType = json.optString("type", "")
+        val frameKey = "${matchweek}_${payloadType}_${batchId.ifBlank { "default" }}"
 
-        if (json.has("fixtures")) {
-            val fixturesArray = json.getJSONArray("fixtures")
+        val effectiveJson: JSONObject = if (totalFrames > 1) {
+            val frameMap = accumulatedStandingsFrames.getOrPut(frameKey) { mutableMapOf() }
+            frameMap[frameIdx] = json
+            if (frameMap.size < totalFrames) {
+                val progressMsg = "Scanned frame ${frameMap.size} of $totalFrames. Keep camera pointed to capture remaining frames."
+                _scanMessage.value = progressMsg
+                _scanProgressText.value = progressMsg
+                _scanComplete.value = false
+                return@withLock
+            }
+            val orderedFrames = frameMap.toSortedMap().values.toList()
+            accumulatedStandingsFrames.remove(frameKey)
+            val merged = JSONObject(orderedFrames.last().toString())
+            if (orderedFrames.any { it.has("fixtures") }) {
+                val combinedFixtures = JSONArray()
+                orderedFrames.forEach { fObj ->
+                    val arr = fObj.optJSONArray("fixtures")
+                    if (arr != null) for (i in 0 until arr.length()) combinedFixtures.put(arr.get(i))
+                }
+                merged.put("fixtures", combinedFixtures)
+            }
+            if (orderedFrames.any { it.has("allPredictions") }) {
+                val combinedAll = JSONArray()
+                orderedFrames.forEach { fObj ->
+                    val arr = fObj.optJSONArray("allPredictions")
+                    if (arr != null) for (i in 0 until arr.length()) combinedAll.put(arr.get(i))
+                }
+                merged.put("allPredictions", combinedAll)
+            }
+            merged
+        } else {
+            json
+        }
+
+        if (effectiveJson.has("fixtures")) {
+            val fixturesArray = effectiveJson.getJSONArray("fixtures")
             val teamsToInsert = mutableListOf<TeamEntity>()
             val publishedFixtures = mutableListOf<FixtureEntity>()
             for (i in 0 until fixturesArray.length()) {
@@ -371,7 +423,8 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                         awayScore = null,
                         isFinished = false,
                         isCanceled = false,
-                        league = league
+                        league = league,
+                        sortOrder = fObj.optInt("sortOrder", i)
                     )
                 )
             }
@@ -380,8 +433,8 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             dao.insertFixtures(publishedFixtures)
         }
 
-        if (json.has("results")) {
-            val resultsArray = json.getJSONArray("results")
+        if (effectiveJson.has("results")) {
+            val resultsArray = effectiveJson.getJSONArray("results")
             val resultMap = mutableMapOf<Int, Triple<Int, Int, Boolean>>()
 
             for (i in 0 until resultsArray.length()) {
@@ -418,8 +471,8 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             }
         }
 
-        if (json.has("leaderboard")) {
-            val leaderboardArray = json.getJSONArray("leaderboard")
+        if (effectiveJson.has("leaderboard")) {
+            val leaderboardArray = effectiveJson.getJSONArray("leaderboard")
             val leaderboardEntries = mutableListOf<LeaderboardEntity>()
             for (i in 0 until leaderboardArray.length()) {
                 val lObj = leaderboardArray.getJSONObject(i)
@@ -441,30 +494,44 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             dao.insertLeaderboardEntries(leaderboardEntries)
         }
 
-        if (json.has("allPredictions")) {
-            val allPredsArray = json.getJSONArray("allPredictions")
-            val participantPredictionsList = mutableListOf<ParticipantPredictionEntity>()
+        if (effectiveJson.has("allPredictions")) {
+            val allPredsArray = effectiveJson.getJSONArray("allPredictions")
+            val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
+            val displayNames = mutableMapOf<Pair<String, String>, String>()
             for (i in 0 until allPredsArray.length()) {
                 val obj = allPredsArray.getJSONObject(i)
-                participantPredictionsList.add(
-                    ParticipantPredictionEntity(
-                        matchweek = matchweek,
-                        username = obj.getString("username"),
-                        deviceId = obj.getString("deviceId"),
-                        predictionsJson = obj.getString("predictionsJson"),
-                        isSharedToAdmin = true
-                    )
+                val uname = obj.getString("username")
+                val devId = obj.getString("deviceId")
+                val k = devId to uname.lowercase()
+                displayNames.putIfAbsent(k, uname)
+                val acc = grouped.getOrPut(k) { mutableListOf() }
+                val rawJson = obj.optString("predictionsJson", obj.optJSONArray("predictions")?.toString() ?: "[]")
+                val arrParsed = runCatching { JSONArray(rawJson) }.getOrNull() ?: JSONArray()
+                for (idx in 0 until arrParsed.length()) {
+                    val item = arrParsed.optJSONObject(idx) ?: continue
+                    val fid = item.optInt("fixtureId", item.optInt("id", -1))
+                    if (fid == -1 || acc.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
+                        acc.add(item)
+                    }
+                }
+            }
+            val participantPredictionsList = grouped.map { (k, predsList) ->
+                ParticipantPredictionEntity(
+                    matchweek = matchweek,
+                    username = displayNames[k] ?: "Predictor",
+                    deviceId = k.first,
+                    predictionsJson = JSONArray().apply { predsList.forEach { put(it) } }.toString(),
+                    isSharedToAdmin = true
                 )
             }
             dao.deleteParticipantPredictionsForMatchweek(matchweek)
             dao.insertParticipantPredictions(participantPredictionsList)
         }
 
-        val payloadType = json.optString("type", "")
         val shouldLockAll = fromAdmin ||
             payloadType == "FP_ALL_PICKS_EXPORT" ||
-            json.optBoolean("isLocked", false) ||
-            json.optBoolean("isAllPicksShare", false)
+            effectiveJson.optBoolean("isLocked", false) ||
+            effectiveJson.optBoolean("isAllPicksShare", false)
 
         if (shouldLockAll) {
             dao.markAllMatchweekPredictionsShared(matchweek)
@@ -472,16 +539,18 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             AppSettings.setActiveMatchweek(matchweek, batchId.ifBlank { AppSettings.currentBatchId.value })
             AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
             _scanMessage.value = if (fromAdmin) {
-                "MW $matchweek Sync & Standings imported successfully! Predictions locked by Admin."
+                "Game #$matchweek Sync & Standings imported successfully! Predictions locked by Admin."
             } else {
-                "MW $matchweek All-Picks data imported! Predictions are now locked."
+                "Game #$matchweek All-Picks data imported! Predictions are now locked."
             }
         } else {
             if (!AppSettings.isAdminLocked.value) {
                 AppSettings.setActiveMatchweek(matchweek, batchId.ifBlank { AppSettings.currentBatchId.value })
             }
-            _scanMessage.value = "Peer Standings & Results imported for GW $matchweek."
+            _scanMessage.value = "Peer Standings & Results imported for Game #$matchweek."
         }
+        _scanProgressText.value = _scanMessage.value
+        _scanComplete.value = true
     }
 
     fun clearScanMessage() {

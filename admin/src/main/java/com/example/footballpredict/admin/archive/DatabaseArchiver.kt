@@ -22,7 +22,7 @@ object DatabaseArchiver {
                     rootDir.mkdirs()
                 }
 
-                val results = dao.getMatchResultsForMatchweek(matchweek).first()
+                val results = dao.getMatchResultsForMatchweek(matchweek).first().filter { !it.isPending }
                 val predictions = dao.getPredictionsForMatchweek(matchweek).first()
 
                 val resultsJsonArray = JSONArray()

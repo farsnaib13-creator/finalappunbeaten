@@ -7,7 +7,7 @@ import androidx.room.RoomDatabase
 
 @Database(
     entities = [TeamEntity::class, FixtureEntity::class, PredictionEntity::class, LeaderboardEntity::class, ParticipantPredictionEntity::class],
-    version = 10,
+    version = 11,
     exportSchema = false
 )
 abstract class FootballDatabase : RoomDatabase() {

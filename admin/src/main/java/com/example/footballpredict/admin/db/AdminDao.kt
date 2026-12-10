@@ -19,6 +19,9 @@ interface AdminDao {
     suspend fun insertMatchResults(results: List<AdminMatchResultEntity>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertMatchResult(result: AdminMatchResultEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertUsedTopup(topup: UsedTopupEntity)
 
     @Query("SELECT * FROM used_topups WHERE topupId = :topupId")
@@ -45,10 +48,10 @@ interface AdminDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertFixture(fixture: AdminFixtureEntity)
 
-    @Query("SELECT * FROM admin_fixtures WHERE matchweek = :matchweek ORDER BY id ASC")
+    @Query("SELECT * FROM admin_fixtures WHERE matchweek = :matchweek ORDER BY sortOrder ASC, id ASC")
     fun getFixturesForMatchweek(matchweek: Int): Flow<List<AdminFixtureEntity>>
 
-    @Query("SELECT * FROM admin_fixtures WHERE matchweek = :matchweek ORDER BY id ASC")
+    @Query("SELECT * FROM admin_fixtures WHERE matchweek = :matchweek ORDER BY sortOrder ASC, id ASC")
     suspend fun getFixturesForMatchweekOnce(matchweek: Int): List<AdminFixtureEntity>
 
     @Query("DELETE FROM admin_fixtures WHERE id = :fixtureId")

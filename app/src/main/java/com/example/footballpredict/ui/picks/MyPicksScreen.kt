@@ -58,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
 import com.example.footballpredict.util.AllPicksPdfGenerator
@@ -116,10 +117,12 @@ fun MyPicksScreen(
     var showTransferModal by remember { mutableStateOf(false) }
     var showWifiReceiveDialog by remember { mutableStateOf(false) }
     val scanComplete by viewModel.scanComplete.collectAsState()
+    val scanProgressText by viewModel.scanProgressText.collectAsState()
 
-    LaunchedEffect(scanComplete) {
-        if (scanComplete) {
+    LaunchedEffect(scanComplete, showScannerDialog) {
+        if (scanComplete && showScannerDialog) {
             showScannerDialog = false
+            viewModel.resetScanCompletion()
         }
     }
 
@@ -133,6 +136,9 @@ fun MyPicksScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val noPredsPdfMsg = AppStrings.get("no_preds_pdf")
+    val copiedAllPicksLockedMsg = AppStrings.get("copied_all_picks_locked")
+    val copiedPicksSharedMsg = AppStrings.get("copied_picks_shared")
 
     LaunchedEffect(scanMessage) {
         scanMessage?.let {
@@ -171,7 +177,7 @@ fun MyPicksScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "All picks • GW $activeMatchweek",
+                            text = AppStrings.format("all_picks_header", activeMatchweek),
                             fontWeight = FontWeight.Bold,
                             fontSize = 20.sp,
                             color = MaterialTheme.colorScheme.onSurface
@@ -182,7 +188,7 @@ fun MyPicksScreen(
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "🔒 ADMIN LOCKED",
+                                    text = AppStrings.get("admin_locked_badge"),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
@@ -209,7 +215,7 @@ fun MyPicksScreen(
                                     context.startActivity(Intent.createChooser(intent, "Share All Picks PDF"))
                                 } else {
                                     coroutineScope.launch {
-                                        snackbarHostState.showSnackbar("No predictions to export to PDF.")
+                                        snackbarHostState.showSnackbar(noPredsPdfMsg)
                                     }
                                 }
                             },
@@ -220,7 +226,7 @@ fun MyPicksScreen(
                         ) {
                             Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text("EXPORT", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            Text(AppStrings.get("export_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                         }
 
                         if (isAdminLocked) {
@@ -239,7 +245,7 @@ fun MyPicksScreen(
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("SHARE TO PEERS", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                                Text(AppStrings.get("share_to_peers_caps"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                             }
                         } else {
                             Button(
@@ -257,7 +263,7 @@ fun MyPicksScreen(
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text("SHARE", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                Text(AppStrings.get("share_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                             }
 
                             Button(
@@ -272,7 +278,7 @@ fun MyPicksScreen(
                             ) {
                                 Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text("RECEIVE", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                Text(AppStrings.get("receive_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                             }
                         }
                     }
@@ -292,7 +298,7 @@ fun MyPicksScreen(
                         ) {
                             Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(6.dp))
-                            Text("SHARE ALL PICKS & LOCK (ALL USERS)", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                            Text(AppStrings.get("share_all_lock_caps"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
@@ -303,12 +309,12 @@ fun MyPicksScreen(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Search username or team in All Picks...") },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = "Search Picks") },
+                    placeholder = { Text(AppStrings.get("search_picks_placeholder")) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = AppStrings.get("search_picks_placeholder")) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             IconButton(onClick = { searchQuery = "" }) {
-                                Icon(Icons.Default.Close, contentDescription = "Clear Search")
+                                Icon(Icons.Default.Close, contentDescription = AppStrings.get("clear_search"))
                             }
                         }
                     },
@@ -322,7 +328,7 @@ fun MyPicksScreen(
 
             item {
                 Text(
-                    text = "SAVED PREDICTIONS (${sortedParticipantPredictions.size} / ${participantPredictions.size} PLAYERS)",
+                    text = AppStrings.format("saved_preds_count", sortedParticipantPredictions.size, participantPredictions.size),
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
@@ -339,7 +345,7 @@ fun MyPicksScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = if (searchQuery.isNotBlank()) "No predictions match '$searchQuery'." else "No saved predictions yet.\nMake predictions in the Matches tab and lock them!",
+                            text = if (searchQuery.isNotBlank()) AppStrings.format("no_preds_match", searchQuery) else AppStrings.get("no_saved_preds"),
                             textAlign = TextAlign.Center,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(24.dp)
@@ -433,7 +439,7 @@ fun MyPicksScreen(
                                                         shape = RoundedCornerShape(6.dp)
                                                     ) {
                                                         Text(
-                                                            text = "THIS DEVICE",
+                                                            text = AppStrings.get("this_device"),
                                                             fontWeight = FontWeight.Bold,
                                                             fontSize = 9.sp,
                                                             color = Color.Black,
@@ -451,9 +457,9 @@ fun MyPicksScreen(
                                                 ) {
                                                     Text(
                                                         text = when {
-                                                            isAdminLocked -> "ADMIN LOCKED"
-                                                            item.isSharedToAdmin -> "SHARED • LOCKED"
-                                                            else -> "UNSHARED"
+                                                            isAdminLocked -> AppStrings.get("admin_locked")
+                                                            item.isSharedToAdmin -> AppStrings.get("shared_locked")
+                                                            else -> AppStrings.get("unshared")
                                                         },
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 9.sp,
@@ -486,12 +492,12 @@ fun MyPicksScreen(
                                                 .size(48.dp)
                                                 .testTag("mypicks_delete_button_${item.id}")
                                         ) {
-                                            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.error)
+                                            Icon(Icons.Default.Delete, contentDescription = AppStrings.get("delete"), tint = MaterialTheme.colorScheme.error)
                                         }
                                     } else {
                                         Icon(
                                             Icons.Default.Lock,
-                                            contentDescription = "Locked",
+                                            contentDescription = AppStrings.get("locked"),
                                             tint = MaterialTheme.colorScheme.outline,
                                             modifier = Modifier.padding(horizontal = 12.dp).size(18.dp)
                                         )
@@ -533,7 +539,7 @@ fun MyPicksScreen(
     if (showReceiveOptionsDialog) {
         AlertDialog(
             onDismissRequest = { showReceiveOptionsDialog = false },
-            title = { Text("Receive Predictions & Sync Data", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = { Text(AppStrings.get("receive_picks_title"), fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
                 Column(
                     modifier = Modifier
@@ -541,7 +547,7 @@ fun MyPicksScreen(
                         .verticalScroll(rememberScrollState()),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Text("Select how you want to receive and import prediction data:", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(AppStrings.get("receive_picks_subtitle"), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                     Button(
                         onClick = {
@@ -555,7 +561,7 @@ fun MyPicksScreen(
                     ) {
                         Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Scan QR Code (Camera)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("scan_qr_camera"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
 
                     Button(
@@ -571,7 +577,7 @@ fun MyPicksScreen(
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Import .fnc Prediction File", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("import_fnc_file"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
 
                     Button(
@@ -586,15 +592,15 @@ fun MyPicksScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White)
                     ) {
-                        Icon(Icons.Default.Wifi, contentDescription = "Receive via Wi-Fi Direct", modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("receive_via_wifi"), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Receive via Wi-Fi Direct", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("receive_via_wifi"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showReceiveOptionsDialog = false }) {
-                    Text("Cancel")
+                    Text(AppStrings.get("cancel"))
                 }
             }
         )
@@ -602,8 +608,8 @@ fun MyPicksScreen(
 
     if (showWifiReceiveDialog) {
         WifiDirectReceiveDialog(
-            title = "Receive Picks via Wi-Fi Direct",
-            subtitle = "Keep this screen open while the sender transmits picks or Admin sync.",
+            title = AppStrings.get("receive_picks_wifi_title"),
+            subtitle = AppStrings.get("receive_picks_wifi_subtitle"),
             serviceLabel = "Unbeaten-AllPicks",
             onDismiss = { showWifiReceiveDialog = false },
             onDataReceived = { raw ->
@@ -623,7 +629,7 @@ fun MyPicksScreen(
             }
         }
         PredictionTransferModal(
-            username = if (lockAllMode) "AllPicks_GW$activeMatchweek" else "DevicePicks_GW$activeMatchweek",
+            username = if (lockAllMode) "AllPicks_Game$activeMatchweek" else "DevicePicks_Game$activeMatchweek",
             animatedBitmaps = animatedQrBitmaps,
             singleBitmap = singleQrBitmap,
             payloadJson = allPicksPayloadJson ?: viewModel.buildAllPicksJsonString(lockAllUsers = lockAllMode),
@@ -661,8 +667,7 @@ fun MyPicksScreen(
                 completeShareAction()
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar(
-                        if (lockAllMode) "Copied All Picks payload & locked matchweek!"
-                        else "Copied predictions payload & marked shared to Admin."
+                        if (lockAllMode) copiedAllPicksLockedMsg else copiedPicksSharedMsg
                     )
                 }
             }
@@ -671,19 +676,24 @@ fun MyPicksScreen(
 
     if (showScannerDialog) {
         AlertDialog(
-            onDismissRequest = { showScannerDialog = false },
+            onDismissRequest = {
+                viewModel.resetScanCompletion()
+                showScannerDialog = false
+            },
+            modifier = Modifier.testTag("mypicks_scan_dialog"),
             title = {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Scan Admin Sync QR", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(AppStrings.get("scan_all_picks_qr_title"), fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
                     TextButton(onClick = {
+                        viewModel.resetScanCompletion()
                         showScannerDialog = false
                         filePickerLauncher.launch(arrayOf("application/json", "*/*"))
                     }) {
-                        Text("Import File")
+                        Text(AppStrings.get("import_file"))
                     }
                 }
             },
@@ -707,11 +717,32 @@ fun MyPicksScreen(
                             }
                         )
                     }
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = scanProgressText ?: AppStrings.get("scan_all_picks_prompt"),
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                                .testTag("mypicks_scan_progress")
+                        )
+                    }
                 }
             },
             confirmButton = {
-                TextButton(onClick = { showScannerDialog = false }) {
-                    Text("Cancel")
+                TextButton(
+                    onClick = {
+                        viewModel.resetScanCompletion()
+                        showScannerDialog = false
+                    }
+                ) {
+                    Text(AppStrings.get("close"))
                 }
             }
         )
@@ -766,7 +797,7 @@ fun PredictionTransferModal(
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                    Icon(Icons.Default.Close, contentDescription = AppStrings.get("close"), tint = Color.White)
                 }
             }
         },
@@ -779,7 +810,12 @@ fun PredictionTransferModal(
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Text(
-                    text = if (selectedTab == 4) "Send predictions via SMS / Text to Admin (+2917394890)" else if (selectedTab == 3) "Send directly to peer or Admin via Wi-Fi Direct" else "Receiver scans this QR to take data",
+                    text = when (selectedTab) {
+                        4 -> AppStrings.get("transfer_hint_sms")
+                        3 -> AppStrings.get("transfer_hint_wifi_peer")
+                        2 -> AppStrings.get("transfer_hint_file_all")
+                        else -> AppStrings.get("transfer_hint_qr")
+                    },
                     fontSize = 11.sp,
                     color = Color.Gray,
                     textAlign = TextAlign.Center
@@ -796,29 +832,29 @@ fun PredictionTransferModal(
                     FilterChip(
                         selected = selectedTab == 0,
                         onClick = { selectedTab = 0 },
-                        label = { Text("Anim (${animatedBitmaps.size})", fontSize = 10.sp) }
+                        label = { Text(AppStrings.format("transfer_tab_anim", animatedBitmaps.size), fontSize = 10.sp) }
                     )
                     FilterChip(
                         selected = selectedTab == 1,
                         onClick = { selectedTab = 1 },
-                        label = { Text("Single", fontSize = 10.sp) }
+                        label = { Text(AppStrings.get("transfer_tab_single"), fontSize = 10.sp) }
                     )
                     FilterChip(
                         selected = selectedTab == 2,
                         onClick = { selectedTab = 2 },
-                        label = { Text("File", fontSize = 10.sp) }
+                        label = { Text(AppStrings.get("transfer_tab_file"), fontSize = 10.sp) }
                     )
                     FilterChip(
                         selected = selectedTab == 3,
                         onClick = { selectedTab = 3 },
                         modifier = Modifier.testTag("mypicks_wifi_tab"),
-                        label = { Text("Wi-Fi", fontSize = 10.sp) }
+                        label = { Text(AppStrings.get("transfer_tab_wifi"), fontSize = 10.sp) }
                     )
                     FilterChip(
                         selected = selectedTab == 4,
                         onClick = { selectedTab = 4 },
                         modifier = Modifier.testTag("mypicks_sms_tab"),
-                        label = { Text("SMS", fontSize = 10.sp) }
+                        label = { Text(AppStrings.get("transfer_tab_sms"), fontSize = 10.sp) }
                     )
                 }
 
@@ -830,7 +866,7 @@ fun PredictionTransferModal(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Send your predictions via SMS text to Admin (+2917394890):",
+                            text = AppStrings.get("sms_send_prompt"),
                             fontSize = 12.sp,
                             color = Color.White,
                             textAlign = TextAlign.Center
@@ -841,7 +877,7 @@ fun PredictionTransferModal(
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
-                                text = if (hasSmsText) smsText else "No scored predictions on this device yet. Set match scores and lock them first.",
+                                text = if (hasSmsText) smsText else AppStrings.get("no_scored_device_sms"),
                                 fontSize = 11.sp,
                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
                                 color = if (hasSmsText) Color(0xFF38BDF8) else Color(0xFF94A3B8),
@@ -866,7 +902,7 @@ fun PredictionTransferModal(
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Send SMS", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                Text(AppStrings.get("send_sms"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
                             }
 
                             Button(
@@ -881,16 +917,76 @@ fun PredictionTransferModal(
                             ) {
                                 Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Copy Text", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                Text(AppStrings.get("copy_text"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
                             }
                         }
                     }
                 } else if (selectedTab == 3) {
                     WifiDirectSendPanel(
                         payloadJson = payloadJson,
-                        transferLabel = "Device Picks to Admin",
+                        transferLabel = AppStrings.get("all_picks"),
                         onTransferSuccess = { onWifiTransferSuccess() }
                     )
+                } else if (selectedTab == 2) {
+                    Surface(
+                        color = Color(0xFF0F172A),
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("mypicks_file_tab_content")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.FolderOpen,
+                                contentDescription = AppStrings.get("signed_offline_file"),
+                                tint = Color(0xFF38BDF8),
+                                modifier = Modifier.size(40.dp)
+                            )
+                            Text(
+                                text = AppStrings.get("signed_offline_file"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = Color.White
+                            )
+                            Text(
+                                text = AppStrings.get("signed_file_allpicks_desc"),
+                                fontSize = 11.sp,
+                                color = Color(0xFF94A3B8),
+                                textAlign = TextAlign.Center
+                            )
+                            Button(
+                                onClick = onShareFile,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("mypicks_file_export_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(AppStrings.get("export_share_fnc"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            OutlinedButton(
+                                onClick = onCopyData,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("mypicks_file_copy_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(AppStrings.get("copy_signed_payload"), fontSize = 12.sp, color = Color.White)
+                            }
+                        }
+                    }
                 } else {
                     if (selectedTab == 0) {
                         Surface(
@@ -904,7 +1000,7 @@ fun PredictionTransferModal(
                             ) {
                                 Box(modifier = Modifier.size(8.dp).background(Color(0xFF00C853), RoundedCornerShape(50)))
                                 Text(
-                                    text = "Frame ${(currentFrameIndex % maxOf(1, animatedBitmaps.size)) + 1} of ${animatedBitmaps.size} • Ultra-Fast Scan",
+                                    text = AppStrings.format("frame_of_total", (currentFrameIndex % maxOf(1, animatedBitmaps.size)) + 1, animatedBitmaps.size),
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFFCBD5E1)
@@ -924,7 +1020,6 @@ fun PredictionTransferModal(
                         ) {
                             val displayBmp = when (selectedTab) {
                                 0 -> if (animatedBitmaps.isNotEmpty()) animatedBitmaps[currentFrameIndex % animatedBitmaps.size] else singleBitmap
-                                1 -> singleBitmap
                                 else -> singleBitmap
                             }
 
@@ -934,7 +1029,7 @@ fun PredictionTransferModal(
                                     contentDescription = "QR Code",
                                     modifier = Modifier.fillMaxSize()
                                 )
-                            } ?: Text("Generating...", color = Color.Black)
+                            } ?: Text(AppStrings.get("generating"), color = Color.Black)
                         }
                     }
 
@@ -945,7 +1040,7 @@ fun PredictionTransferModal(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = { currentFrameIndex = (currentFrameIndex - 1 + animatedBitmaps.size) % animatedBitmaps.size }) {
-                                Icon(Icons.Default.FastRewind, contentDescription = "Prev Frame", tint = Color.White)
+                                Icon(Icons.Default.FastRewind, contentDescription = AppStrings.get("prev_frame"), tint = Color.White)
                             }
                             IconButton(
                                 onClick = { isPlaying = !isPlaying },
@@ -955,12 +1050,12 @@ fun PredictionTransferModal(
                             ) {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = "Play/Pause",
+                                    contentDescription = AppStrings.get("play_pause"),
                                     tint = Color.Black
                                 )
                             }
                             IconButton(onClick = { currentFrameIndex = (currentFrameIndex + 1) % animatedBitmaps.size }) {
-                                Icon(Icons.Default.FastForward, contentDescription = "Next Frame", tint = Color.White)
+                                Icon(Icons.Default.FastForward, contentDescription = AppStrings.get("next_frame"), tint = Color.White)
                             }
                             Spacer(modifier = Modifier.width(8.dp))
                             Surface(
@@ -977,7 +1072,7 @@ fun PredictionTransferModal(
                             }
                         }
                         Text(
-                            text = "Predictors just point their camera at this screen — the scanner captures frames automatically in seconds!",
+                            text = AppStrings.get("qr_scan_instruction"),
                             fontSize = 10.sp,
                             color = Color.Gray,
                             textAlign = TextAlign.Center
@@ -985,27 +1080,29 @@ fun PredictionTransferModal(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    OutlinedButton(
-                        onClick = onCopyData,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
+                if (selectedTab != 2) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Copy Data", fontSize = 11.sp)
-                    }
-                    OutlinedButton(
-                        onClick = onShareFile,
-                        modifier = Modifier.weight(1f),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Share File", fontSize = 11.sp)
+                        OutlinedButton(
+                            onClick = onCopyData,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(AppStrings.get("copy_data"), fontSize = 11.sp)
+                        }
+                        OutlinedButton(
+                            onClick = onShareFile,
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(AppStrings.get("share_file"), fontSize = 11.sp)
+                        }
                     }
                 }
 
@@ -1018,7 +1115,7 @@ fun PredictionTransferModal(
                         modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                         shape = RoundedCornerShape(12.dp)
                     ) {
-                        Text("Close", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("close"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                     Button(
                         onClick = onMarkSharedAndDone,
@@ -1029,7 +1126,7 @@ fun PredictionTransferModal(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853), contentColor = Color.White)
                     ) {
-                        Text("Shared & Done", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("shared_and_done"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
                 }
             }
@@ -1075,6 +1172,8 @@ fun AndroidCameraScannerView(
                     val barcodeScanner = BarcodeScanning.getClient()
                     val executor = Executors.newSingleThreadExecutor()
                     val isProcessingFrame = AtomicBoolean(false)
+                    var lastScannedRaw = ""
+                    var lastScannedAtMs = 0L
 
                     @SuppressLint("UnsafeOptInUsageError")
                     val imageAnalysis = ImageAnalysis.Builder()
@@ -1089,9 +1188,14 @@ fun AndroidCameraScannerView(
                                     )
                                     barcodeScanner.process(image)
                                         .addOnSuccessListener { barcodes ->
+                                            val now = System.currentTimeMillis()
                                             for (barcode in barcodes) {
                                                 barcode.rawValue?.let { raw ->
-                                                    onQrScanned(raw)
+                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                        lastScannedRaw = raw
+                                                        lastScannedAtMs = now
+                                                        onQrScanned(raw)
+                                                    }
                                                 }
                                             }
                                         }
@@ -1127,7 +1231,7 @@ fun AndroidCameraScannerView(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            Text("Camera Permission Required", color = Color.White)
+            Text(AppStrings.get("camera_permission_required"), color = Color.White)
         }
     }
 }

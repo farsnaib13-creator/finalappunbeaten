@@ -18,7 +18,7 @@ object StandingsPdfGenerator {
         rankedLeaderboard: List<Pair<Int, LeaderboardEntity>>
     ): Uri? {
         return try {
-            val pdfFile = File(context.cacheDir, "Matchweek_${matchweek}_User_Standings.pdf")
+            val pdfFile = File(context.cacheDir, "Game_${matchweek}_User_Standings.pdf")
             val nativePdfSucceeded = run {
                 val pdfDocument = PdfDocument()
                 try {
@@ -40,7 +40,7 @@ object StandingsPdfGenerator {
 
                     paint.textSize = 13f
                     paint.isFakeBoldText = false
-                    canvas.drawText("Gameweek $matchweek Official Standings (${rankedLeaderboard.size} Players)", 40f, 68f, paint)
+                    canvas.drawText("Game #$matchweek Official Standings (${rankedLeaderboard.size} Players)", 40f, 68f, paint)
 
                     var startY = 125f
                     paint.color = Color.parseColor("#334155")
@@ -111,7 +111,7 @@ object StandingsPdfGenerator {
         rankedLeaderboard: List<Pair<Int, LeaderboardEntity>>
     ) {
         val lines = buildList {
-            add("UNBEATEN FOOTBALL PREDICTION - Gameweek $matchweek Standings")
+            add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Standings")
             add("Rank | Username | EX | MG | OT | Points")
             rankedLeaderboard.take(25).forEach { (rank, row) ->
                 add("#$rank | @${row.username} | ${row.exactScores} | ${row.marginScores} | ${row.outcomeScores} | ${row.points} Pts")

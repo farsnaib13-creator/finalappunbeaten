@@ -9,5 +9,6 @@ data class AdminMatchResultEntity(
     val matchweek: Int,
     val homeScore: Int,
     val awayScore: Int,
-    val isCanceled: Boolean = false
+    val isCanceled: Boolean = false,
+    val isPending: Boolean = false
 )

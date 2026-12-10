@@ -17,7 +17,9 @@ import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
 import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
 import com.google.zxing.qrcode.QRCodeWriter
+import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
@@ -57,8 +59,12 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     private val _scanComplete = MutableStateFlow(false)
     val scanComplete: StateFlow<Boolean> = _scanComplete.asStateFlow()
 
+    private val _scanProgressText = MutableStateFlow<String?>(null)
+    val scanProgressText: StateFlow<String?> = _scanProgressText.asStateFlow()
+
     fun resetScanCompletion() {
         _scanComplete.value = false
+        _scanProgressText.value = null
         accumulatedPicksFrames.clear()
     }
 
@@ -100,21 +106,20 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
 
         val scoresList = try {
             val pArray = JSONArray(chosen.predictionsJson)
-            val sortable = mutableListOf<Pair<Int, String>>()
+            val ordered = mutableListOf<String>()
             for (i in 0 until pArray.length()) {
                 val pObj = pArray.getJSONObject(i)
-                val fId = pObj.optInt("fixtureId", pObj.optInt("id", i))
                 val h = pObj.optInt("homeScore", pObj.optInt("hs", 0))
                 val a = pObj.optInt("awayScore", pObj.optInt("as", 0))
-                sortable.add(fId to "$h-$a")
+                ordered.add("$h-$a")
             }
-            sortable.sortedBy { it.first }.map { it.second }
+            ordered
         } catch (e: Exception) {
             emptyList()
         }
 
         if (scoresList.isEmpty()) return ""
-        return "UNB GW$mw $safeUsername ${scoresList.joinToString(" ")}"
+        return "UNB GN$mw $safeUsername ${scoresList.joinToString(" ")}"
     }
 
     fun sendSmsPrediction(
@@ -218,48 +223,49 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             val exportedAt = System.currentTimeMillis()
             val lockedAtTs = AppSettings.adminLockedAt.value ?: exportedAt
             val batchTag = AppSettings.currentBatchId.value ?: "${localDeviceId.take(6)}_$exportedAt"
-            val frameBitmaps = mutableListOf<Bitmap>()
-            for (chunkSize in listOf(3, 2, 1)) {
-                val chunkedPicks = picksToShare.chunked(chunkSize)
-                val attempt = mutableListOf<Bitmap>()
-                var ok = true
-                chunkedPicks.forEachIndexed { idx, chunk ->
-                    val arr = JSONArray()
-                    chunk.forEach { p ->
-                        arr.put(JSONObject().apply {
-                            put("username", p.username)
-                            put("deviceId", p.deviceId)
-                            put("matchweek", p.matchweek)
-                            put("predictionsJson", p.predictionsJson)
-                        })
+            data class PickSlice(val pick: ParticipantPredictionEntity, val scores: List<JSONObject>)
+            val slices = mutableListOf<PickSlice>()
+            picksToShare.forEach { p ->
+                val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
+                val objs = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                if (objs.isEmpty()) {
+                    slices.add(PickSlice(p, emptyList()))
+                } else {
+                    objs.chunked(2).forEach { sub ->
+                        slices.add(PickSlice(p, sub))
                     }
-
-                    val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
-                        put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
-                        put("fromAdmin", false)
-                        put("isAllPicksShare", lockAll)
-                        put("isLocked", lockAll)
-                        if (lockAll) {
-                            put("lockedAt", lockedAtTs)
-                        }
-                        put("matchweek", chunk.firstOrNull()?.matchweek ?: mw)
-                        put("batchId", batchTag)
-                        put("f", idx + 1)
-                        put("total", chunkedPicks.size)
-                        put("allPredictions", arr)
-                        put("exportedAt", exportedAt)
-                    }).toString()
-
-                    val bmp = createQrBitmap(framePayload, 640, 640)
-                    if (bmp == null) {
-                        ok = false
-                        return@forEachIndexed
-                    }
-                    attempt.add(bmp)
                 }
-                if (ok && attempt.size == chunkedPicks.size) {
-                    frameBitmaps.addAll(attempt)
-                    break
+            }
+
+            val frameBitmaps = mutableListOf<Bitmap>()
+            slices.forEachIndexed { idx, slice ->
+                val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                val entryArr = JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("username", slice.pick.username)
+                        put("deviceId", slice.pick.deviceId)
+                        put("matchweek", slice.pick.matchweek)
+                        put("predictions", scoresArr)
+                    })
+                }
+                val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                    put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
+                    put("fromAdmin", false)
+                    put("isAllPicksShare", lockAll)
+                    put("isLocked", lockAll)
+                    if (lockAll) {
+                        put("lockedAt", lockedAtTs)
+                    }
+                    put("matchweek", slice.pick.matchweek)
+                    put("batchId", batchTag)
+                    put("f", idx + 1)
+                    put("total", slices.size)
+                    put("allPredictions", entryArr)
+                    put("exportedAt", exportedAt)
+                }).toString()
+                val bmp = createQrBitmap(framePayload, 720, 720)
+                if (bmp != null) {
+                    frameBitmaps.add(bmp)
                 }
             }
 
@@ -287,7 +293,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             dao.clearAllDraftPredictions()
             AppSettings.setActiveMatchweek(mw, batch)
             AppSettings.setAdminLocked(true, lockedAtTs, batch)
-            _scanMessage.value = "All Picks of all users locked & shared for GW $mw! No further editing allowed."
+            _scanMessage.value = "All Picks of all users locked & shared for Game #$mw! No further editing allowed."
         }
     }
 
@@ -307,7 +313,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             }
             val payload = JSONObject(buildAllPicksJsonString(picks, lockAllUsers = lockAll))
 
-            val fileName = if (lockAll) "All_Predictions_GW${mw}.fnc" else "Device_Predictions_GW${mw}.fnc"
+            val fileName = if (lockAll) "All_Predictions_Game${mw}.fnc" else "Device_Predictions_Game${mw}.fnc"
             val file = File(context.cacheDir, fileName)
             FncFileCodec.writeFncFile(file, payload)
             if (lockAll) {
@@ -326,7 +332,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     fun deletePrediction(id: Int) {
         viewModelScope.launch {
             if (AppSettings.isAdminLocked.value) {
-                _scanMessage.value = "Cannot delete: Matchweek ${activeMatchweek.value} is locked by Admin."
+                _scanMessage.value = "Cannot delete: Game #${activeMatchweek.value} is locked by Admin."
                 return@launch
             }
             val item = dao.getParticipantPredictionById(id)
@@ -411,8 +417,32 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 frameMap[frameIdx] = list
 
                 if (frameMap.size >= totalFrames || totalFrames <= 1) {
-                    val allCombined = frameMap.toSortedMap().values.flatten()
+                    val rawCombined = frameMap.toSortedMap().values.flatten()
                     accumulatedPicksFrames.remove(frameKey)
+                    val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
+                    val displayNames = mutableMapOf<Pair<String, String>, String>()
+                    rawCombined.forEach { e ->
+                        val k = e.deviceId to e.username.lowercase()
+                        displayNames.putIfAbsent(k, e.username)
+                        val acc = grouped.getOrPut(k) { mutableListOf() }
+                        val arrParsed = runCatching { JSONArray(e.predictionsJson) }.getOrNull() ?: JSONArray()
+                        for (idx in 0 until arrParsed.length()) {
+                            val item = arrParsed.optJSONObject(idx) ?: continue
+                            val fid = item.optInt("fixtureId", item.optInt("id", -1))
+                            if (fid == -1 || acc.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
+                                acc.add(item)
+                            }
+                        }
+                    }
+                    val allCombined = grouped.map { (k, predsList) ->
+                        ParticipantPredictionEntity(
+                            matchweek = mw,
+                            username = displayNames[k] ?: "Predictor",
+                            deviceId = k.first,
+                            predictionsJson = JSONArray().apply { predsList.forEach { put(it) } }.toString(),
+                            isSharedToAdmin = true
+                        )
+                    }
                     if (shouldLockAll) {
                         dao.deleteParticipantPredictionsForMatchweek(mw)
                         dao.insertParticipantPredictions(allCombined)
@@ -423,16 +453,20 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                         _scanMessage.value = if (fromAdmin) {
                             "All participant picks successfully imported (${allCombined.size} picks) & locked by Admin!"
                         } else {
-                            "All participant picks imported (${allCombined.size} picks) & locked for GW $mw!"
+                            "All participant picks imported (${allCombined.size} picks) & locked for Game #$mw!"
                         }
                     } else {
                         allCombined.forEach { dao.deleteParticipantPredictionForUser(it.matchweek, it.username) }
                         dao.insertParticipantPredictions(allCombined)
-                        _scanMessage.value = "Peer picks imported (${allCombined.size} entries) for GW $mw."
+                        _scanMessage.value = "Peer picks imported (${allCombined.size} entries) for Game #$mw."
                     }
+                    _scanProgressText.value = _scanMessage.value
                     _scanComplete.value = true
                 } else {
-                    _scanMessage.value = "Scanned frame ${frameMap.size} of $totalFrames. Keep camera pointed to scan next frame..."
+                    val progressMsg = "Scanned frame ${frameMap.size} of $totalFrames. Keep camera pointed to scan next frame..."
+                    _scanMessage.value = progressMsg
+                    _scanProgressText.value = progressMsg
+                    _scanComplete.value = false
                 }
             }
             json.has("predictions") || json.has("p") -> {
@@ -462,9 +496,9 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                         dao.clearAllDraftPredictions()
                         AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
                         AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
-                        _scanMessage.value = "Successfully imported All Picks for ${list.size} participants (GW $mw) & locked!"
+                        _scanMessage.value = "Successfully imported All Picks for ${list.size} participants (Game #$mw) & locked!"
                     } else {
-                        _scanMessage.value = "Imported peer picks for ${list.size} participants (GW $mw)."
+                        _scanMessage.value = "Imported peer picks for ${list.size} participants (Game #$mw)."
                     }
                     _scanComplete.value = true
                 } else if (arr != null) {
@@ -513,7 +547,11 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
         return try {
             val writer = QRCodeWriter()
-            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height)
+            val hints = mapOf(
+                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
+                EncodeHintType.MARGIN to 2
+            )
+            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
             val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
             for (x in 0 until width) {
                 for (y in 0 until height) {

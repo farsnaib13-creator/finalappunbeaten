@@ -16,7 +16,8 @@ data class AdminFixtureEntity(
     val kickoffTimestamp: Long,
     val date: String,
     val time: String,
-    val league: String
+    val league: String,
+    val sortOrder: Int = 0
 ) {
     fun toFixtureMap(): Map<String, Any> = mapOf(
         "id" to id,
@@ -30,7 +31,8 @@ data class AdminFixtureEntity(
         "kickoffTimestamp" to kickoffTimestamp,
         "date" to date,
         "time" to time,
-        "league" to league
+        "league" to league,
+        "sortOrder" to sortOrder
     )
 
     companion object {
@@ -61,7 +63,8 @@ data class AdminFixtureEntity(
                 kickoffTimestamp = (f["kickoffTimestamp"] as? Long) ?: (System.currentTimeMillis() + 86_400_000L),
                 date = (f["date"] as? String) ?: "21 Nov 2026",
                 time = (f["time"] as? String) ?: "15:00",
-                league = leagueName
+                league = leagueName,
+                sortOrder = (f["sortOrder"] as? Int) ?: index
             )
         }
     }

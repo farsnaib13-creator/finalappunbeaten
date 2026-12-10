@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Admin Activator</string>
+    <string name="title_activator">Unbeaten Admin Activator</string>
+    <string name="subtitle_activator">Scan Admin registration QR and issue signed activation QR</string>
+    <string name="scan_reg_qr">Scan Admin Reg QR</string>
+    <string name="generate_activation_qr">Generate Activation QR</string>
+    <string name="copy_activation_key">Copy Activation Key</string>
+</resources>

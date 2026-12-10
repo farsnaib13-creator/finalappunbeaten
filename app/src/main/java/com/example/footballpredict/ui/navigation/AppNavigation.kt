@@ -19,6 +19,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -59,8 +60,8 @@ fun AppNavigation() {
     val currentScreenTitle = when (currentRoute) {
         Routes.MATCHES -> AppStrings.get("matches")
         Routes.MY_PICKS -> AppStrings.get("all_picks")
-        Routes.STANDINGS -> "Live Table"
-        Routes.SETTINGS -> "Settings"
+        Routes.STANDINGS -> AppStrings.get("live_table")
+        Routes.SETTINGS -> AppStrings.get("settings")
         else -> AppStrings.get("app_title")
     }
 
@@ -119,7 +120,7 @@ fun AppNavigation() {
 
                         NavigationDrawerItem(
                             icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
-                            label = { Text("Live Table") },
+                            label = { Text(AppStrings.get("live_table")) },
                             selected = currentRoute == Routes.STANDINGS,
                             onClick = {
                                 coroutineScope.launch { drawerState.close() }
@@ -131,7 +132,7 @@ fun AppNavigation() {
 
                         NavigationDrawerItem(
                             icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                            label = { Text("Settings") },
+                            label = { Text(AppStrings.get("settings")) },
                             selected = currentRoute == Routes.SETTINGS,
                             onClick = {
                                 coroutineScope.launch { drawerState.close() }
@@ -175,84 +176,98 @@ fun AppNavigation() {
                 if (showNavElements) {
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
+                        shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp),
                         tonalElevation = 4.dp,
-                        shadowElevation = 4.dp
+                        shadowElevation = 4.dp,
+                        modifier = Modifier.testTag("app_compact_top_bar")
                     ) {
-                        TopAppBar(
-                            title = { Text(currentScreenTitle, fontWeight = FontWeight.Bold) },
-                            navigationIcon = {
-                                IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
-                                    Icon(Icons.Default.Menu, contentDescription = "Navigation Menu")
-                                }
-                            },
-                            colors = TopAppBarDefaults.topAppBarColors(
-                                containerColor = Color.Transparent
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                                .height(48.dp)
+                                .padding(horizontal = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { coroutineScope.launch { drawerState.open() } },
+                                modifier = Modifier.size(48.dp)
+                            ) {
+                                Icon(Icons.Default.Menu, contentDescription = AppStrings.get("nav_menu"))
+                            }
+                            Text(
+                                text = currentScreenTitle,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1
                             )
-                        )
+                        }
                     }
                 }
             },
             bottomBar = {
                 if (showNavElements) {
-                    NavigationBar(
-                        containerColor = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 8.dp
+                    Surface(
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 8.dp,
+                        shadowElevation = 8.dp,
+                        modifier = Modifier.testTag("app_compact_bottom_bar")
                     ) {
-                        val navColors = NavigationBarItemDefaults.colors(
-                            selectedIconColor = MaterialTheme.colorScheme.primary,
-                            selectedTextColor = MaterialTheme.colorScheme.primary,
-                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                        val navItems = listOf(
+                            Triple(Routes.MATCHES, AppStrings.get("matches"), Icons.Default.SportsSoccer),
+                            Triple(Routes.MY_PICKS, AppStrings.get("all_picks"), Icons.Default.List),
+                            Triple(Routes.STANDINGS, AppStrings.get("live_table"), Icons.Default.BarChart),
+                            Triple(Routes.SETTINGS, AppStrings.get("settings"), Icons.Default.Settings)
                         )
-
-                        NavigationBarItem(
-                            icon = { Icon(Icons.Default.SportsSoccer, contentDescription = null) },
-                            label = { Text(AppStrings.get("matches")) },
-                            selected = currentRoute == Routes.MATCHES,
-                            colors = navColors,
-                            onClick = {
-                                if (currentRoute != Routes.MATCHES) {
-                                    navController.navigate(Routes.MATCHES) {
-                                        popUpTo(Routes.MATCHES) { inclusive = true }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .windowInsetsPadding(WindowInsets.navigationBars)
+                                .height(56.dp)
+                                .padding(horizontal = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            navItems.forEach { (route, label, icon) ->
+                                val selected = currentRoute == route
+                                val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                Surface(
+                                    onClick = {
+                                        if (currentRoute != route) {
+                                            if (route == Routes.MATCHES) {
+                                                navController.navigate(Routes.MATCHES) {
+                                                    popUpTo(Routes.MATCHES) { inclusive = true }
+                                                }
+                                            } else {
+                                                navController.navigate(route)
+                                            }
+                                        }
+                                    },
+                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(48.dp)
+                                        .padding(horizontal = 2.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxSize(),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
+                                        Text(
+                                            text = label,
+                                            fontSize = 10.sp,
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                            color = tint,
+                                            maxLines = 1
+                                        )
                                     }
                                 }
                             }
-                        )
-                        NavigationBarItem(
-                            icon = { Icon(Icons.Default.List, contentDescription = null) },
-                            label = { Text(AppStrings.get("all_picks")) },
-                            selected = currentRoute == Routes.MY_PICKS,
-                            colors = navColors,
-                            onClick = {
-                                if (currentRoute != Routes.MY_PICKS) {
-                                    navController.navigate(Routes.MY_PICKS)
-                                }
-                            }
-                        )
-                        NavigationBarItem(
-                            icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
-                            label = { Text("Live Table") },
-                            selected = currentRoute == Routes.STANDINGS,
-                            colors = navColors,
-                            onClick = {
-                                if (currentRoute != Routes.STANDINGS) {
-                                    navController.navigate(Routes.STANDINGS)
-                                }
-                            }
-                        )
-                        NavigationBarItem(
-                            icon = { Icon(Icons.Default.Settings, contentDescription = null) },
-                            label = { Text("Settings") },
-                            selected = currentRoute == Routes.SETTINGS,
-                            colors = navColors,
-                            onClick = {
-                                if (currentRoute != Routes.SETTINGS) {
-                                    navController.navigate(Routes.SETTINGS)
-                                }
-                            }
-                        )
+                        }
                     }
                 }
             }

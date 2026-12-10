@@ -123,7 +123,7 @@ interface FootballDao {
         JOIN teams at ON f.awayTeamId = at.id
         LEFT JOIN predictions p ON f.id = p.fixtureId
         WHERE f.matchweek = :matchweek
-        ORDER BY f.kickoffTimestamp ASC
+        ORDER BY f.sortOrder ASC, f.id ASC
     """)
     fun getFixturesForMatchweek(matchweek: Int): Flow<List<FixtureWithTeams>>
 

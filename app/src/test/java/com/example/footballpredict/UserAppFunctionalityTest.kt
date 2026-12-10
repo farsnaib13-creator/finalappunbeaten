@@ -25,6 +25,7 @@ import com.example.footballpredict.data.db.ParticipantPredictionEntity
 import com.example.footballpredict.data.db.TeamEntity
 import com.example.footballpredict.data.scoring.ScoringCalculator
 import com.example.footballpredict.data.settings.AppSettings
+import com.example.footballpredict.ui.navigation.AppNavigation
 import com.example.footballpredict.ui.picks.MyPicksScreen
 import com.example.footballpredict.ui.picks.MyPicksViewModel
 import com.example.footballpredict.ui.predictions.PredictionsScreen
@@ -543,9 +544,9 @@ class UserAppFunctionalityTest {
     }
 
     @Test
-    fun deadlineLock_blocksPredictionsInsideThreeHoursOfKickoff() {
+    fun noThreeHourDeadlineLock_predictionsStayOpenNearKickoffAndLockOnlyViaAllPicks() {
         runBlocking {
-            val nearKickoffMillis = System.currentTimeMillis() + 60 * 60 * 1000L // 1 hour from now (< 3h deadline)
+            val nearKickoffMillis = System.currentTimeMillis() + 60 * 60 * 1000L // 1 hour from now
             db.footballDao().insertTeams(
                 listOf(
                     TeamEntity(1001, "Arsenal", "ARS", ""),
@@ -566,21 +567,204 @@ class UserAppFunctionalityTest {
             )
 
             val predictionsVm = PredictionsViewModel(app)
-            predictionsVm.updatePredictorIdentity("DeadlineTester")
+            waitUntil {
+                runBlocking(Dispatchers.IO) {
+                    db.footballDao().getFixturesForMatchweek(11).first().isNotEmpty()
+                }
+            }
+            assertFalse(predictionsVm.isGameweekLocked())
+
+            val fixture = runBlocking(Dispatchers.IO) {
+                db.footballDao().getFixturesForMatchweek(11).first().first()
+            }
+            predictionsVm.updatePredictorIdentity("NearKickoffHero")
+            predictionsVm.submitPrediction(fixture, 2, 1)
+            waitUntil {
+                runBlocking(Dispatchers.IO) {
+                    db.footballDao().getFixturesForMatchweek(11).first().first().predictedHomeScore == 2
+                }
+            }
             predictionsVm.lockAndSavePredictions()
-            waitUntil { predictionsVm.predictionError.value?.contains("deadline", ignoreCase = true) == true }
+            waitUntil {
+                predictionsVm.lastSubmissionSmsText.value.isNotEmpty() &&
+                    runBlocking(Dispatchers.IO) {
+                        db.footballDao().getParticipantPredictions(11).first().size == 1
+                    }
+            }
+            assertEquals("UNB GW11 NearKickoffHero 2-1", predictionsVm.lastSubmissionSmsText.value)
 
             composeTestRule.setContent {
                 MaterialTheme {
                     PredictionsScreen(viewModel = predictionsVm, onNavigateToStandings = {})
                 }
             }
-            waitUntil { predictionsVm.fixtures.value.isNotEmpty() }
-            assertTrue(predictionsVm.isGameweekLocked())
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("predictions_deadline_lock_banner").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("predictions_lock_button").assertIsNotEnabled()
+            composeTestRule.onNodeWithTag("predictions_deadline_lock_banner").assertDoesNotExist()
         }
+    }
+
+    @Test
+    fun fixtureUpdateAfterEarlyPrediction_updatesMatchesAutoSyncsWeekAndPreservesSortOrder() = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(11, "mw_11_v1"))
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(11).first().size == 2 } }
+
+        // User submits first prediction before Admin updates fixtures
+        val firstLoad = db.footballDao().getFixturesForMatchweek(11).first()
+        predictionsVm.updatePredictorIdentity("EarlyBird")
+        predictionsVm.submitPrediction(firstLoad[0], 1, 0)
+        predictionsVm.submitPrediction(firstLoad[1], 2, 0)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(11).first().count { it.predictedHomeScore != null } == 2 } }
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 1 } }
+
+        // Admin shares reordered & expanded fixtures (3 matches across 2 animated frames of 2 matches each) while All Picks NOT locked
+        val updatedJson = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+            put("fromAdmin", true)
+            put("matchweek", 14)
+            put("batchId", "mw_14_reordered")
+            put("fixtures", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", 1402); put("matchweek", 14); put("sortOrder", 0)
+                    put("homeTeamName", "Real Madrid"); put("homeTeamShort", "RMA")
+                    put("awayTeamName", "FC Barcelona"); put("awayTeamShort", "FCB")
+                    put("league", "LaLiga"); put("kickoffTimestamp", System.currentTimeMillis() + 90_000_000L)
+                })
+                put(JSONObject().apply {
+                    put("id", 1401); put("matchweek", 14); put("sortOrder", 1)
+                    put("homeTeamName", "Arsenal"); put("homeTeamShort", "ARS")
+                    put("awayTeamName", "Chelsea"); put("awayTeamShort", "CHE")
+                    put("league", "Premier League"); put("kickoffTimestamp", System.currentTimeMillis() + 86_400_000L)
+                })
+                put(JSONObject().apply {
+                    put("id", 1403); put("matchweek", 14); put("sortOrder", 2)
+                    put("homeTeamName", "Liverpool"); put("homeTeamShort", "LIV")
+                    put("awayTeamName", "Inter Milan"); put("awayTeamShort", "INT")
+                    put("league", "Champions League"); put("kickoffTimestamp", System.currentTimeMillis() + 95_000_000L)
+                })
+            })
+        }).toString()
+
+        predictionsVm.updateFixturesFromQr(updatedJson)
+        waitUntil {
+            AppSettings.activeMatchweek.value == 14 &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(14).first().size == 3 }
+        }
+        val mw14 = db.footballDao().getFixturesForMatchweek(14).first()
+        assertEquals(listOf(1402, 1401, 1403), mw14.map { it.fixtureId })
+
+        // Lock 3 picks -> verify animated QR uses 1 match per frame (3 bitmaps for 3 matches)
+        predictionsVm.updatePredictorIdentity("SecondUser")
+        predictionsVm.submitPrediction(mw14[0], 1, 1)
+        predictionsVm.submitPrediction(mw14[1], 2, 0)
+        predictionsVm.submitPrediction(mw14[2], 3, 1)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(14).first().count { it.predictedHomeScore != null } == 3 } }
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { predictionsVm.animatedQrBitmaps.value.size == 3 }
+        assertEquals("UNB GW14 SecondUser 1-1 2-0 3-1", predictionsVm.lastSubmissionSmsText.value)
+    }
+
+    @Test
+    fun composeUi_compactNavEnlargedScoresDialogAndFileTabWithoutQr() {
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(1001, "Arsenal", "ARS", ""),
+                    TeamEntity(1002, "Chelsea", "CHE", "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 1101,
+                        matchweek = 11,
+                        homeTeamId = 1001,
+                        awayTeamId = 1002,
+                        kickoffTimestamp = System.currentTimeMillis() + 3_600_000L
+                    )
+                )
+            )
+            db.footballDao().insertParticipantPredictions(
+                listOf(
+                    ParticipantPredictionEntity(
+                        id = 1,
+                        matchweek = 11,
+                        username = "FileHero",
+                        deviceId = ActivationManager(app).getDeviceId(),
+                        predictionsJson = """[{"fixtureId":1101,"homeScore":2,"awayScore":1}]""",
+                        isSharedToAdmin = false
+                    )
+                )
+            )
+        }
+
+        val myPicksVm = MyPicksViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                MyPicksScreen(viewModel = myPicksVm)
+            }
+        }
+        waitUntil { myPicksVm.participantPredictions.value.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("mypicks_share_all_lock_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("File").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_file_tab_content").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_file_export_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun composeUi_scoresDialogIsEnlargedAndPresetPillsRemoved() {
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(1001, "Arsenal", "ARS", ""),
+                    TeamEntity(1002, "Chelsea", "CHE", "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 1101,
+                        matchweek = 11,
+                        homeTeamId = 1001,
+                        awayTeamId = 1002,
+                        kickoffTimestamp = System.currentTimeMillis() + 3_600_000L
+                    )
+                )
+            )
+        }
+
+        val standingsVm = StandingsViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        waitUntil { standingsVm.fixturesForStandings.value.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("standings_scores_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scores_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1 - 0").assertDoesNotExist()
+        composeTestRule.onNodeWithText("1 - 1").assertDoesNotExist()
+        composeTestRule.onNodeWithText("2 - 1").assertDoesNotExist()
+    }
+
+    @Test
+    fun composeUi_navigationRendersCompactTopAndBottomBars() {
+        composeTestRule.setContent {
+            MaterialTheme {
+                AppNavigation()
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("app_compact_top_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("app_compact_bottom_bar").assertIsDisplayed()
     }
 
     @Test
@@ -705,13 +889,43 @@ class UserAppFunctionalityTest {
         assertTrue(db.footballDao().getParticipantPredictions(11).first().all { it.isSharedToAdmin })
         assertTrue(db.footballDao().getFixturesForMatchweek(11).first().all { it.predictedHomeScore == null })
 
-        // Verify receiver via MyPicksViewModel also locks on All Picks import
+        // Verify receiver via MyPicksViewModel also locks on sliced All Picks QR import (max 2 picks per slice)
         AppSettings.resetForTesting()
         db.footballDao().deleteParticipantPredictionsForMatchweek(11)
-        myPicksVm.processAdminSyncQr(sharedPayloadStr)
-        waitUntil { AppSettings.isAdminLocked.value && runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 2 } }
+        val slicedFrame1 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("matchweek", 11); put("batchId", "mw11_slices"); put("f", 1); put("total", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "SlicePeer"); put("deviceId", "dev-slice-peer")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 1) })
+                    })
+                })
+            })
+        }).toString()
+        val slicedFrame2 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("matchweek", 11); put("batchId", "mw11_slices"); put("f", 2); put("total", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "SlicePeer"); put("deviceId", "dev-slice-peer")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 0); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
 
-        myPicksVm.deletePrediction(db.footballDao().getParticipantPredictions(11).first().first().id)
+        myPicksVm.processAdminSyncQr(slicedFrame1)
+        waitUntil { myPicksVm.scanMessage.value?.contains("Frame 1 of 2", ignoreCase = true) == true }
+        myPicksVm.processAdminSyncQr(slicedFrame2)
+        waitUntil { AppSettings.isAdminLocked.value && runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 1 } }
+        val mergedPeer = db.footballDao().getParticipantPredictions(11).first().first()
+        assertEquals("SlicePeer", mergedPeer.username)
+        assertEquals(2, JSONArray(mergedPeer.predictionsJson).length())
+
+        myPicksVm.deletePrediction(mergedPeer.id)
         waitUntil { myPicksVm.scanMessage.value?.contains("locked", ignoreCase = true) == true }
     }
 
@@ -764,5 +978,113 @@ class UserAppFunctionalityTest {
         // Complete "Shared & Done" -> locks the All Picks matchweek!
         composeTestRule.onNodeWithTag("mypicks_mark_shared_done").performScrollTo().performClick()
         waitUntil { AppSettings.isAdminLocked.value }
+    }
+
+    @Test
+    fun animatedQrScanner_fixturesStaysOpenAcrossFramesUntilComplete() {
+        val predictionsVm = PredictionsViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                PredictionsScreen(viewModel = predictionsVm, onNavigateToStandings = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Open Fixtures QR scanner on empty state
+        composeTestRule.onNodeWithText("SCAN MATCHES QR FROM ADMIN").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("predictions_scan_dialog").assertIsDisplayed()
+
+        // Scan Frame 1 of 2 for Fixtures -> recipient scanner MUST remain open!
+        val fixFrame1 = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_GAMEWEEK_FIXTURES_EXPORT"); put("fromAdmin", true)
+            put("matchweek", 11); put("batchId", "anim_fix_1"); put("f", 1); put("total", 2)
+            put("fixtures", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", 1101); put("matchweek", 11); put("sortOrder", 0)
+                    put("homeTeamName", "Arsenal"); put("awayTeamName", "Chelsea"); put("league", "Premier League")
+                })
+            })
+        }).toString()
+        val fixFrame2 = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_GAMEWEEK_FIXTURES_EXPORT"); put("fromAdmin", true)
+            put("matchweek", 11); put("batchId", "anim_fix_1"); put("f", 2); put("total", 2)
+            put("fixtures", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", 1102); put("matchweek", 11); put("sortOrder", 1)
+                    put("homeTeamName", "Liverpool"); put("awayTeamName", "Everton"); put("league", "Premier League")
+                })
+            })
+        }).toString()
+
+        predictionsVm.updateFixturesFromQr(fixFrame1)
+        waitUntil { predictionsVm.scanProgressText.value?.contains("1 of 2") == true }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("predictions_scan_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("predictions_scan_progress").assertTextContains("1 of 2", substring = true)
+
+        // Scan Frame 2 of 2 for Fixtures -> loads both matches & auto-closes scanner!
+        predictionsVm.updateFixturesFromQr(fixFrame2)
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(11).first().size == 2 }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("predictions_scan_dialog").assertDoesNotExist()
+    }
+
+    @Test
+    fun animatedQrScanner_allPicksStaysOpenAcrossFramesUntilComplete() {
+        val myPicksVm = MyPicksViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                MyPicksScreen(viewModel = myPicksVm)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("mypicks_receive_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Scan QR Code (Camera)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_scan_dialog").assertIsDisplayed()
+
+        val picksFrame1 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("matchweek", 11); put("batchId", "anim_all_1"); put("f", 1); put("total", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "StayOpenUser"); put("deviceId", "dev-stay-open")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 1) })
+                    })
+                })
+            })
+        }).toString()
+        val picksFrame2 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("matchweek", 11); put("batchId", "anim_all_1"); put("f", 2); put("total", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "StayOpenUser"); put("deviceId", "dev-stay-open")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 1); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+
+        myPicksVm.processAdminSyncQr(picksFrame1)
+        waitUntil { myPicksVm.scanProgressText.value?.contains("1 of 2") == true }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_scan_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_scan_progress").assertTextContains("1 of 2", substring = true)
+
+        myPicksVm.processAdminSyncQr(picksFrame2)
+        waitUntil {
+            AppSettings.isAdminLocked.value &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 1 }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_scan_dialog").assertDoesNotExist()
     }
 }

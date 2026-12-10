@@ -8,14 +8,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
+import com.example.footballpredict.admin.activation.AdminActivationManager
+import com.example.footballpredict.admin.activation.AdminActivationScreen
 import com.example.footballpredict.admin.db.AdminDatabase
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminSettings
@@ -235,15 +239,20 @@ class AdminFunctionalityTest {
             .first { it.getString("username") == "Alice" }
         assertEquals(3, aliceRow.getInt("points"))
 
-        // Now all matches are finished -> Clear Matchweek & Post New succeeds and advances to GW 12 unlocked!
+        // Now all matches are finished -> Clear & New archives & clears GW 11 without auto-incrementing GW
         val clearOk = CompletableDeferred<Boolean>()
         viewModel.clearMatchweekAndStartNew { ok, _ -> clearOk.complete(ok) }
         waitUntil { clearOk.isCompleted }
         assertTrue(clearOk.await())
-        assertEquals(12, viewModel.selectedMatchweek.value)
+        assertEquals(11, viewModel.selectedMatchweek.value)
         assertFalse(viewModel.isMatchweekLocked.value)
         assertNull(viewModel.lockedAtTimestamp.value)
+        assertTrue(viewModel.publishedFixtures.value.isEmpty())
         assertTrue(db.adminDao().getFixturesForMatchweek(11).first().isEmpty())
+
+        // Admin manually picks the new Gameweek inside Add Match
+        viewModel.addMatchFixture("Premier League", "Liverpool", "Arsenal", "28 Nov 2026", "15:00", targetMatchweek = 12)
+        waitUntil { viewModel.selectedMatchweek.value == 12 && viewModel.publishedFixtures.value.size == 1 }
     }
 
     @Test
@@ -362,7 +371,7 @@ class AdminFunctionalityTest {
     }
 
     @Test
-    fun adminFixturesUi_addMatchUsesSystemDateDropdownAndListsScroll() {
+    fun adminFixturesUi_addMatchUsesSystemDateDropdownGameweekInputTimeStepperPostToggleAndScrolls() {
         val viewModel = AdminViewModel(app)
         viewModel.selectMatchweek(11)
         val systemOptions = buildSystemDateOptions()
@@ -385,23 +394,37 @@ class AdminFunctionalityTest {
         }
         composeTestRule.waitForIdle()
 
-        // Open Add New Match dialog -> verify system date defaults to today and is selected from dropdown
+        // Open Add New Match dialog -> verify system date defaults to today, Gameweek field & 4-digit time stepper exist
         composeTestRule.onNodeWithTag("admin_add_match_button").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_match_date_dropdown").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_match_gameweek_input").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_match_date_dropdown").performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithTag("add_match_date_dropdown").assertTextContains(todayDate)
+        composeTestRule.onNodeWithTag("add_match_time_h1_up").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_match_time_m2_up").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("add_match_time_m2_up").performClick()
+        composeTestRule.waitForIdle()
 
         // Open dropdown & pick tomorrow's system date
-        composeTestRule.onNodeWithTag("add_match_date_dropdown").performClick()
+        composeTestRule.onNodeWithTag("add_match_date_dropdown").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText(tomorrowLabel).performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("add_match_date_dropdown").assertTextContains(tomorrowDate)
+        composeTestRule.onNodeWithTag("add_match_date_dropdown").performScrollTo().assertTextContains(tomorrowDate)
 
         // Confirm add -> fixture persisted with tomorrow's picked system date
         composeTestRule.onNodeWithTag("add_match_confirm_button").performClick()
         waitUntil { viewModel.publishedFixtures.value.size == 1 }
         assertEquals(tomorrowDate, viewModel.publishedFixtures.value.first()["date"])
+
+        // Bottom Post Matches -> Edit toggle
+        composeTestRule.onNodeWithTag("admin_post_edit_matches_button").assertTextContains("Post Matches")
+        composeTestRule.onNodeWithTag("admin_post_edit_matches_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_post_edit_matches_button").assertTextContains("Edit")
+        composeTestRule.onNodeWithTag("admin_post_edit_matches_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_post_edit_matches_button").assertTextContains("Post Matches")
 
         // Add 10 more fixtures -> verify admin_fixtures_list LazyColumn scrolls to bottom item
         repeat(10) { idx ->
@@ -409,7 +432,8 @@ class AdminFunctionalityTest {
         }
         waitUntil { viewModel.publishedFixtures.value.size == 11 }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("admin_fixtures_list").performScrollToIndex(11)
+        composeTestRule.onNodeWithTag("admin_fixtures_list").performScrollToNode(hasText("TeamH9"))
+        composeTestRule.onNode(hasText("TeamH9")).performScrollTo()
         composeTestRule.onNode(hasText("TeamH9")).assertIsDisplayed()
     }
 
@@ -450,7 +474,7 @@ class AdminFunctionalityTest {
     }
 
     @Test
-    fun adminMatchResultsUi_clickMatchCanceledTogglesAndSavesCanceledResult() {
+    fun adminMatchResultsUi_persistsPendingAndCanceledAcrossRecreation() {
         val viewModel = AdminViewModel(app)
         viewModel.selectMatchweek(11)
         viewModel.updatePublishedFixtures(
@@ -490,24 +514,50 @@ class AdminFunctionalityTest {
         }
         composeTestRule.waitForIdle()
 
+        // Toggle 1102 to Full-Time (since default is Pending!) -> verify persisted in Room, then toggle back to Pending
+        composeTestRule.onNodeWithTag("admin_results_list").performScrollToNode(hasTestTag("admin_result_card_1102"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_result_status_badge_1102").performClick()
+        waitUntil {
+            viewModel.currentMatchResults.value.any { it.fixtureId == 1102 && !it.isPending } &&
+                runBlocking(Dispatchers.IO) {
+                    db.adminDao().getMatchResultsForMatchweek(11).first().any { it.fixtureId == 1102 && !it.isPending }
+                }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_result_status_badge_1102").performClick()
+        waitUntil {
+            viewModel.currentMatchResults.value.any { it.fixtureId == 1102 && it.isPending } &&
+                runBlocking(Dispatchers.IO) {
+                    db.adminDao().getMatchResultsForMatchweek(11).first().any { it.fixtureId == 1102 && it.isPending }
+                }
+        }
+        composeTestRule.waitForIdle()
+
+        // Mark 1101 canceled -> persisted immediately in Room
+        composeTestRule.onNodeWithTag("admin_results_list").performScrollToNode(hasTestTag("admin_result_card_1101"))
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_match_canceled_button_1101").performClick()
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithText("MATCH CANCELED (0 PTS)").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Canceled ✓").assertIsDisplayed()
-
-        composeTestRule.onNodeWithTag("admin_calculate_standings_button").performClick()
-        composeTestRule.waitForIdle()
-
         waitUntil {
-            calculatedTriggered && runBlocking(Dispatchers.IO) {
+            runBlocking(Dispatchers.IO) {
                 db.adminDao().getMatchResultsForMatchweek(11).first().any { it.fixtureId == 1101 && it.isCanceled }
             }
         }
 
+        composeTestRule.onNodeWithText("MATCH CANCELED (0 PTS)").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_results_list").performScrollToNode(hasTestTag("admin_result_card_1102"))
+        composeTestRule.onNodeWithText("PENDING").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("admin_calculate_standings_button").performClick()
+        composeTestRule.waitForIdle()
+
+        waitUntil { calculatedTriggered }
+
         val savedResults = runBlocking(Dispatchers.IO) { db.adminDao().getMatchResultsForMatchweek(11).first() }
-        val canceledMatch = savedResults.first { it.fixtureId == 1101 }
-        assertTrue(canceledMatch.isCanceled)
+        assertTrue(savedResults.first { it.fixtureId == 1101 }.isCanceled)
+        assertTrue(savedResults.first { it.fixtureId == 1102 }.isPending)
     }
 
     @Test
@@ -567,6 +617,276 @@ class AdminFunctionalityTest {
         assertTrue(names.contains("Coach Sam"))
         assertTrue(names.contains("CopiedUser"))
         assertTrue(names.contains("TextHero"))
+    }
+
+    private fun signActivationForTest(deviceId: String): String {
+        val privB64 = "MEECAQAwEwYHKoZIzj0CAQYIKoZIzj0DAQcEJzAlAgEBBCBJHeSesIisy+S68VMhkXMU5y3ujjufYvlzcltIVj1FZA=="
+        val privBytes = android.util.Base64.decode(privB64, android.util.Base64.DEFAULT)
+        val privKey = java.security.KeyFactory.getInstance("EC")
+            .generatePrivate(java.security.spec.PKCS8EncodedKeySpec(privBytes))
+        val signer = java.security.Signature.getInstance("SHA256withECDSA").apply {
+            initSign(privKey)
+            update("ADMIN_ACTIVATE:${deviceId.trim()}".toByteArray(Charsets.UTF_8))
+        }
+        val der = signer.sign()
+        // Convert DER signature to compact 64-byte IEEE P1363
+        var idx = 2
+        if ((der[1].toInt() and 0x80) != 0) idx += (der[1].toInt() and 0x7F)
+        val rLen = der[idx + 1].toInt() and 0xFF
+        val rStart = idx + 2
+        val sTag = rStart + rLen
+        val sLen = der[sTag + 1].toInt() and 0xFF
+        val sStart = sTag + 2
+        val out = ByteArray(64)
+        fun copy32(srcPos: Int, len: Int, dstPos: Int) {
+            var o = srcPos; var l = len
+            while (l > 32 && der[o] == 0.toByte()) { o++; l-- }
+            val c = l.coerceAtMost(32)
+            System.arraycopy(der, o + (l - c), out, dstPos + (32 - c), c)
+        }
+        copy32(rStart, rLen, 0)
+        copy32(sStart, sLen, 32)
+        return android.util.Base64.encodeToString(
+            out,
+            android.util.Base64.URL_SAFE or android.util.Base64.NO_WRAP or android.util.Base64.NO_PADDING
+        )
+    }
+
+    @Test
+    fun adminActivation_requiresEcdsaQrOnFreshInstallAndPersistsAcrossRestarts() {
+        app.getSharedPreferences("admin_activation_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        java.io.File(app.filesDir, "admin_activation.dat").delete()
+        java.io.File(app.filesDir, "admin_device_id.dat").delete()
+
+        val freshMgr = AdminActivationManager(app)
+        assertFalse(freshMgr.isActivated.value)
+        assertFalse(freshMgr.verifyAndActivate("FP_ADMIN_ACT:WRONGKEY00000000"))
+
+        val deviceId = freshMgr.getDeviceId()
+        val wrongDeviceKey = signActivationForTest("OTHER_ADMIN_DEVICE_999")
+        assertFalse(freshMgr.verifyAndActivate("FP_ADMIN_ACT:$wrongDeviceKey"))
+
+        val validKey = signActivationForTest(deviceId)
+        var callbackActivated = false
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminActivationScreen(
+                    activationManager = freshMgr,
+                    onActivated = { callbackActivated = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_activation_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_activation_key_input").performScrollTo().performTextInput("FP_ADMIN_ACT:$validKey")
+        composeTestRule.onNodeWithTag("admin_activation_verify_button").performScrollTo().performClick()
+        waitUntil { freshMgr.isActivated.value }
+
+        assertTrue(freshMgr.isActivated.value)
+        assertTrue(callbackActivated)
+
+        // Simulate device restart (re-verifies persisted ECDSA signature with embedded public key only)
+        val restartedMgr = AdminActivationManager(app)
+        assertTrue(restartedMgr.isActivated.value)
+
+        // Even if SharedPreferences were cleared but internal filesDir signed proof survived, restart restores activation!
+        app.getSharedPreferences("admin_activation_prefs", android.content.Context.MODE_PRIVATE).edit().clear().commit()
+        val recoveredMgr = AdminActivationManager(app)
+        assertTrue(recoveredMgr.isActivated.value)
+    }
+
+    @Test
+    fun smallerQrChunks_rearrangeWarning_andClearStandingsPdfWarning(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        repeat(3) { idx ->
+            viewModel.addMatchFixture("Premier League", "Home$idx", "Away$idx", "22 Nov 2026", "15:00")
+        }
+        waitUntil { viewModel.publishedFixtures.value.size == 3 }
+
+        // 1. 3 fixtures -> strictly 1 match per QR frame -> 3 animated frames
+        val fixtureFrames = viewModel.generateGameweekFixturesAnimatedQrBitmaps(viewModel.publishedFixtures.value)
+        assertEquals(3, fixtureFrames.size)
+
+        // Multi-frame FP_SUB (1 match per frame or 2+1) reassembly
+        val fixtures = viewModel.publishedFixtures.value
+        val frame1 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-multi"); put("u", "MultiUser"); put("mw", 11)
+            put("batchId", "sub_1"); put("f", 1); put("total", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", fixtures[0]["id"]); put("hs", 2); put("as", 1) })
+                put(JSONObject().apply { put("fixtureId", fixtures[1]["id"]); put("hs", 0); put("as", 0) })
+            })
+        }).toString()
+        val frame2 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-multi"); put("u", "MultiUser"); put("mw", 11)
+            put("batchId", "sub_1"); put("f", 2); put("total", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", fixtures[2]["id"]); put("hs", 3); put("as", 2) })
+            })
+        }).toString()
+
+        viewModel.processScannedQrCode(frame1)
+        waitUntil { viewModel.statusMessage.value?.contains("Frame 1 of 2", ignoreCase = true) == true }
+        assertEquals(0, db.adminDao().getPredictionsForMatchweek(11).first().size)
+
+        viewModel.processScannedQrCode(frame2)
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(11).first().size == 1 }
+        }
+
+        // Verify sliced All Picks QR frames (max 2 match picks per frame) merge back cleanly into 1 participant
+        val f0Id = fixtures[0]["id"] as Int
+        val f1Id = fixtures[1]["id"] as Int
+        val f2Id = fixtures[2]["id"] as Int
+        val slicedAllPicks1 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("matchweek", 11)
+            put("batchId", "slice_all_1"); put("f", 1); put("total", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "SliceUser"); put("deviceId", "dev-slice")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", f0Id); put("hs", 1); put("as", 0) })
+                        put(JSONObject().apply { put("fixtureId", f1Id); put("hs", 2); put("as", 2) })
+                    })
+                })
+            })
+        }).toString()
+        val slicedAllPicks2 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("matchweek", 11)
+            put("batchId", "slice_all_1"); put("f", 2); put("total", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "SliceUser"); put("deviceId", "dev-slice")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", f2Id); put("hs", 0); put("as", 1) })
+                    })
+                })
+            })
+        }).toString()
+        viewModel.processScannedQrCode(slicedAllPicks1)
+        waitUntil { viewModel.statusMessage.value?.contains("Frame 1 of 2", ignoreCase = true) == true }
+        viewModel.processScannedQrCode(slicedAllPicks2)
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(11).first().any { it.username == "SliceUser" }
+            }
+        }
+        val mergedSlice = db.adminDao().getPredictionsForMatchweek(11).first().first { it.username == "SliceUser" }
+        assertEquals(3, JSONArray(mergedSlice.predictionsJson).length())
+
+        // 2. Post Matches -> Edit when predictions exist triggers warning & deletes received predictions on confirm
+        viewModel.setFixturesPosted(true)
+        val predsState = viewModel.allPredictions
+        val resultsState = viewModel.currentMatchResults
+        composeTestRule.setContent {
+            val preds by predsState.collectAsState()
+            val results by resultsState.collectAsState()
+            MaterialTheme {
+                AdminFixturePublisherTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 11,
+                    allPredictions = preds,
+                    matchResults = results
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_post_edit_matches_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_rearrange_delete_preds_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_rearrange_confirm_delete_button").performClick()
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(11).first().isEmpty() && !viewModel.isFixturesPosted.value
+            }
+        }
+
+        // 3. Finish all 3 matches -> Clear & New warns when Standings/PDF not saved, then proceeds cleanly once saved
+        val calcDone = CompletableDeferred<Boolean>()
+        viewModel.saveMatchResults(
+            listOf(
+                AdminMatchResultEntity(fixtureId = f0Id, matchweek = 11, homeScore = 1, awayScore = 0, isPending = false),
+                AdminMatchResultEntity(fixtureId = f1Id, matchweek = 11, homeScore = 2, awayScore = 1, isPending = false),
+                AdminMatchResultEntity(fixtureId = f2Id, matchweek = 11, homeScore = 0, awayScore = 0, isPending = false)
+            )
+        )
+        waitUntil { viewModel.currentMatchResults.value.count { !it.isPending } == 3 }
+
+        composeTestRule.onNodeWithTag("admin_clear_matchweek_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_clear_standings_pdf_warning_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_clear_go_save_button").performClick()
+        composeTestRule.waitForIdle()
+
+        // Mark Standings calculated AND PDF saved -> Clear & New goes straight to normal confirm dialog
+        viewModel.saveResultsAndCalculateStandings(viewModel.currentMatchResults.value) { calcDone.complete(true) }
+        waitUntil { calcDone.isCompleted && viewModel.isStandingsCalculated.value }
+        viewModel.markStandingsPdfSaved()
+        waitUntil { viewModel.isStandingsPdfSaved.value }
+
+        composeTestRule.onNodeWithTag("admin_clear_matchweek_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_clear_standings_pdf_warning_dialog").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_clear_matchweek_confirm_dialog").assertIsDisplayed()
+    }
+
+    @Test
+    fun animatedQrScanner_staysOpenAcrossFramesUntilComplete() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        viewModel.addMatchFixture("LaLiga", "Real Madrid", "FC Barcelona", "22 Nov 2026", "20:00")
+        waitUntil { viewModel.publishedFixtures.value.size == 2 }
+        val fixtures = viewModel.publishedFixtures.value
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = true,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Preds (0)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_scan_qr_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_scan_dialog").assertIsDisplayed()
+
+        // Scan Frame 1 of 2 -> scanner dialog MUST stay open and display frame progress!
+        val frame1 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-anim"); put("u", "AnimUser"); put("mw", 11)
+            put("batchId", "anim_sub_1"); put("f", 1); put("total", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", fixtures[0]["id"]); put("hs", 2); put("as", 1) })
+            })
+        }).toString()
+        val frame2 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-anim"); put("u", "AnimUser"); put("mw", 11)
+            put("batchId", "anim_sub_1"); put("f", 2); put("total", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", fixtures[1]["id"]); put("hs", 1); put("as", 1) })
+            })
+        }).toString()
+
+        viewModel.processScannedQrCode(frame1)
+        waitUntil { viewModel.scanProgressText.value?.contains("1 of 2") == true }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_scan_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_scan_progress").assertTextContains("1 of 2", substring = true)
+
+        // Scan Frame 2 of 2 -> completes scan and closes scanner dialog automatically!
+        viewModel.processScannedQrCode(frame2)
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(11).first().size == 1 }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_scan_dialog").assertDoesNotExist()
     }
 }
 

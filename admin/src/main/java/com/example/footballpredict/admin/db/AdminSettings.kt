@@ -31,12 +31,18 @@ object AdminSettings {
     private val KEY_ALL_PICKS_SHARED = booleanPreferencesKey("is_all_picks_shared")
     private val KEY_ADMIN_PASSCODE_HASH = stringPreferencesKey("admin_passcode_hash")
     private val KEY_MW_STATES_JSON = stringPreferencesKey("matchweek_states_json")
+    private val KEY_FIXTURES_POSTED = booleanPreferencesKey("is_fixtures_posted")
+    private val KEY_STANDINGS_CALCULATED = booleanPreferencesKey("is_standings_calculated")
+    private val KEY_STANDINGS_PDF_SAVED = booleanPreferencesKey("is_standings_pdf_saved")
 
     private data class MatchweekState(
         val batchId: String,
         val isLocked: Boolean = false,
         val lockedAt: Long? = null,
-        val isAllPicksShared: Boolean = false
+        val isAllPicksShared: Boolean = false,
+        val isFixturesPosted: Boolean = false,
+        val isStandingsCalculated: Boolean = false,
+        val isStandingsPdfSaved: Boolean = false
     )
 
     private val mwStates = mutableMapOf<Int, MatchweekState>()
@@ -59,6 +65,15 @@ object AdminSettings {
     private val _isAllPicksShared = MutableStateFlow(false)
     val isAllPicksShared: StateFlow<Boolean> = _isAllPicksShared.asStateFlow()
 
+    private val _isFixturesPosted = MutableStateFlow(false)
+    val isFixturesPosted: StateFlow<Boolean> = _isFixturesPosted.asStateFlow()
+
+    private val _isStandingsCalculated = MutableStateFlow(false)
+    val isStandingsCalculated: StateFlow<Boolean> = _isStandingsCalculated.asStateFlow()
+
+    private val _isStandingsPdfSaved = MutableStateFlow(false)
+    val isStandingsPdfSaved: StateFlow<Boolean> = _isStandingsPdfSaved.asStateFlow()
+
     private val _hasFallbackPasscode = MutableStateFlow(false)
     val hasFallbackPasscode: StateFlow<Boolean> = _hasFallbackPasscode.asStateFlow()
 
@@ -79,6 +94,9 @@ object AdminSettings {
         _isMatchweekLocked.value = state.isLocked
         _lockedAtTimestamp.value = state.lockedAt
         _isAllPicksShared.value = state.isAllPicksShared
+        _isFixturesPosted.value = state.isFixturesPosted
+        _isStandingsCalculated.value = state.isStandingsCalculated
+        _isStandingsPdfSaved.value = state.isStandingsPdfSaved
     }
 
     @Synchronized
@@ -90,6 +108,9 @@ object AdminSettings {
                 put("isLocked", st.isLocked)
                 put("lockedAt", st.lockedAt ?: 0L)
                 put("isAllPicksShared", st.isAllPicksShared)
+                put("isFixturesPosted", st.isFixturesPosted)
+                put("isStandingsCalculated", st.isStandingsCalculated)
+                put("isStandingsPdfSaved", st.isStandingsPdfSaved)
             })
         }
         return root.toString()
@@ -110,7 +131,10 @@ object AdminSettings {
                     batchId = obj.optString("batchId", "mw_${mw}_init").ifBlank { "mw_${mw}_init" },
                     isLocked = obj.optBoolean("isLocked", false),
                     lockedAt = lockedAtVal,
-                    isAllPicksShared = obj.optBoolean("isAllPicksShared", false)
+                    isAllPicksShared = obj.optBoolean("isAllPicksShared", false),
+                    isFixturesPosted = obj.optBoolean("isFixturesPosted", false),
+                    isStandingsCalculated = obj.optBoolean("isStandingsCalculated", false),
+                    isStandingsPdfSaved = obj.optBoolean("isStandingsPdfSaved", false)
                 )
             }
         }
@@ -136,7 +160,10 @@ object AdminSettings {
                         batchId = prefs[KEY_BATCH_ID]?.takeIf { it.isNotBlank() } ?: "mw_${activeMw}_init",
                         isLocked = prefs[KEY_IS_LOCKED] ?: false,
                         lockedAt = prefs[KEY_LOCKED_AT]?.takeIf { it > 0L },
-                        isAllPicksShared = prefs[KEY_ALL_PICKS_SHARED] ?: false
+                        isAllPicksShared = prefs[KEY_ALL_PICKS_SHARED] ?: false,
+                        isFixturesPosted = prefs[KEY_FIXTURES_POSTED] ?: false,
+                        isStandingsCalculated = prefs[KEY_STANDINGS_CALCULATED] ?: false,
+                        isStandingsPdfSaved = prefs[KEY_STANDINGS_PDF_SAVED] ?: false
                     )
                 }
                 applyStateFlowsForMw(activeMw)
@@ -147,6 +174,27 @@ object AdminSettings {
                     }
                 }
             }
+        }
+    }
+
+    @Synchronized
+    fun isMatchweekLockedFor(mw: Int): Boolean {
+        return getOrCreateMwState(mw).isLocked
+    }
+
+    @Synchronized
+    fun setFixturesPosted(posted: Boolean, matchweek: Int = _selectedMatchweek.value) {
+        val current = getOrCreateMwState(matchweek)
+        mwStates[matchweek] = current.copy(isFixturesPosted = posted)
+        if (_selectedMatchweek.value == matchweek) {
+            _isFixturesPosted.value = posted
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            if (_selectedMatchweek.value == matchweek) {
+                prefs[KEY_FIXTURES_POSTED] = posted
+            }
+            prefs[KEY_MW_STATES_JSON] = statesJson
         }
     }
 
@@ -162,6 +210,41 @@ object AdminSettings {
             prefs[KEY_IS_LOCKED] = st.isLocked
             if (st.lockedAt != null) prefs[KEY_LOCKED_AT] = st.lockedAt else prefs.remove(KEY_LOCKED_AT)
             prefs[KEY_ALL_PICKS_SHARED] = st.isAllPicksShared
+            prefs[KEY_FIXTURES_POSTED] = st.isFixturesPosted
+            prefs[KEY_STANDINGS_CALCULATED] = st.isStandingsCalculated
+            prefs[KEY_STANDINGS_PDF_SAVED] = st.isStandingsPdfSaved
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun setStandingsCalculated(calculated: Boolean, matchweek: Int = _selectedMatchweek.value) {
+        val current = getOrCreateMwState(matchweek)
+        mwStates[matchweek] = current.copy(isStandingsCalculated = calculated)
+        if (_selectedMatchweek.value == matchweek) {
+            _isStandingsCalculated.value = calculated
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            if (_selectedMatchweek.value == matchweek) {
+                prefs[KEY_STANDINGS_CALCULATED] = calculated
+            }
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun setStandingsPdfSaved(saved: Boolean, matchweek: Int = _selectedMatchweek.value) {
+        val current = getOrCreateMwState(matchweek)
+        mwStates[matchweek] = current.copy(isStandingsPdfSaved = saved)
+        if (_selectedMatchweek.value == matchweek) {
+            _isStandingsPdfSaved.value = saved
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            if (_selectedMatchweek.value == matchweek) {
+                prefs[KEY_STANDINGS_PDF_SAVED] = saved
+            }
             prefs[KEY_MW_STATES_JSON] = statesJson
         }
     }
@@ -221,19 +304,61 @@ object AdminSettings {
     }
 
     @Synchronized
+    fun clearCurrentMatchweekState(matchweek: Int = _selectedMatchweek.value) {
+        val newBatchId = "mw_${matchweek}_${UUID.randomUUID().toString().take(8)}"
+        mwStates[matchweek] = MatchweekState(
+            batchId = newBatchId,
+            isLocked = false,
+            lockedAt = null,
+            isAllPicksShared = false,
+            isFixturesPosted = false,
+            isStandingsCalculated = false,
+            isStandingsPdfSaved = false
+        )
+        if (_selectedMatchweek.value == matchweek) {
+            _currentBatchId.value = newBatchId
+            _isMatchweekLocked.value = false
+            _lockedAtTimestamp.value = null
+            _isAllPicksShared.value = false
+            _isFixturesPosted.value = false
+            _isStandingsCalculated.value = false
+            _isStandingsPdfSaved.value = false
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            if (_selectedMatchweek.value == matchweek) {
+                prefs[KEY_BATCH_ID] = newBatchId
+                prefs[KEY_IS_LOCKED] = false
+                prefs.remove(KEY_LOCKED_AT)
+                prefs[KEY_ALL_PICKS_SHARED] = false
+                prefs[KEY_FIXTURES_POSTED] = false
+                prefs[KEY_STANDINGS_CALCULATED] = false
+                prefs[KEY_STANDINGS_PDF_SAVED] = false
+            }
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
     fun startNewMatchweek(nextMatchweek: Int) {
         val newBatchId = "mw_${nextMatchweek}_${UUID.randomUUID().toString().take(8)}"
         mwStates[nextMatchweek] = MatchweekState(
             batchId = newBatchId,
             isLocked = false,
             lockedAt = null,
-            isAllPicksShared = false
+            isAllPicksShared = false,
+            isFixturesPosted = false,
+            isStandingsCalculated = false,
+            isStandingsPdfSaved = false
         )
         _selectedMatchweek.value = nextMatchweek
         _currentBatchId.value = newBatchId
         _isMatchweekLocked.value = false
         _lockedAtTimestamp.value = null
         _isAllPicksShared.value = false
+        _isFixturesPosted.value = false
+        _isStandingsCalculated.value = false
+        _isStandingsPdfSaved.value = false
         val statesJson = serializeMwStates()
         persist { prefs ->
             prefs[KEY_MATCHWEEK] = nextMatchweek
@@ -241,6 +366,9 @@ object AdminSettings {
             prefs[KEY_IS_LOCKED] = false
             prefs.remove(KEY_LOCKED_AT)
             prefs[KEY_ALL_PICKS_SHARED] = false
+            prefs[KEY_FIXTURES_POSTED] = false
+            prefs[KEY_STANDINGS_CALCULATED] = false
+            prefs[KEY_STANDINGS_PDF_SAVED] = false
             prefs[KEY_MW_STATES_JSON] = statesJson
         }
     }
@@ -271,6 +399,9 @@ object AdminSettings {
         _isMatchweekLocked.value = false
         _lockedAtTimestamp.value = null
         _isAllPicksShared.value = false
+        _isFixturesPosted.value = false
+        _isStandingsCalculated.value = false
+        _isStandingsPdfSaved.value = false
         storedPasscodeHash = null
         _hasFallbackPasscode.value = false
         appContext?.let { ctx ->

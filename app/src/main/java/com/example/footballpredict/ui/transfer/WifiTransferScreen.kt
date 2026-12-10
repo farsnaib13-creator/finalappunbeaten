@@ -27,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.util.DiscoveredWifiPeer
 import com.example.footballpredict.util.WifiDirectDevicePeer
 import com.example.footballpredict.util.WifiDirectTransferHelper
@@ -38,14 +39,16 @@ fun WifiTransferScreen(
     onDataReceived: (String) -> Unit
 ) {
     val context = LocalContext.current
-    var serverStatus by remember { mutableStateOf("Listening on port ${WifiDirectTransferHelper.DEFAULT_PORT}...") }
+    val listeningInit = AppStrings.format("wifi_listening_port", WifiDirectTransferHelper.DEFAULT_PORT)
+    val receivedMsg = AppStrings.get("wifi_received_stream")
+    var serverStatus by remember(listeningInit) { mutableStateOf(listeningInit) }
     val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
 
     LaunchedEffect(Unit) {
         val unregisterNsd = WifiDirectTransferHelper.registerNsdService(context, "Unbeaten-User")
         try {
             WifiDirectTransferHelper.startServer(WifiDirectTransferHelper.DEFAULT_PORT) { rawData ->
-                serverStatus = "Received prediction stream successfully!"
+                serverStatus = receivedMsg
                 onDataReceived(rawData)
             }
         } finally {
@@ -62,9 +65,9 @@ fun WifiTransferScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         Spacer(modifier = Modifier.height(20.dp))
-        Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi Direct", tint = Color(0xFF38BDF8), modifier = Modifier.size(56.dp))
-        Text("Wi-Fi Direct & Local Stream", fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
-        Text("Transfer predictions instantly across devices on the same Wi-Fi Direct group or hotspot.", fontSize = 12.sp, color = Color.Gray, textAlign = TextAlign.Center)
+        Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("wifi_direct"), tint = Color(0xFF38BDF8), modifier = Modifier.size(56.dp))
+        Text(AppStrings.get("wifi_screen_title"), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
+        Text(AppStrings.get("wifi_screen_desc"), fontSize = 12.sp, color = Color.Gray, textAlign = TextAlign.Center)
 
         Spacer(modifier = Modifier.height(10.dp))
 
@@ -74,9 +77,9 @@ fun WifiTransferScreen(
             colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
         ) {
             Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Local Receiver Info", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF38BDF8))
-                Text("Your IP Address: $localIp:${WifiDirectTransferHelper.DEFAULT_PORT}", fontSize = 13.sp, color = Color.White)
-                Text("Status: $serverStatus", fontSize = 11.sp, color = Color(0xFF00C853))
+                Text(AppStrings.get("wifi_local_receiver_info"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF38BDF8))
+                Text(AppStrings.format("wifi_your_ip_port", localIp, WifiDirectTransferHelper.DEFAULT_PORT), fontSize = 13.sp, color = Color.White)
+                Text(AppStrings.format("wifi_status_prefix", serverStatus), fontSize = 11.sp, color = Color(0xFF00C853))
             }
         }
     }
@@ -94,7 +97,13 @@ fun WifiDirectSendPanel(
     val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
     var targetIp by remember(defaultTargetIp) { mutableStateOf(defaultTargetIp) }
     var isSending by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Enter Admin/Receiver IP or tap a discovered peer below.") }
+
+    val initialStatusMsg = AppStrings.get("wifi_send_initial_status")
+    val permDeclinedMsg = AppStrings.get("wifi_perm_declined")
+    val selectedPeerTemplate = AppStrings.get("wifi_selected_peer")
+    val noPayloadMsg = AppStrings.get("wifi_no_payload")
+
+    var statusText by remember(initialStatusMsg) { mutableStateOf(initialStatusMsg) }
     var transferSucceeded by remember { mutableStateOf(false) }
     var p2pPeers by remember { mutableStateOf<List<WifiDirectDevicePeer>>(emptyList()) }
     var scanTrigger by remember { mutableStateOf(0) }
@@ -107,7 +116,7 @@ fun WifiDirectSendPanel(
         if (granted) {
             scanTrigger++
         } else {
-            statusText = "Nearby Wi-Fi permission declined — you can still send directly via IP."
+            statusText = permDeclinedMsg
         }
     }
 
@@ -134,8 +143,8 @@ fun WifiDirectSendPanel(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Text("Wi-Fi Direct Transfer • $transferLabel", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF38BDF8))
-                Text("Your IP: $localIp", fontSize = 11.sp, color = Color(0xFFCBD5E1))
+                Text(AppStrings.format("wifi_transfer_header", transferLabel), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFF38BDF8))
+                Text(AppStrings.format("wifi_your_ip", localIp), fontSize = 11.sp, color = Color(0xFFCBD5E1))
                 Text(
                     statusText,
                     fontSize = 11.sp,
@@ -147,7 +156,7 @@ fun WifiDirectSendPanel(
         OutlinedTextField(
             value = targetIp,
             onValueChange = { targetIp = it },
-            label = { Text("Receiver / Admin IP Address") },
+            label = { Text(AppStrings.get("wifi_receiver_ip_label")) },
             placeholder = { Text("192.168.49.1") },
             singleLine = true,
             modifier = Modifier
@@ -162,7 +171,7 @@ fun WifiDirectSendPanel(
         ) {
             SuggestionChip(
                 onClick = { targetIp = "192.168.49.1" },
-                label = { Text("P2P Host (.49.1)", fontSize = 10.sp) }
+                label = { Text(AppStrings.get("wifi_p2p_host"), fontSize = 10.sp) }
             )
             OutlinedButton(
                 onClick = {
@@ -180,15 +189,15 @@ fun WifiDirectSendPanel(
                     .testTag("wifi_scan_peers_button"),
                 shape = RoundedCornerShape(10.dp)
             ) {
-                Icon(Icons.Default.Refresh, contentDescription = "Scan Peers", modifier = Modifier.size(14.dp))
+                Icon(Icons.Default.Refresh, contentDescription = AppStrings.get("wifi_scan_peers"), modifier = Modifier.size(14.dp))
                 Spacer(modifier = Modifier.width(4.dp))
-                Text("Scan Peers", fontSize = 11.sp)
+                Text(AppStrings.get("wifi_scan_peers"), fontSize = 11.sp)
             }
         }
 
         if (nsdPeers.isNotEmpty() || p2pPeers.isNotEmpty()) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text("Nearby Discovered Devices:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                Text(AppStrings.get("wifi_nearby_devices"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
                 nsdPeers.forEach { peer ->
                     Surface(
                         color = Color(0xFF334155),
@@ -197,7 +206,9 @@ fun WifiDirectSendPanel(
                             .fillMaxWidth()
                             .clickable {
                                 targetIp = peer.hostAddress
-                                statusText = "Selected ${peer.serviceName} (${peer.hostAddress})"
+                                statusText = selectedPeerTemplate
+                                    .replace("{0}", peer.serviceName)
+                                    .replace("{1}", peer.hostAddress)
                             }
                     ) {
                         Row(
@@ -238,7 +249,7 @@ fun WifiDirectSendPanel(
         Button(
             onClick = {
                 if (payloadJson.isNullOrBlank()) {
-                    statusText = "No prediction payload ready to send yet."
+                    statusText = noPayloadMsg
                     return@Button
                 }
                 isSending = true
@@ -268,11 +279,11 @@ fun WifiDirectSendPanel(
             if (isSending) {
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Sending...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(AppStrings.get("wifi_sending"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
             } else {
-                Icon(Icons.Default.Send, contentDescription = "Send via Wi-Fi Direct", modifier = Modifier.size(16.dp))
+                Icon(Icons.Default.Send, contentDescription = AppStrings.get("wifi_send_btn"), modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Send via Wi-Fi Direct", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Text(AppStrings.get("wifi_send_btn"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }
         }
     }
@@ -280,15 +291,21 @@ fun WifiDirectSendPanel(
 
 @Composable
 fun WifiDirectReceiveDialog(
-    title: String = "Receive via Wi-Fi Direct",
-    subtitle: String = "Keep this open while the sender transmits via Wi-Fi Direct.",
+    title: String = "",
+    subtitle: String = "",
     serviceLabel: String = "Unbeaten-User",
     onDismiss: () -> Unit,
     onDataReceived: (String) -> Unit
 ) {
     val context = LocalContext.current
     val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
-    var serverStatus by remember { mutableStateOf("Listening on $localIp:${WifiDirectTransferHelper.DEFAULT_PORT}...") }
+    val resolvedTitle = title.ifBlank { AppStrings.get("receive_via_wifi") }
+    val resolvedSubtitle = subtitle.ifBlank { AppStrings.get("receive_picks_wifi_subtitle") }
+    val listeningInit = AppStrings.format("wifi_listening_ip_port", localIp, WifiDirectTransferHelper.DEFAULT_PORT)
+    val readyTemplate = AppStrings.get("wifi_ready_listening")
+    val receivedOkMsg = AppStrings.get("wifi_data_received_ok")
+
+    var serverStatus by remember(listeningInit) { mutableStateOf(listeningInit) }
     var receivedOk by remember { mutableStateOf(false) }
     var pendingPayload by remember { mutableStateOf<String?>(null) }
 
@@ -313,14 +330,16 @@ fun WifiDirectReceiveDialog(
             context = context,
             onPeersUpdated = {},
             onGroupOwnerIp = { goIp ->
-                serverStatus = "Wi-Fi Direct ready ($goIp) — Listening on port ${WifiDirectTransferHelper.DEFAULT_PORT}"
+                serverStatus = readyTemplate
+                    .replace("{0}", goIp)
+                    .replace("{1}", WifiDirectTransferHelper.DEFAULT_PORT.toString())
             },
             onStatus = {}
         )
         try {
             WifiDirectTransferHelper.startServer(WifiDirectTransferHelper.DEFAULT_PORT) { raw ->
                 receivedOk = true
-                serverStatus = "Data received successfully!"
+                serverStatus = receivedOkMsg
                 pendingPayload = raw
             }
         } finally {
@@ -338,12 +357,12 @@ fun WifiDirectReceiveDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi Direct", tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("wifi_direct"), tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
-                    Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                    Text(resolvedTitle, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
                 IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
+                    Icon(Icons.Default.Close, contentDescription = AppStrings.get("close"))
                 }
             }
         },
@@ -354,7 +373,7 @@ fun WifiDirectReceiveDialog(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(resolvedSubtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -365,7 +384,7 @@ fun WifiDirectReceiveDialog(
                         modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Text("Your Receiver IP Address", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        Text(AppStrings.get("wifi_your_receiver_ip"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                         Text(
                             text = "$localIp:${WifiDirectTransferHelper.DEFAULT_PORT}",
                             fontSize = 18.sp,
@@ -375,7 +394,7 @@ fun WifiDirectReceiveDialog(
                         )
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             if (receivedOk) {
-                                Icon(Icons.Default.CheckCircle, contentDescription = "Received", tint = Color(0xFF00C853), modifier = Modifier.size(16.dp))
+                                Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF00C853), modifier = Modifier.size(16.dp))
                             }
                             Text(
                                 text = serverStatus,
@@ -396,7 +415,7 @@ fun WifiDirectReceiveDialog(
                     .testTag("wifi_receive_done_button"),
                 shape = RoundedCornerShape(12.dp)
             ) {
-                Text(if (receivedOk) "Done" else "Close", fontWeight = FontWeight.Bold)
+                Text(if (receivedOk) AppStrings.get("done") else AppStrings.get("close"), fontWeight = FontWeight.Bold)
             }
         }
     )
