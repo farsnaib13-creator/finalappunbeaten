@@ -3,11 +3,8 @@ package com.example.footballpredict.ui.predictions
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.net.Uri
 import androidx.core.content.FileProvider
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.data.activation.ActivationManager
@@ -22,10 +19,9 @@ import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.data.time.TimeIntegrityManager
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.example.footballpredict.util.QrBitmapHelper
+import com.example.footballpredict.util.UsernameUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -37,6 +33,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -123,7 +120,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun updatePredictorIdentity(name: String) {
-        predictorIdentity.value = name
+        predictorIdentity.value = UsernameUtils.limitInput(name)
     }
 
     fun getFirstMatchKickoff(): Long {
@@ -162,7 +159,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
 
             val matchweek = selectedMatchweek.value
             val currentFixtures = dao.getFixturesForMatchweek(matchweek).first()
-            val username = predictorIdentity.value.trim()
+            val username = UsernameUtils.sanitize(predictorIdentity.value)
             if (username.isEmpty()) {
                 _predictionError.value = "Please enter a unique username before locking predictions!"
                 return@launch
@@ -242,37 +239,39 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             _lastSubmissionSmsText.value = "UNB GN$matchweek $safeSmsUsername ${smsScores.joinToString(" ")}"
             _lastSubmissionPayloadJson.value = fullPayload
 
-            val singleBmp = createQrBitmap(fullPayload, 640, 640)
-            _singleQrBitmap.value = singleBmp
-            _submissionQrBitmap.value = singleBmp
-
             val subBatchId = "sub_${deviceId.take(6)}_${System.currentTimeMillis()}"
             val monotonicTs = timeManager.getCurrentMonotonicTime()
             val predItems = (0 until predictionsArray.length()).map { predictionsArray.getJSONObject(it) }
-            // Strictly 1 match prediction per animated QR frame for crisp low-density scanning
-            val frameBitmaps = mutableListOf<Bitmap>()
-            val chunks = predItems.chunked(1)
-            for ((idx, chunk) in chunks.withIndex()) {
-                val chunkArr = JSONArray().apply { chunk.forEach { put(it) } }
-                val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
-                    put("t", "FP_SUB")
-                    put("d", deviceId)
-                    put("u", username)
-                    put("mw", matchweek)
-                    put("batchId", subBatchId)
-                    put("f", idx + 1)
-                    put("total", chunks.size)
-                    put("ts", monotonicTs)
-                    put("p", chunkArr)
-                }).toString()
-                val bmp = createQrBitmap(framePayload, 720, 720)
-                if (bmp == null) {
-                    frameBitmaps.clear()
-                    break
+            val (singleBmp, frameBitmaps) = withContext(Dispatchers.Default) {
+                val single = QrBitmapHelper.createQrBitmap(fullPayload, 512)
+                // Strictly 1 match prediction per animated QR frame for crisp low-density scanning
+                val frames = mutableListOf<Bitmap>()
+                val chunks = predItems.chunked(1)
+                for ((idx, chunk) in chunks.withIndex()) {
+                    val chunkArr = JSONArray().apply { chunk.forEach { put(it) } }
+                    val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                        put("t", "FP_SUB")
+                        put("d", deviceId)
+                        put("u", username)
+                        put("mw", matchweek)
+                        put("batchId", subBatchId)
+                        put("f", idx + 1)
+                        put("total", chunks.size)
+                        put("ts", monotonicTs)
+                        put("p", chunkArr)
+                    }).toString()
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
+                    if (bmp == null) {
+                        frames.clear()
+                        break
+                    }
+                    frames.add(bmp)
                 }
-                frameBitmaps.add(bmp)
+                single to frames
             }
 
+            _singleQrBitmap.value = singleBmp
+            _submissionQrBitmap.value = singleBmp
             if (frameBitmaps.isNotEmpty()) {
                 _animatedQrBitmaps.value = frameBitmaps
             } else if (singleBmp != null) {
@@ -345,7 +344,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
 
-            val username = (predictorIdentity.value.trim().ifEmpty { _lastLockedUsername.value ?: "User" })
+            val username = UsernameUtils.sanitize(predictorIdentity.value).ifEmpty { _lastLockedUsername.value ?: "User" }
             val matchweek = selectedMatchweek.value
             val deviceId = activationManager.getDeviceId()
             val currentFixtures = fixtures.value
@@ -504,10 +503,18 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     val list = mutableListOf<ParticipantPredictionEntity>()
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
+                        val rawName = obj.getString("username")
+                        val safeName = if (fromAdmin && rawName.contains("#")) {
+                            val base = UsernameUtils.sanitize(rawName.substringBefore("#"))
+                            val suffix = rawName.substringAfter("#", "")
+                            if (suffix.isNotEmpty()) "$base#$suffix" else base
+                        } else {
+                            UsernameUtils.sanitize(rawName)
+                        }.ifEmpty { "Predictor" }
                         list.add(
                             ParticipantPredictionEntity(
                                 matchweek = mw,
-                                username = obj.getString("username"),
+                                username = safeName,
                                 deviceId = obj.getString("deviceId"),
                                 predictionsJson = obj.optString("predictionsJson", obj.optJSONArray("predictions")?.toString() ?: "[]"),
                                 isSharedToAdmin = true
@@ -691,26 +698,5 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
 
     fun clearError() {
         _predictionError.value = null
-    }
-
-    private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
-        return try {
-            val writer = QRCodeWriter()
-            val hints = mapOf(
-                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
-                EncodeHintType.MARGIN to 2
-            )
-            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
-            val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
-            for (x in 0 until width) {
-                for (y in 0 until height) {
-                    bmp[x, y] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
-                }
-            }
-            bmp
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
     }
 }

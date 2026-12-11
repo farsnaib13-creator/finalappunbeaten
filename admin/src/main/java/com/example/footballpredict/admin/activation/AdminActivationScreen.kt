@@ -35,15 +35,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.footballpredict.admin.util.QrBitmapHelper
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 import java.util.concurrent.Executors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -59,7 +54,7 @@ fun AdminActivationScreen(
 
     val regQrBitmap = remember(deviceId) {
         val payload = "FP_ADMIN_REG:$deviceId"
-        createQrBitmap(payload, 512, 512)
+        QrBitmapHelper.createQrBitmap(payload, 512)
     }
 
     Scaffold(
@@ -316,26 +311,5 @@ fun AdminActivationScannerView(
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
             Text("Camera Permission Required", color = ComposeColor.White)
         }
-    }
-}
-
-private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
-    return try {
-        val writer = QRCodeWriter()
-        val hints = mapOf(
-            EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
-            EncodeHintType.MARGIN to 2
-        )
-        val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
-        val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
-        for (x in 0 until width) {
-            for (y in 0 until height) {
-                bmp[x, y] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
-            }
-        }
-        bmp
-    } catch (e: Exception) {
-        e.printStackTrace()
-        null
     }
 }

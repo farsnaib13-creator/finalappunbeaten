@@ -2,22 +2,19 @@ package com.example.footballpredict.admin
 
 import android.app.Application
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.provider.Settings
 import androidx.core.content.FileProvider
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.admin.archive.DatabaseArchiver
 import com.example.footballpredict.admin.db.*
+import com.example.footballpredict.admin.scoring.PrizeCalculator
+import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
 import com.example.footballpredict.admin.util.FncFileCodec
 import com.example.footballpredict.admin.util.PayloadSigner
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.example.footballpredict.admin.util.QrBitmapHelper
+import com.example.footballpredict.admin.util.UsernameUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
@@ -75,14 +72,21 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { mw -> dao.getMatchResultsForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val firstPrize = MutableStateFlow("")
-    val secondPrize = MutableStateFlow("")
-    val thirdPrize = MutableStateFlow("")
+    val firstPrize: StateFlow<String> = AdminSettings.firstPrize
+    val secondPrize: StateFlow<String> = AdminSettings.secondPrize
+    val thirdPrize: StateFlow<String> = AdminSettings.thirdPrize
+    val fourthPrize: StateFlow<String> = AdminSettings.fourthPrize
+    val fifthPrize: StateFlow<String> = AdminSettings.fifthPrize
 
-    fun setPrizes(first: String, second: String, third: String) {
-        firstPrize.value = first
-        secondPrize.value = second
-        thirdPrize.value = third
+    fun setPrizes(
+        first: String,
+        second: String,
+        third: String,
+        fourth: String = "",
+        fifth: String = ""
+    ) {
+        AdminSettings.setPrizes(first, second, third, fourth, fifth, selectedMatchweek.value)
+        _statusMessage.value = "Prizes saved for Game #${selectedMatchweek.value}!"
     }
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -402,7 +406,10 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun clearMatchweekAndStartNew(onResult: (Boolean, String) -> Unit = { _, _ -> }) {
+    fun clearMatchweekAndStartNew(
+        forceClear: Boolean = false,
+        onResult: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         viewModelScope.launch {
             fixtureMutex.withLock {
                 val mw = selectedMatchweek.value
@@ -410,7 +417,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val preds = dao.getPredictionsForMatchweek(mw).first()
                 val results = dao.getMatchResultsForMatchweek(mw).first().associateBy { it.fixtureId }
 
-                if (fixtures.isNotEmpty() && (preds.isNotEmpty() || isMatchweekLocked.value)) {
+                if (!forceClear && fixtures.isNotEmpty() && (preds.isNotEmpty() || isMatchweekLocked.value)) {
                     val unresolved = fixtures.count {
                         val r = results[it.id]
                         r == null || r.isPending
@@ -431,9 +438,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 _publishedFixtures.value = emptyList()
 
                 AdminSettings.clearCurrentMatchweekState(mw)
-                firstPrize.value = ""
-                secondPrize.value = ""
-                thirdPrize.value = ""
 
                 val msg = "Game #$mw matches cleared & archived! Tap 'Add Match' to enter a Game Number and add new fixtures."
                 _statusMessage.value = msg
@@ -486,7 +490,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     return@withLock
                 }
 
-                val username = rawUsername.trim()
+                val username = UsernameUtils.sanitize(rawUsername)
                 if (username.isEmpty()) {
                     val msg = "Please enter a unique username before submitting Admin prediction."
                     _statusMessage.value = msg
@@ -663,11 +667,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         return@withLock
                     }
 
-                    val username = bodyTokens.subList(0, firstScoreIdx)
-                        .joinToString(" ")
-                        .trim()
-                        .removePrefix("@")
-                        .trim()
+                    val username = UsernameUtils.sanitize(
+                        bodyTokens.subList(0, firstScoreIdx)
+                            .joinToString(" ")
+                            .trim()
+                            .removePrefix("@")
+                            .trim()
+                    )
                     if (username.isBlank()) {
                         onComplete(false, "Username cannot be empty in SMS text.")
                         return@withLock
@@ -833,7 +839,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         normalizedPredsJson: String,
         existingPredictions: List<AdminPredictionEntity>
     ): ResolvedIdentity {
-        val base = rawUsername.trim().ifEmpty { "Predictor" }
+        val base = UsernameUtils.sanitize(rawUsername).ifEmpty { "Predictor" }
         val sameDeviceExact = existingPredictions.firstOrNull {
             it.deviceId == deviceId &&
                 (it.username.equals(base, ignoreCase = true) || it.baseUsername.equals(base, ignoreCase = true))
@@ -1087,7 +1093,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("allPredictions", entryArr)
                         put("exportedAt", exportedAt)
                     }).toString()
-                    val bmp = createQrBitmap(framePayload, 720, 720) ?: return@withContext emptyList()
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512) ?: return@withContext emptyList()
                     bitmaps.add(bmp)
                 }
                 bitmaps
@@ -1198,67 +1204,71 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         })
     }
 
-    fun generateGameweekFixturesJsonFile(context: android.content.Context, fixturesList: List<Map<String, Any>>): android.net.Uri? {
-        return try {
-            val matchweek = selectedMatchweek.value
-            val payloadJson = generateGameweekFixturesJsonPayload(fixturesList)
+    suspend fun generateGameweekFixturesJsonFile(context: android.content.Context, fixturesList: List<Map<String, Any>>): android.net.Uri? {
+        return withContext(Dispatchers.IO) {
+            try {
+                val matchweek = selectedMatchweek.value
+                val payloadJson = generateGameweekFixturesJsonPayload(fixturesList)
 
-            val exportFile = File(context.cacheDir, "FootballPredict_Game${matchweek}_Fixtures.fnc")
-            FncFileCodec.writeFncFile(exportFile, payloadJson)
+                val exportFile = File(context.cacheDir, "FootballPredict_Game${matchweek}_Fixtures.fnc")
+                FncFileCodec.writeFncFile(exportFile, payloadJson)
 
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exportFile)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", exportFile)
+            } catch (e: Exception) {
+                e.printStackTrace()
+                null
+            }
         }
     }
 
-    fun generateGameweekFixturesAnimatedQrBitmaps(fixturesList: List<Map<String, Any>>): List<Bitmap> {
+    suspend fun generateGameweekFixturesAnimatedQrBitmaps(fixturesList: List<Map<String, Any>>): List<Bitmap> {
         if (fixturesList.isEmpty()) return emptyList()
-        return try {
-            val matchweek = selectedMatchweek.value
-            val batchId = AdminSettings.currentBatchId.value
-            val bitmaps = mutableListOf<Bitmap>()
-            // Strictly 1 match per QR frame for low-density, crisp camera scanning
-            fixturesList.forEachIndexed { idx, f ->
-                val hName = (f["homeTeamName"] as? String) ?: "Arsenal"
-                val aName = (f["awayTeamName"] as? String) ?: "Chelsea"
-                val leagueName = (f["league"] as? String) ?: "Premier League"
-                val fixturesJsonArray = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("id", f["id"] ?: (matchweek * 100 + idx + 1))
-                        put("matchweek", f["matchweek"] ?: matchweek)
-                        put("homeTeamId", f["homeTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, hName))
-                        put("homeTeamName", hName)
-                        put("homeTeamShort", f["homeTeamShort"] ?: hName.take(3).uppercase())
-                        put("awayTeamId", f["awayTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, aName))
-                        put("awayTeamName", aName)
-                        put("awayTeamShort", f["awayTeamShort"] ?: aName.take(3).uppercase())
-                        put("kickoffTimestamp", f["kickoffTimestamp"] ?: System.currentTimeMillis())
-                        put("date", f["date"] ?: "21 Nov 2026")
-                        put("time", f["time"] ?: "15:00")
-                        put("league", leagueName)
-                        put("sortOrder", f["sortOrder"] ?: idx)
-                    })
+        return withContext(Dispatchers.Default) {
+            try {
+                val matchweek = selectedMatchweek.value
+                val batchId = AdminSettings.currentBatchId.value
+                val bitmaps = mutableListOf<Bitmap>()
+                // Strictly 1 match per QR frame for low-density, crisp camera scanning
+                fixturesList.forEachIndexed { idx, f ->
+                    val hName = (f["homeTeamName"] as? String) ?: "Arsenal"
+                    val aName = (f["awayTeamName"] as? String) ?: "Chelsea"
+                    val leagueName = (f["league"] as? String) ?: "Premier League"
+                    val fixturesJsonArray = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("id", f["id"] ?: (matchweek * 100 + idx + 1))
+                            put("matchweek", f["matchweek"] ?: matchweek)
+                            put("homeTeamId", f["homeTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, hName))
+                            put("homeTeamName", hName)
+                            put("homeTeamShort", f["homeTeamShort"] ?: hName.take(3).uppercase())
+                            put("awayTeamId", f["awayTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, aName))
+                            put("awayTeamName", aName)
+                            put("awayTeamShort", f["awayTeamShort"] ?: aName.take(3).uppercase())
+                            put("kickoffTimestamp", f["kickoffTimestamp"] ?: System.currentTimeMillis())
+                            put("date", f["date"] ?: "21 Nov 2026")
+                            put("time", f["time"] ?: "15:00")
+                            put("league", leagueName)
+                            put("sortOrder", f["sortOrder"] ?: idx)
+                        })
+                    }
+
+                    val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
+                        put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+                        put("fromAdmin", true)
+                        put("matchweek", matchweek)
+                        put("batchId", batchId)
+                        put("f", idx + 1)
+                        put("total", fixturesList.size)
+                        put("fixtures", fixturesJsonArray)
+                    }).toString()
+
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512) ?: return@withContext emptyList()
+                    bitmaps.add(bmp)
                 }
-
-                val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
-                    put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
-                    put("fromAdmin", true)
-                    put("matchweek", matchweek)
-                    put("batchId", batchId)
-                    put("f", idx + 1)
-                    put("total", fixturesList.size)
-                    put("fixtures", fixturesJsonArray)
-                }).toString()
-
-                val bmp = createQrBitmap(framePayload, 720, 720) ?: return emptyList()
-                bitmaps.add(bmp)
+                bitmaps
+            } catch (e: Exception) {
+                e.printStackTrace()
+                emptyList()
             }
-            bitmaps
-        } catch (e: Exception) {
-            e.printStackTrace()
-            emptyList()
         }
     }
 
@@ -1542,8 +1552,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         return normalizedPredsArray
     }
 
-    suspend fun generateGameweekSyncJsonPayload(requirePrizes: Boolean = true): JSONObject? {
-        return try {
+    suspend fun generateGameweekSyncJsonPayload(requirePrizes: Boolean = true): JSONObject? = withContext(Dispatchers.Default) {
+        try {
             val matchweek = selectedMatchweek.value
             val matchResults = dao.getMatchResultsForMatchweek(matchweek).first()
             val userPredictions = dao.getPredictionsForMatchweek(matchweek).first()
@@ -1551,9 +1561,12 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val fPrize = firstPrize.value.trim()
             val sPrize = secondPrize.value.trim()
             val tPrize = thirdPrize.value.trim()
+            val foPrize = fourthPrize.value.trim()
+            val fiPrize = fifthPrize.value.trim()
 
-            if (requirePrizes && (fPrize.isBlank() || fPrize == "0" || sPrize.isBlank() || sPrize == "0" || tPrize.isBlank() || tPrize == "0")) {
-                return null
+            val pools = PrizePools.fromStrings(fPrize, sPrize, tPrize, foPrize, fiPrize)
+            if (requirePrizes && !pools.hasAnyPositivePrize()) {
+                return@withContext null
             }
 
             val resolvedResults = matchResults.filter { !it.isPending }
@@ -1606,39 +1619,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
-            val sortedList = leaderboardRowsList.sortedWith(
-                compareByDescending<LeaderboardRow> { it.points }
-                    .thenByDescending { it.exact }
-                    .thenByDescending { it.margin }
-            )
-
-            val ranked = mutableListOf<Pair<Int, LeaderboardRow>>()
-            var currentRank = 1
-            sortedList.forEachIndexed { index, item ->
-                if (index > 0) {
-                    val prev = sortedList[index - 1]
-                    if (item.points == prev.points && item.exact == prev.exact && item.margin == prev.margin && item.outcome == prev.outcome) {
-                        ranked.add(ranked.last().first to item)
-                    } else {
-                        currentRank = index + 1
-                        ranked.add(currentRank to item)
-                    }
-                } else {
-                    ranked.add(1 to item)
-                }
-            }
-
-            val rank1Count = ranked.count { it.first == 1 }
-            val rank2Count = ranked.count { it.first == 2 }
-            val rank3Count = ranked.count { it.first == 3 }
-
-            val fPool = fPrize.toIntOrNull() ?: 0
-            val sPool = sPrize.toIntOrNull() ?: 0
-            val tPool = tPrize.toIntOrNull() ?: 0
-
-            val share1 = if (rank1Count > 0) fPool / rank1Count else 0
-            val share2 = if (rank2Count > 0) sPool / rank2Count else 0
-            val share3 = if (rank3Count > 0) tPool / rank3Count else 0
+            val ranked = PrizeCalculator.sortAndRankLeaderboard(leaderboardRowsList)
+            val sharesByRank = PrizeCalculator.computePrizeShares(ranked, pools)
+            val share1 = sharesByRank[1] ?: 0
+            val share2 = sharesByRank[2] ?: 0
+            val share3 = sharesByRank[3] ?: 0
+            val share4 = sharesByRank[4] ?: 0
+            val share5 = sharesByRank[5] ?: 0
 
             val scoresJsonArray = JSONArray()
             resolvedResults.forEach { r ->
@@ -1652,18 +1639,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
             val leaderboardJsonArray = JSONArray()
             ranked.forEach { (rank, row) ->
-                val prizeShare = when (rank) {
-                    1 -> share1
-                    2 -> share2
-                    3 -> share3
-                    else -> 0
-                }
-                val prizeStr = if (prizeShare > 0) "$prizeShare Nakfa ($rank" + when (rank) {
-                    1 -> "st"
-                    2 -> "nd"
-                    3 -> "rd"
-                    else -> "th"
-                } + " Place Share)" else ""
+                val prizeShare = sharesByRank[rank] ?: 0
+                val prizeStr = PrizeCalculator.formatPrizeShareText(rank, prizeShare)
                 leaderboardJsonArray.put(
                     JSONObject().apply {
                         put("username", row.username)
@@ -1700,9 +1677,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 put("leaderboard", leaderboardJsonArray)
                 put("allPredictions", allPredictionsArray)
                 put("prizes", JSONObject().apply {
-                    put("firstPlacePool", "${fPrize.ifBlank { "0" }} Nakfa (Share: $share1 Nfk each)")
-                    put("secondPlacePool", "${sPrize.ifBlank { "0" }} Nakfa (Share: $share2 Nfk each)")
-                    put("thirdPlacePool", "${tPrize.ifBlank { "0" }} Nakfa (Share: $share3 Nfk each)")
+                    put("firstPlacePool", "${pools.first} Nakfa (Share: $share1 Nfk each)")
+                    put("secondPlacePool", "${pools.second} Nakfa (Share: $share2 Nfk each)")
+                    put("thirdPlacePool", "${pools.third} Nakfa (Share: $share3 Nfk each)")
+                    put("fourthPlacePool", "${pools.fourth} Nakfa (Share: $share4 Nfk each)")
+                    put("fifthPlacePool", "${pools.fifth} Nakfa (Share: $share5 Nfk each)")
                 })
                 put("exportedAt", System.currentTimeMillis())
             })
@@ -1721,27 +1700,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             FncFileCodec.writeFncFile(file, payloadJson)
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
-
-    private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
-        return try {
-            val writer = QRCodeWriter()
-            val hints = mapOf(
-                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
-                EncodeHintType.MARGIN to 2
-            )
-            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
-            val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
-            for (x in 0 until width) {
-                for (y in 0 until height) {
-                    bmp[x, y] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
-                }
-            }
-            bmp
         } catch (e: Exception) {
             e.printStackTrace()
             null

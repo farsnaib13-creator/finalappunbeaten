@@ -24,10 +24,13 @@ import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.KeyboardArrowLeft
 import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -39,9 +42,13 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
@@ -63,6 +70,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
@@ -94,8 +102,11 @@ import com.example.footballpredict.admin.activation.AdminActivationScreen
 import com.example.footballpredict.admin.api.PremierLeagueApiRepository
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminPredictionEntity
+import com.example.footballpredict.admin.scoring.PrizeCalculator
+import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
 import com.example.footballpredict.admin.util.PdfGenerator
+import com.example.footballpredict.admin.util.UsernameUtils
 import com.example.footballpredict.admin.util.WifiDirectTransferHelper
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -1061,7 +1072,7 @@ fun AdminAppContent(
         LaunchedEffect(isPlaying, animatedAllPicksQrBitmaps) {
             if (isPlaying && animatedAllPicksQrBitmaps.size > 1) {
                 while (true) {
-                    delay(1200L)
+                    delay(750L)
                     frameIdx = (frameIdx + 1) % animatedAllPicksQrBitmaps.size
                 }
             }
@@ -1338,12 +1349,27 @@ fun AdminStandingsTab(
     val firstPrize by viewModel.firstPrize.collectAsState()
     val secondPrize by viewModel.secondPrize.collectAsState()
     val thirdPrize by viewModel.thirdPrize.collectAsState()
+    val fourthPrize by viewModel.fourthPrize.collectAsState()
+    val fifthPrize by viewModel.fifthPrize.collectAsState()
 
-    var tempFirst by remember(firstPrize) { mutableStateOf(firstPrize) }
-    var tempSecond by remember(secondPrize) { mutableStateOf(secondPrize) }
-    var tempThird by remember(thirdPrize) { mutableStateOf(thirdPrize) }
+    var tempFirst by remember(selectedMatchweek, firstPrize) { mutableStateOf(firstPrize) }
+    var tempSecond by remember(selectedMatchweek, secondPrize) { mutableStateOf(secondPrize) }
+    var tempThird by remember(selectedMatchweek, thirdPrize) { mutableStateOf(thirdPrize) }
+    var tempFourth by remember(selectedMatchweek, fourthPrize) { mutableStateOf(fourthPrize) }
+    var tempFifth by remember(selectedMatchweek, fifthPrize) { mutableStateOf(fifthPrize) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var wifiStandingsPayload by remember { mutableStateOf<String?>(null) }
+
+    val hasUnsavedPrizeEdits = remember(
+        tempFirst, tempSecond, tempThird, tempFourth, tempFifth,
+        firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize
+    ) {
+        tempFirst != firstPrize ||
+            tempSecond != secondPrize ||
+            tempThird != thirdPrize ||
+            tempFourth != fourthPrize ||
+            tempFifth != fifthPrize
+    }
 
     val snackbarHostState = remember { SnackbarHostState() }
 
@@ -1426,19 +1452,23 @@ fun AdminStandingsTab(
                 e.printStackTrace()
             }
         }
-        list.sortedWith(
-            compareByDescending<LeaderboardRow> { it.points }
-                .thenByDescending { it.exact }
-                .thenByDescending { it.margin }
-        )
+        list.sortedWith(PrizeCalculator.leaderboardComparator)
     }
 
     val rankedLeaderboard = remember(calculatedLeaderboard) {
-        calculate1224RanksForRows(calculatedLeaderboard)
+        PrizeCalculator.sortAndRankLeaderboard(calculatedLeaderboard)
     }
 
-    val topThree = remember(rankedLeaderboard) {
-        rankedLeaderboard.filter { entry -> entry.first <= 3 }
+    val savedPools = remember(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize) {
+        PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize)
+    }
+
+    val sharesByRank = remember(rankedLeaderboard, savedPools) {
+        PrizeCalculator.computePrizeShares(rankedLeaderboard, savedPools)
+    }
+
+    val topFive = remember(rankedLeaderboard) {
+        rankedLeaderboard.filter { entry -> entry.first <= 5 }
     }
 
     Scaffold(
@@ -1454,7 +1484,7 @@ fun AdminStandingsTab(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                // Prize Input Card
+                // Prize Input Card (1st - 5th)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(16.dp),
@@ -1464,7 +1494,32 @@ fun AdminStandingsTab(
                         modifier = Modifier.padding(16.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("🏆 Enter Top Three Prizes (Nakfa / Nfk)", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                "🏆 Top Five Prizes Pool (Nakfa / Nfk)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            if (hasUnsavedPrizeEdits) {
+                                Surface(
+                                    color = Color(0xFFF59E0B),
+                                    shape = RoundedCornerShape(6.dp)
+                                ) {
+                                    Text(
+                                        text = "UNSAVED",
+                                        fontSize = 9.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -1472,33 +1527,77 @@ fun AdminStandingsTab(
                             OutlinedTextField(
                                 value = tempFirst,
                                 onValueChange = { tempFirst = it.filter { c -> c.isDigit() } },
-                                label = { Text("1st Place Nfk") },
-                                modifier = Modifier.weight(1f),
+                                label = { Text("1st Nfk") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_prize_1st_input"),
                                 singleLine = true,
                                 textStyle = TextStyle(fontSize = 12.sp)
                             )
                             OutlinedTextField(
                                 value = tempSecond,
                                 onValueChange = { tempSecond = it.filter { c -> c.isDigit() } },
-                                label = { Text("2nd Place Nfk") },
-                                modifier = Modifier.weight(1f),
+                                label = { Text("2nd Nfk") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_prize_2nd_input"),
                                 singleLine = true,
                                 textStyle = TextStyle(fontSize = 12.sp)
                             )
                             OutlinedTextField(
                                 value = tempThird,
                                 onValueChange = { tempThird = it.filter { c -> c.isDigit() } },
-                                label = { Text("3rd Place Nfk") },
-                                modifier = Modifier.weight(1f),
+                                label = { Text("3rd Nfk") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_prize_3rd_input"),
                                 singleLine = true,
                                 textStyle = TextStyle(fontSize = 12.sp)
                             )
                         }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = tempFourth,
+                                onValueChange = { tempFourth = it.filter { c -> c.isDigit() } },
+                                label = { Text("4th Nfk") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_prize_4th_input"),
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 12.sp)
+                            )
+                            OutlinedTextField(
+                                value = tempFifth,
+                                onValueChange = { tempFifth = it.filter { c -> c.isDigit() } },
+                                label = { Text("5th Nfk") },
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_prize_5th_input"),
+                                singleLine = true,
+                                textStyle = TextStyle(fontSize = 12.sp)
+                            )
+                        }
+                        Text(
+                            text = "Equal ranks split that rank's pool equally (1224). Leave any unused slot empty or 0.",
+                            fontSize = 10.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         Button(
                             onClick = {
                                 showConfirmDialog = true
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_save_prizes_button"),
                             shape = RoundedCornerShape(10.dp)
                         ) {
                             Text("Save / Update Prizes", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -1528,6 +1627,9 @@ fun AdminStandingsTab(
                         Button(
                             onClick = {
                                 coroutineScope.launch {
+                                    if (hasUnsavedPrizeEdits) {
+                                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth)
+                                    }
                                     val uri = viewModel.generateGameweekSyncJsonFile(context)
                                     if (uri != null) {
                                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1537,11 +1639,13 @@ fun AdminStandingsTab(
                                         }
                                         context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
                                     } else {
-                                        snackbarHostState.showSnackbar("Please enter the prize amounts for the top three contestants before sharing the standings!")
+                                        snackbarHostState.showSnackbar("Please enter and save at least one prize amount before sharing the standings!")
                                     }
                                 }
                             },
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                         ) {
@@ -1554,7 +1658,24 @@ fun AdminStandingsTab(
                         Button(
                             onClick = {
                                 coroutineScope.launch {
-                                    val uri = PdfGenerator.generateStandingsPdf(context, selectedMatchweek, rankedLeaderboard, firstPrize, secondPrize, thirdPrize)
+                                    if (hasUnsavedPrizeEdits) {
+                                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth)
+                                    }
+                                    val effectiveP1 = if (hasUnsavedPrizeEdits) tempFirst else firstPrize
+                                    val effectiveP2 = if (hasUnsavedPrizeEdits) tempSecond else secondPrize
+                                    val effectiveP3 = if (hasUnsavedPrizeEdits) tempThird else thirdPrize
+                                    val effectiveP4 = if (hasUnsavedPrizeEdits) tempFourth else fourthPrize
+                                    val effectiveP5 = if (hasUnsavedPrizeEdits) tempFifth else fifthPrize
+                                    val uri = PdfGenerator.generateStandingsPdf(
+                                        context = context,
+                                        matchweek = selectedMatchweek,
+                                        leaderboard = rankedLeaderboard,
+                                        firstPrize = effectiveP1,
+                                        secondPrize = effectiveP2,
+                                        thirdPrize = effectiveP3,
+                                        fourthPrize = effectiveP4,
+                                        fifthPrize = effectiveP5
+                                    )
                                     uri?.let {
                                         viewModel.markStandingsPdfSaved()
                                         val intent = Intent(Intent.ACTION_SEND).apply {
@@ -1563,11 +1684,12 @@ fun AdminStandingsTab(
                                             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                         }
                                         context.startActivity(Intent.createChooser(intent, "Share Standings PDF"))
-                                    } ?: snackbarHostState.showSnackbar("Please enter the prize amounts for the top three contestants before exporting PDF!")
+                                    } ?: snackbarHostState.showSnackbar("Unable to export Standings PDF file.")
                                 }
                             },
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .heightIn(min = 48.dp)
                                 .testTag("admin_export_standings_pdf_button"),
                             shape = RoundedCornerShape(14.dp),
                             colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
@@ -1621,7 +1743,7 @@ fun AdminStandingsTab(
                     }
                 }
             } else {
-                if (topThree.isNotEmpty()) {
+                if (topFive.isNotEmpty()) {
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -1634,28 +1756,23 @@ fun AdminStandingsTab(
                                     .padding(16.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                Text("Matchday Podium", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text("Matchday Top Winners (Top 5)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 Spacer(modifier = Modifier.height(12.dp))
                                 androidx.compose.foundation.lazy.LazyRow(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     contentPadding = PaddingValues(horizontal = 8.dp)
                                 ) {
-                                    items(topThree) { pair ->
+                                    items(topFive) { pair ->
                                         val rank = pair.first
                                         val row = pair.second
-                                        val pool = when (rank) {
-                                            1 -> firstPrize.toIntOrNull() ?: 0
-                                            2 -> secondPrize.toIntOrNull() ?: 0
-                                            3 -> thirdPrize.toIntOrNull() ?: 0
-                                            else -> 0
-                                        }
-                                        val count = topThree.count { it.first == rank }
-                                        val share = if (count > 0) pool / count else 0
+                                        val share = sharesByRank[rank] ?: 0
                                         val badgeColor = when (rank) {
                                             1 -> Color(0xFFFFD700)
                                             2 -> Color(0xFFC0D0D0)
                                             3 -> Color(0xFFCD7F32)
+                                            4 -> Color(0xFF10B981)
+                                            5 -> Color(0xFF38BDF8)
                                             else -> Color.Gray
                                         }
                                         AdminPodiumItem(rank = rank, row = row, prize = "$share Nfk", badgeColor = badgeColor)
@@ -1728,16 +1845,9 @@ fun AdminStandingsTab(
                                                 }
                                             }
                                         }
-                                        val pool = when (rank) {
-                                            1 -> firstPrize.toIntOrNull() ?: 0
-                                            2 -> secondPrize.toIntOrNull() ?: 0
-                                            3 -> thirdPrize.toIntOrNull() ?: 0
-                                            else -> 0
-                                        }
-                                        val count = rankedLeaderboard.count { it.first == rank }
-                                        val share = if (count > 0) pool / count else 0
+                                        val share = sharesByRank[rank] ?: 0
                                         Text(
-                                            text = if (share > 0) "EX: ${item.exact} • MG: ${item.margin} • Prize: $share Nfk" else "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome}",
+                                            text = if (share > 0) "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome} • Prize: $share Nfk" else "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome}",
                                             fontSize = 10.sp,
                                             color = if (share > 0) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurfaceVariant,
                                             fontWeight = if (share > 0) FontWeight.Bold else FontWeight.Normal
@@ -1834,18 +1944,35 @@ fun AdminStandingsTab(
     }
 
     if (showConfirmDialog) {
+        val p1 = tempFirst.ifBlank { "0" }
+        val p2 = tempSecond.ifBlank { "0" }
+        val p3 = tempThird.ifBlank { "0" }
+        val p4 = tempFourth.ifBlank { "0" }
+        val p5 = tempFifth.ifBlank { "0" }
         AlertDialog(
             onDismissRequest = { showConfirmDialog = false },
             title = { Text("Confirm Prize Amounts", fontWeight = FontWeight.Bold) },
             text = {
-                Text("Are you sure you want to enter the prizes for the top three contestants accordingly?\n\n🥇 1st Place: $tempFirst Nfk\n🥈 2nd Place: $tempSecond Nfk\n🥉 3rd Place: $tempThird Nfk", fontSize = 13.sp)
+                Text(
+                    "Save prizes for Game #$selectedMatchweek?\n\n" +
+                        "🥇 1st Place: $p1 Nfk\n" +
+                        "🥈 2nd Place: $p2 Nfk\n" +
+                        "🥉 3rd Place: $p3 Nfk\n" +
+                        "4️⃣ 4th Place: $p4 Nfk\n" +
+                        "5️⃣ 5th Place: $p5 Nfk",
+                    fontSize = 13.sp
+                )
             },
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.setPrizes(tempFirst, tempSecond, tempThird)
+                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth)
                         showConfirmDialog = false
-                    }
+                        coroutineScope.launch {
+                            snackbarHostState.showSnackbar("Prizes saved for Game #$selectedMatchweek!")
+                        }
+                    },
+                    modifier = Modifier.testTag("admin_confirm_save_prizes_button")
                 ) {
                     Text("Yes, Save Prizes", fontWeight = FontWeight.Bold)
                 }
@@ -1871,24 +1998,8 @@ fun AdminStandingsTab(
     }
 }
 
-fun calculate1224RanksForRows(list: List<LeaderboardRow>): List<Pair<Int, LeaderboardRow>> {
-    val result = mutableListOf<Pair<Int, LeaderboardRow>>()
-    var currentRank = 1
-    list.forEachIndexed { index, item ->
-        if (index > 0) {
-            val prev = list[index - 1]
-            if (item.points == prev.points && item.exact == prev.exact && item.margin == prev.margin && item.outcome == prev.outcome) {
-                result.add(result.last().first to item)
-            } else {
-                currentRank = index + 1
-                result.add(currentRank to item)
-            }
-        } else {
-            result.add(1 to item)
-        }
-    }
-    return result
-}
+fun calculate1224RanksForRows(list: List<LeaderboardRow>): List<Pair<Int, LeaderboardRow>> =
+    PrizeCalculator.sortAndRankLeaderboard(list)
 
 @Composable
 fun AdminPodiumItem(rank: Int, row: LeaderboardRow, prize: String, badgeColor: Color) {
@@ -1954,39 +2065,118 @@ fun AdminFixturePublisherTab(
     var showAddDialog by remember { mutableStateOf(false) }
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var standingsPdfWarningText by remember { mutableStateOf<String?>(null) }
-    var unfinishedWarningText by remember { mutableStateOf<String?>(null) }
     var showRearrangeDeletePredsDialog by remember { mutableStateOf(false) }
     var pendingReorderList by remember { mutableStateOf<List<Map<String, Any>>?>(null) }
     var animatedFixturesBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var wifiFixturesPayload by remember { mutableStateOf<String?>(null) }
+    var editingTimeFixtureId by remember { mutableStateOf<Int?>(null) }
+    var editingTimeValue by remember { mutableStateOf("15:00") }
 
     val predCountForWeek = remember(allPredictions, selectedMatchweek) {
         allPredictions.count { it.matchweek == selectedMatchweek }
     }
     val hasPredictions = predCountForWeek > 0
-    val allFinished = remember(fixturesList, matchResults) {
-        if (fixturesList.isEmpty()) true
+    val unfinishedCount = remember(fixturesList, matchResults, selectedMatchweek) {
+        if (fixturesList.isEmpty()) 0
         else {
             val resultById = matchResults.associateBy { it.fixtureId }
-            fixturesList.indices.all { idx ->
+            fixturesList.indices.count { idx ->
                 val fId = (fixturesList[idx]["id"] as? Int) ?: (selectedMatchweek * 100 + idx + 1)
                 val res = resultById[fId]
-                res != null && !res.isPending
+                res == null || res.isPending
             }
         }
     }
     // Fixtures remain editable until Admin posts them or All Picks permanently locks the week
     val isEditBlocked = isMatchweekLocked || isFixturesPosted
 
-    // Drag-to-reorder state
+    // Drag-to-reorder state (using stationary container coordinates & live MutableState so swaps never go stale)
     val listState = rememberLazyListState()
-    var localOrder by remember { mutableStateOf(fixturesList) }
+    var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
+    val handleCoordsByFixtureId = remember { mutableStateMapOf<Int, LayoutCoordinates>() }
+    val localOrderState = remember { mutableStateOf(fixturesList) }
+    var localOrder by localOrderState
     var draggedFixtureId by remember { mutableStateOf<Int?>(null) }
-    var dragOffsetY by remember { mutableStateOf(0f) }
+    var draggedPointerYInList by remember { mutableStateOf<Float?>(null) }
+    var dragStartPointerYInList by remember { mutableStateOf(0f) }
+    var dragAnchorInItem by remember { mutableStateOf(24f) }
+    val latestFixtures by rememberUpdatedState(fixturesList)
+    val latestHasPredictions by rememberUpdatedState(hasPredictions)
+    val latestEditBlocked by rememberUpdatedState(isEditBlocked)
+
+    fun trySwapAtPointer(pointerY: Float, activeId: Int) {
+        val order = localOrderState.value
+        val currentIdx = order.indexOfFirst { (it["id"] as? Int) == activeId }
+        if (currentIdx < 0) return
+        val desiredTopY = pointerY - dragAnchorInItem
+        val layoutItems = listState.layoutInfo.visibleItemsInfo
+        val currentInfo = layoutItems.firstOrNull { it.key == activeId }
+        if (currentInfo != null) {
+            val desiredCenterY = desiredTopY + currentInfo.size * 0.5f
+            val nextId = order.getOrNull(currentIdx + 1)?.get("id") as? Int
+            val prevId = order.getOrNull(currentIdx - 1)?.get("id") as? Int
+            val nextInfo = layoutItems.firstOrNull { it.key == nextId }
+            val prevInfo = layoutItems.firstOrNull { it.key == prevId }
+
+            if (nextInfo != null && nextInfo.index > currentInfo.index && desiredCenterY > nextInfo.offset + nextInfo.size * 0.5f) {
+                val mutable = order.toMutableList()
+                val moved = mutable.removeAt(currentIdx)
+                mutable.add(currentIdx + 1, moved)
+                localOrderState.value = mutable
+            } else if (prevInfo != null && prevInfo.index < currentInfo.index && desiredCenterY < prevInfo.offset + prevInfo.size * 0.5f) {
+                val mutable = order.toMutableList()
+                val moved = mutable.removeAt(currentIdx)
+                mutable.add(currentIdx - 1, moved)
+                localOrderState.value = mutable
+            }
+        } else {
+            val visibleFixtureIndices = layoutItems.mapNotNull { info ->
+                (info.key as? Int)?.let { id -> order.indexOfFirst { (it["id"] as? Int) == id } }
+            }.filter { it >= 0 }
+            val firstVisIdx = visibleFixtureIndices.minOrNull()
+            val lastVisIdx = visibleFixtureIndices.maxOrNull()
+            if (firstVisIdx != null && currentIdx < firstVisIdx && currentIdx + 1 < order.size) {
+                val mutable = order.toMutableList()
+                val moved = mutable.removeAt(currentIdx)
+                mutable.add(currentIdx + 1, moved)
+                localOrderState.value = mutable
+            } else if (lastVisIdx != null && currentIdx > lastVisIdx && currentIdx - 1 >= 0) {
+                val mutable = order.toMutableList()
+                val moved = mutable.removeAt(currentIdx)
+                mutable.add(currentIdx - 1, moved)
+                localOrderState.value = mutable
+            }
+        }
+    }
 
     LaunchedEffect(fixturesList) {
         if (draggedFixtureId == null) {
-            localOrder = fixturesList
+            localOrderState.value = fixturesList
+        }
+    }
+
+    // Smooth auto-scroll when dragging near the top or bottom edge of the LazyColumn
+    LaunchedEffect(draggedFixtureId) {
+        val activeId = draggedFixtureId ?: return@LaunchedEffect
+        while (draggedFixtureId == activeId) {
+            val pointerY = draggedPointerYInList
+            val info = listState.layoutInfo
+            val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
+            if (pointerY != null && viewportHeight > 0f) {
+                val edgeZone = (viewportHeight * 0.14f).coerceIn(56f, 130f)
+                val scrollDelta = when {
+                    pointerY < edgeZone -> -((edgeZone - pointerY) / edgeZone * 16f).coerceIn(4f, 16f)
+                    pointerY > viewportHeight - edgeZone -> ((pointerY - (viewportHeight - edgeZone)) / edgeZone * 16f).coerceIn(4f, 16f)
+                    else -> 0f
+                }
+                if (scrollDelta != 0f) {
+                    val scrolled = listState.scrollBy(scrollDelta)
+                    if (scrolled != 0f) {
+                        trySwapAtPointer(pointerY, activeId)
+                    }
+                }
+            }
+            delay(16L)
         }
     }
 
@@ -2035,7 +2225,7 @@ fun AdminFixturePublisherTab(
                             }
                         } else if (isFixturesPosted) {
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Tap 'Edit Matches' below before adding new fixtures.")
+                                snackbarHostState.showSnackbar("Tap 'Edit' in the list below before adding new fixtures.")
                             }
                         } else {
                             showAddDialog = true
@@ -2071,16 +2261,24 @@ fun AdminFixturePublisherTab(
 
                 OutlinedButton(
                     onClick = {
-                        if (!allFinished) {
-                            unfinishedWarningText = "Please enter results or mark CANCELED for all Game #$selectedMatchweek matches before clearing."
-                        } else if (fixturesList.isNotEmpty() && (!isStandingsCalculated || !isStandingsPdfSaved)) {
-                            standingsPdfWarningText = when {
-                                !isStandingsCalculated && !isStandingsPdfSaved ->
-                                    "You have not calculated Standings or saved the Standings PDF file for Game #$selectedMatchweek yet. Calculate Standings and export the PDF first, or clear anyway?"
-                                isStandingsCalculated && !isStandingsPdfSaved ->
-                                    "Standings were calculated for Game #$selectedMatchweek, but you have not saved them as a PDF file yet. Export the Standings PDF first, or clear anyway?"
-                                else ->
-                                    "Standings have not been recalculated after recent score updates for Game #$selectedMatchweek. Calculate Standings & save PDF first, or clear anyway?"
+                        val reasons = mutableListOf<String>()
+                        if (hasPredictions) {
+                            reasons.add("• $predCountForWeek received prediction(s) will be archived and cleared.")
+                        }
+                        if (unfinishedCount > 0) {
+                            reasons.add("• $unfinishedCount of ${fixturesList.size} match(es) still have Pending results.")
+                        }
+                        if (fixturesList.isNotEmpty() && !isStandingsCalculated) {
+                            reasons.add("• Official Standings have not been calculated yet.")
+                        }
+                        if (fixturesList.isNotEmpty() && !isStandingsPdfSaved) {
+                            reasons.add("• The Standings PDF file has not been saved/exported yet.")
+                        }
+                        if (reasons.isNotEmpty()) {
+                            standingsPdfWarningText = buildString {
+                                append("Warning before clearing Game #$selectedMatchweek:\n\n")
+                                append(reasons.joinToString("\n"))
+                                append("\n\nGo back to calculate Standings & save the PDF first, or clear anyway?")
                             }
                         } else {
                             showClearConfirmDialog = true
@@ -2099,15 +2297,87 @@ fun AdminFixturePublisherTab(
                 }
             }
 
-            LazyColumn(
-                state = listState,
+            Box(
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
-                    .testTag("admin_fixtures_list"),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-                contentPadding = PaddingValues(vertical = 4.dp)
+                    .onGloballyPositioned { containerCoords = it }
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                            if (latestEditBlocked) return@awaitEachGesture
+                            val cCoords = containerCoords ?: return@awaitEachGesture
+                            if (!cCoords.isAttached) return@awaitEachGesture
+                            val hitEntry = handleCoordsByFixtureId.entries.firstOrNull { (id, hCoords) ->
+                                hCoords.isAttached &&
+                                    localOrderState.value.any { (it["id"] as? Int) == id } &&
+                                    cCoords.localBoundingBoxOf(hCoords, clipBounds = false).inflate(12f).contains(down.position)
+                            } ?: return@awaitEachGesture
+
+                            val activeId = hitEntry.key
+                            val touchSlop = viewConfiguration.touchSlop
+                            var started = false
+
+                            while (true) {
+                                val event = awaitPointerEvent(PointerEventPass.Initial)
+                                val change = event.changes.firstOrNull { it.id == down.id }
+                                    ?: event.changes.firstOrNull()
+                                if (change == null || !change.pressed) {
+                                    if (started) {
+                                        draggedFixtureId = null
+                                        draggedPointerYInList = null
+                                        val committed = localOrderState.value
+                                        val orderChanged = committed.map { it["id"] } != latestFixtures.map { it["id"] }
+                                        if (orderChanged) {
+                                            if (latestHasPredictions) {
+                                                pendingReorderList = committed
+                                                showRearrangeDeletePredsDialog = true
+                                            } else {
+                                                viewModel.updatePublishedFixtures(committed)
+                                            }
+                                        }
+                                    }
+                                    break
+                                }
+
+                                val pointerY = change.position.y
+                                if (!started) {
+                                    val dy = pointerY - down.position.y
+                                    val dx = change.position.x - down.position.x
+                                    if (kotlin.math.abs(dy) >= touchSlop && kotlin.math.abs(dy) >= kotlin.math.abs(dx) * 0.65f) {
+                                        started = true
+                                        change.consume()
+                                        val startInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId }
+                                        dragAnchorInItem = if (startInfo != null) {
+                                            (down.position.y - startInfo.offset.toFloat())
+                                                .coerceIn(8f, (startInfo.size - 8f).coerceAtLeast(16f))
+                                        } else {
+                                            24f
+                                        }
+                                        dragStartPointerYInList = down.position.y
+                                        draggedPointerYInList = pointerY
+                                        draggedFixtureId = activeId
+                                        trySwapAtPointer(pointerY, activeId)
+                                    } else if (kotlin.math.abs(dx) > touchSlop * 1.5f) {
+                                        break
+                                    }
+                                } else {
+                                    change.consume()
+                                    draggedPointerYInList = pointerY
+                                    trySwapAtPointer(pointerY, activeId)
+                                }
+                            }
+                        }
+                    }
             ) {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("admin_fixtures_list"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(top = 2.dp, bottom = 14.dp)
+                ) {
                 if (isMatchweekLocked) {
                     item(key = "header_locked_banner") {
                         Card(
@@ -2124,7 +2394,7 @@ fun AdminFixturePublisherTab(
                             ) {
                                 Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "Game #$selectedMatchweek permanently locked after All Picks. Finish results & use 'Clear & New'.",
+                                    text = "Game #$selectedMatchweek permanently locked after All Picks. Enter results in Results tab or use 'Clear & New'.",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
@@ -2142,9 +2412,9 @@ fun AdminFixturePublisherTab(
                         ) {
                             Text(
                                 text = if (isFixturesPosted) {
-                                    "Matches posted. Tap 'Edit Matches' below if you need to adjust & re-share before All Picks locks."
+                                    "Matches posted. Tap 'Edit' at the bottom of the list to adjust & re-share before All Picks locks."
                                 } else {
-                                    "Draft/Edit Mode: Add, edit, or drag handles to reorder matches, then tap 'Post Matches'."
+                                    "Draft/Edit Mode: Drag 'MOVE' handles to reorder matches, then tap 'Post Matches'."
                                 },
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
@@ -2165,22 +2435,22 @@ fun AdminFixturePublisherTab(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp),
+                                    .padding(18.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
-                                Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(28.dp), tint = MaterialTheme.colorScheme.primary)
+                                Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(30.dp), tint = MaterialTheme.colorScheme.primary)
                                 Spacer(modifier = Modifier.height(4.dp))
                                 Text(
                                     text = "No Matches Added Yet",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
+                                    fontSize = 14.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                                 Spacer(modifier = Modifier.height(2.dp))
                                 Text(
                                     text = "Tap 'Suggest' to auto-populate Premier League fixtures or 'Add Match' to enter any Game Number.",
-                                    fontSize = 10.sp,
+                                    fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                                     textAlign = TextAlign.Center
                                 )
@@ -2189,12 +2459,12 @@ fun AdminFixturePublisherTab(
                                     onClick = { viewModel.suggestFixturesFromSchedule() },
                                     enabled = !isEditBlocked,
                                     shape = RoundedCornerShape(8.dp),
-                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                                    modifier = Modifier.heightIn(min = 36.dp).testTag("admin_suggest_empty_button")
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    modifier = Modifier.heightIn(min = 38.dp).testTag("admin_suggest_empty_button")
                                 ) {
-                                    Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(12.dp))
+                                    Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Suggest Based on System Date", fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                                    Text("Suggest Based on System Date", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                                 }
                             }
                         }
@@ -2203,19 +2473,23 @@ fun AdminFixturePublisherTab(
                     item(key = "warning_banner") {
                         Surface(
                             color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(12.dp),
+                            shape = RoundedCornerShape(10.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("admin_fixtures_warning_banner")
                         ) {
                             Row(
-                                modifier = Modifier.padding(10.dp),
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(18.dp))
+                                Icon(Icons.Default.DragIndicator, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
                                 Text(
-                                    text = "Drag the handle icon on any card to reorder matches, then tap 'Post Matches' below before sharing!",
+                                    text = if (isFixturesPosted) {
+                                        "Tap 'Edit' at the bottom of the list to unlock drag-reordering & editing."
+                                    } else {
+                                        "Drag 'MOVE' handles up/down to reorder cards, then tap 'Post Matches' below."
+                                    },
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer
@@ -2236,27 +2510,43 @@ fun AdminFixturePublisherTab(
                         }
                         val itemLeague = (fixture["league"] as? String) ?: "Premier League"
                         val isDragging = draggedFixtureId == fixtureId
+                        DisposableEffect(fixtureId) {
+                            onDispose { handleCoordsByFixtureId.remove(fixtureId) }
+                        }
 
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .zIndex(if (isDragging) 1f else 0f)
                                 .graphicsLayer {
-                                    translationY = if (isDragging) dragOffsetY else 0f
-                                    scaleX = if (isDragging) 1.02f else 1f
-                                    scaleY = if (isDragging) 1.02f else 1f
+                                    val ptrY = draggedPointerYInList
+                                    if (isDragging && ptrY != null) {
+                                        val currentInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == fixtureId }
+                                        translationY = if (currentInfo != null) {
+                                            (ptrY - dragAnchorInItem) - currentInfo.offset.toFloat()
+                                        } else {
+                                            ptrY - dragStartPointerYInList
+                                        }
+                                        scaleX = 1.02f
+                                        scaleY = 1.02f
+                                    } else {
+                                        translationY = 0f
+                                        scaleX = 1f
+                                        scaleY = 1f
+                                    }
                                 }
                                 .testTag("admin_fixture_card_$fixtureId"),
-                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 12.dp else 6.dp),
-                            shape = RoundedCornerShape(20.dp),
+                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 10.dp else 4.dp),
+                            shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
+                                // Compact Top Meta Row: Drag Handle, Status, League, Delete
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -2269,65 +2559,61 @@ fun AdminFixturePublisherTab(
                                         if (!isEditBlocked) {
                                             Box(
                                                 modifier = Modifier
-                                                    .size(36.dp)
-                                                    .testTag("fixture_drag_handle_$fixtureId")
-                                                    .pointerInput(fixtureId, localOrder.size) {
-                                                        detectVerticalDragGestures(
-                                                            onDragStart = {
-                                                                draggedFixtureId = fixtureId
-                                                                dragOffsetY = 0f
-                                                            },
-                                                            onVerticalDrag = { change, dragAmount ->
-                                                                change.consume()
-                                                                dragOffsetY += dragAmount
-                                                                val currentIdx = localOrder.indexOfFirst { (it["id"] as? Int) == fixtureId }
-                                                                if (currentIdx >= 0) {
-                                                                    val itemHeightPx = listState.layoutInfo.visibleItemsInfo
-                                                                        .firstOrNull { info -> info.key == fixtureId }
-                                                                        ?.size?.toFloat() ?: 340f
-                                                                    val threshold = (itemHeightPx * 0.55f).coerceAtLeast(100f)
-                                                                    if (dragOffsetY > threshold && currentIdx < localOrder.lastIndex) {
-                                                                        val mutable = localOrder.toMutableList()
-                                                                        val moved = mutable.removeAt(currentIdx)
-                                                                        mutable.add(currentIdx + 1, moved)
-                                                                        localOrder = mutable
-                                                                        dragOffsetY -= itemHeightPx
-                                                                    } else if (dragOffsetY < -threshold && currentIdx > 0) {
-                                                                        val mutable = localOrder.toMutableList()
-                                                                        val moved = mutable.removeAt(currentIdx)
-                                                                        mutable.add(currentIdx - 1, moved)
-                                                                        localOrder = mutable
-                                                                        dragOffsetY += itemHeightPx
-                                                                    }
-                                                                }
-                                                            },
-                                                            onDragEnd = {
-                                                                draggedFixtureId = null
-                                                                dragOffsetY = 0f
-                                                                val orderChanged = localOrder.map { it["id"] } != fixturesList.map { it["id"] }
-                                                                if (orderChanged) {
-                                                                    if (hasPredictions) {
-                                                                        pendingReorderList = localOrder
-                                                                        showRearrangeDeletePredsDialog = true
-                                                                    } else {
-                                                                        viewModel.updatePublishedFixtures(localOrder)
-                                                                    }
-                                                                }
-                                                            },
-                                                            onDragCancel = {
-                                                                draggedFixtureId = null
-                                                                dragOffsetY = 0f
-                                                                localOrder = fixturesList
-                                                            }
-                                                        )
-                                                    },
+                                                    .height(48.dp)
+                                                    .widthIn(min = 68.dp)
+                                                    .background(
+                                                        if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                                        RoundedCornerShape(10.dp)
+                                                    )
+                                                    .padding(horizontal = 8.dp)
+                                                    .onGloballyPositioned { coords ->
+                                                        if (!isDragging && coords.isAttached) {
+                                                            handleCoordsByFixtureId[fixtureId] = coords
+                                                        }
+                                                    }
+                                                    .testTag("fixture_drag_handle_$fixtureId"),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.DragIndicator,
+                                                        contentDescription = "Drag to Reorder Match",
+                                                        tint = if (isDragging) Color.White else MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                    Text(
+                                                        text = "MOVE",
+                                                        fontSize = 9.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (isDragging) Color.White else MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
+                                        } else if (isFixturesPosted && !isMatchweekLocked) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .height(48.dp)
+                                                    .clickable {
+                                                        coroutineScope.launch {
+                                                            snackbarHostState.showSnackbar("Tap 'Edit' at the bottom of the list first to drag & reorder matches.")
+                                                        }
+                                                    }
+                                                    .background(
+                                                        MaterialTheme.colorScheme.surfaceVariant,
+                                                        RoundedCornerShape(10.dp)
+                                                    )
+                                                    .padding(horizontal = 8.dp)
+                                                    .testTag("fixture_drag_locked_$fixtureId"),
                                                 contentAlignment = Alignment.Center
                                             ) {
                                                 Icon(
                                                     Icons.Default.DragIndicator,
-                                                    contentDescription = "Drag to Reorder Match",
-                                                    tint = MaterialTheme.colorScheme.primary,
-                                                    modifier = Modifier.size(22.dp)
+                                                    contentDescription = "Tap Edit to Reorder",
+                                                    tint = MaterialTheme.colorScheme.outline,
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
@@ -2338,7 +2624,7 @@ fun AdminFixturePublisherTab(
                                                 isFixturesPosted -> Color(0xFF0284C7)
                                                 else -> Color(0xFF00C853)
                                             },
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = when {
@@ -2346,23 +2632,25 @@ fun AdminFixturePublisherTab(
                                                     isFixturesPosted -> "POSTED"
                                                     else -> "EDITABLE"
                                                 },
-                                                fontSize = 10.sp,
+                                                fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isMatchweekLocked) MaterialTheme.colorScheme.onErrorContainer else Color.White,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
 
                                         Surface(
                                             color = MaterialTheme.colorScheme.primaryContainer,
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = RoundedCornerShape(6.dp)
                                         ) {
                                             Text(
                                                 text = itemLeague.uppercase(),
-                                                fontSize = 10.sp,
+                                                fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -2374,7 +2662,7 @@ fun AdminFixturePublisherTab(
                                                     val reason = if (isMatchweekLocked) {
                                                         "Cannot delete fixtures after All Picks lock!"
                                                     } else {
-                                                        "Tap 'Edit Matches' first to delete a match."
+                                                        "Tap 'Edit' in the list below first to delete a match."
                                                     }
                                                     snackbarHostState.showSnackbar(reason)
                                                 }
@@ -2382,52 +2670,25 @@ fun AdminFixturePublisherTab(
                                                 viewModel.deleteMatchFixture(fixtureId)
                                             }
                                         },
-                                        modifier = Modifier.size(36.dp)
+                                        modifier = Modifier.size(32.dp)
                                     ) {
-                                        Icon(Icons.Default.Delete, contentDescription = "Delete", tint = if (isEditBlocked) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error)
+                                        Icon(
+                                            Icons.Default.Delete,
+                                            contentDescription = "Delete",
+                                            modifier = Modifier.size(18.dp),
+                                            tint = if (isEditBlocked) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.error
+                                        )
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Column(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    SystemDateDropdownSelector(
-                                        selectedDate = fixtureDate,
-                                        enabled = !isEditBlocked,
-                                        label = "Date",
-                                        onDateSelected = { pickedDate ->
-                                            fixtureDate = pickedDate
-                                            viewModel.updateMatchFixture(fixtureId, date = pickedDate, time = fixtureTime)
-                                        }
-                                    )
-                                    FourDigitTimeStepper(
-                                        selectedTime = fixtureTime,
-                                        enabled = !isEditBlocked,
-                                        label = "Kickoff Time (HH:MM)",
-                                        tagPrefix = "fixture_time_$fixtureId",
-                                        onTimeSelected = { pickedTime ->
-                                            fixtureTime = pickedTime
-                                            viewModel.updateMatchFixture(fixtureId, date = fixtureDate, time = pickedTime)
-                                        }
-                                    )
-                                }
-
-                                Spacer(modifier = Modifier.height(10.dp))
-
+                                // Compact Teams Row (logos + selectors side-by-side)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        TeamLogo(teamName = homeName, league = itemLeague, modifier = Modifier.size(38.dp))
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                    TeamLogo(teamName = homeName, league = itemLeague, modifier = Modifier.size(26.dp))
+                                    Box(modifier = Modifier.weight(1f)) {
                                         TeamDropdownSelector(
                                             label = "Home",
                                             selectedTeam = homeName,
@@ -2447,15 +2708,14 @@ fun AdminFixturePublisherTab(
                                             }
                                         )
                                     }
-
-                                    Text("VS", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 4.dp))
-
-                                    Column(
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        modifier = Modifier.weight(1f)
-                                    ) {
-                                        TeamLogo(teamName = awayName, league = itemLeague, modifier = Modifier.size(38.dp))
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                    Text(
+                                        text = "vs",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 2.dp)
+                                    )
+                                    Box(modifier = Modifier.weight(1f)) {
                                         TeamDropdownSelector(
                                             label = "Away",
                                             selectedTeam = awayName,
@@ -2475,135 +2735,225 @@ fun AdminFixturePublisherTab(
                                             }
                                         )
                                     }
+                                    TeamLogo(teamName = awayName, league = itemLeague, modifier = Modifier.size(26.dp))
+                                }
+
+                                // Compact Date + Kickoff Time Button Row (Time stepper opens in clean modal)
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Box(modifier = Modifier.weight(1.25f)) {
+                                        SystemDateDropdownSelector(
+                                            selectedDate = fixtureDate,
+                                            enabled = !isEditBlocked,
+                                            label = "Date",
+                                            onDateSelected = { pickedDate ->
+                                                fixtureDate = pickedDate
+                                                viewModel.updateMatchFixture(fixtureId, date = pickedDate, time = fixtureTime)
+                                            }
+                                        )
+                                    }
+
+                                    OutlinedButton(
+                                        onClick = {
+                                            editingTimeFixtureId = fixtureId
+                                            editingTimeValue = fixtureTime
+                                        },
+                                        enabled = !isEditBlocked,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                        modifier = Modifier
+                                            .weight(0.95f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("fixture_time_button_$fixtureId")
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Schedule,
+                                            contentDescription = "Edit Kickoff Time",
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "$fixtureTime GMT+3",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // Post Matches / Edit & Share buttons docked inside the scrollable LazyColumn
+                    item(key = "fixtures_footer_actions") {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 6.dp, bottom = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Button(
+                                onClick = {
+                                    if (isFixturesPosted) {
+                                        if (hasPredictions) {
+                                            pendingReorderList = null
+                                            showRearrangeDeletePredsDialog = true
+                                        } else {
+                                            viewModel.setFixturesPosted(false)
+                                        }
+                                    } else {
+                                        if (localOrder.map { it["id"] } != fixturesList.map { it["id"] }) {
+                                            if (hasPredictions) {
+                                                pendingReorderList = localOrder
+                                                showRearrangeDeletePredsDialog = true
+                                            } else {
+                                                viewModel.updatePublishedFixtures(localOrder)
+                                                viewModel.setFixturesPosted(true)
+                                            }
+                                        } else {
+                                            viewModel.setFixturesPosted(true)
+                                        }
+                                    }
+                                },
+                                enabled = !isMatchweekLocked && localOrder.isNotEmpty(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_post_edit_matches_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (isFixturesPosted) Color(0xFFF59E0B) else Color(0xFF00C853)
+                                )
+                            ) {
+                                Icon(
+                                    imageVector = if (isFixturesPosted) Icons.Default.Edit else Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp),
+                                    tint = Color.White
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isFixturesPosted) "Edit" else "Post Matches",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    color = Color.White
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            val uri = viewModel.generateGameweekFixturesJsonFile(context, localOrder)
+                                            uri?.let {
+                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                    type = "application/json"
+                                                    putExtra(Intent.EXTRA_STREAM, it)
+                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                }
+                                                context.startActivity(Intent.createChooser(intent, "Share Matches FNC File via Quick Share"))
+                                            }
+                                        }
+                                    },
+                                    enabled = localOrder.isNotEmpty(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                ) {
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("FNC File", fontSize = 11.sp, maxLines = 1)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        coroutineScope.launch {
+                                            animatedFixturesBitmaps = viewModel.generateGameweekFixturesAnimatedQrBitmaps(localOrder)
+                                        }
+                                    },
+                                    enabled = localOrder.isNotEmpty(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_share_fixtures_qr_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                ) {
+                                    Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("QR Code", fontSize = 11.sp, maxLines = 1)
+                                }
+
+                                Button(
+                                    onClick = {
+                                        wifiFixturesPayload = viewModel.generateGameweekFixturesJsonPayload(localOrder).toString()
+                                    },
+                                    enabled = localOrder.isNotEmpty(),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_share_fixtures_wifi_button"),
+                                    shape = RoundedCornerShape(10.dp),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                                ) {
+                                    Icon(Icons.Default.Wifi, contentDescription = "Share Matches via Wi-Fi Direct", modifier = Modifier.size(14.dp), tint = Color.White)
+                                    Spacer(modifier = Modifier.width(3.dp))
+                                    Text("Wi-Fi Direct", fontSize = 11.sp, maxLines = 1)
                                 }
                             }
                         }
                     }
                 }
             }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            // Post Matches / Edit Toggle Button
-            Button(
-                onClick = {
-                    if (isFixturesPosted) {
-                        if (hasPredictions) {
-                            pendingReorderList = null
-                            showRearrangeDeletePredsDialog = true
-                        } else {
-                            viewModel.setFixturesPosted(false)
-                        }
-                    } else {
-                        if (localOrder != fixturesList) {
-                            if (hasPredictions) {
-                                pendingReorderList = localOrder
-                                showRearrangeDeletePredsDialog = true
-                            } else {
-                                viewModel.updatePublishedFixtures(localOrder)
-                                viewModel.setFixturesPosted(true)
-                            }
-                        } else {
-                            viewModel.setFixturesPosted(true)
-                        }
-                    }
-                },
-                enabled = !isMatchweekLocked && localOrder.isNotEmpty(),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 42.dp)
-                    .testTag("admin_post_edit_matches_button"),
-                shape = RoundedCornerShape(12.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isFixturesPosted) Color(0xFFF59E0B) else Color(0xFF00C853)
-                )
-            ) {
-                Icon(
-                    imageVector = if (isFixturesPosted) Icons.Default.Edit else Icons.Default.Check,
-                    contentDescription = null,
-                    modifier = Modifier.size(16.dp),
-                    tint = Color.White
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isFixturesPosted) "Edit" else "Post Matches",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    color = Color.White
-                )
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Button(
-                    onClick = {
-                        val uri = viewModel.generateGameweekFixturesJsonFile(context, localOrder)
-                        uri?.let {
-                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/json"
-                                putExtra(Intent.EXTRA_STREAM, it)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                            }
-                            context.startActivity(Intent.createChooser(intent, "Share Matches FNC File via Quick Share"))
-                        }
-                    },
-                    enabled = localOrder.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
-                ) {
-                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text("FNC File", fontSize = 10.sp, maxLines = 1)
-                }
-
-                Button(
-                    onClick = {
-                        animatedFixturesBitmaps = viewModel.generateGameweekFixturesAnimatedQrBitmaps(localOrder)
-                    },
-                    enabled = localOrder.isNotEmpty(),
-                    modifier = Modifier.weight(1f),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                ) {
-                    Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(13.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text("QR Code", fontSize = 10.sp, maxLines = 1)
-                }
-
-                Button(
-                    onClick = {
-                        wifiFixturesPayload = viewModel.generateGameweekFixturesJsonPayload(localOrder).toString()
-                    },
-                    enabled = localOrder.isNotEmpty(),
-                    modifier = Modifier
-                        .weight(1f)
-                        .testTag("admin_share_fixtures_wifi_button"),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
-                ) {
-                    Icon(Icons.Default.Wifi, contentDescription = "Share Matches via Wi-Fi Direct", modifier = Modifier.size(13.dp), tint = Color.White)
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Text("Wi-Fi Direct", fontSize = 10.sp, maxLines = 1)
-                }
             }
         }
     }
 
-    unfinishedWarningText?.let { warning ->
+    editingTimeFixtureId?.let { targetFixtureId ->
+        val currentDate = (localOrder.firstOrNull { (it["id"] as? Int) == targetFixtureId }?.get("date") as? String)
+            ?: buildSystemDateOptions().first().first
         AlertDialog(
-            onDismissRequest = { unfinishedWarningText = null },
-            title = { Text("Matches Not Finished Yet", fontWeight = FontWeight.Bold) },
-            text = { Text(warning, fontSize = 13.sp) },
+            onDismissRequest = { editingTimeFixtureId = null },
+            modifier = Modifier.testTag("fixture_time_editor_dialog"),
+            title = { Text("Set Kickoff Time (GMT+3)", fontWeight = FontWeight.Bold) },
+            text = {
+                FourDigitTimeStepper(
+                    selectedTime = editingTimeValue,
+                    enabled = !isEditBlocked,
+                    label = "Kickoff Time (HH:MM)",
+                    tagPrefix = "fixture_time_$targetFixtureId",
+                    onTimeSelected = { pickedTime ->
+                        editingTimeValue = pickedTime
+                    }
+                )
+            },
             confirmButton = {
-                Button(onClick = { unfinishedWarningText = null }) {
-                    Text("OK")
+                Button(
+                    onClick = {
+                        viewModel.updateMatchFixture(targetFixtureId, date = currentDate, time = editingTimeValue)
+                        editingTimeFixtureId = null
+                    },
+                    modifier = Modifier.testTag("fixture_time_save_button")
+                ) {
+                    Text("Apply Time", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { editingTimeFixtureId = null }) {
+                    Text("Cancel")
                 }
             }
         )
@@ -2613,7 +2963,7 @@ fun AdminFixturePublisherTab(
         AlertDialog(
             onDismissRequest = { standingsPdfWarningText = null },
             modifier = Modifier.testTag("admin_clear_standings_pdf_warning_dialog"),
-            title = { Text("Standings / PDF Not Saved", fontWeight = FontWeight.Bold) },
+            title = { Text("Clear Game #$selectedMatchweek Warning", fontWeight = FontWeight.Bold) },
             text = { Text(warning, fontSize = 13.sp) },
             confirmButton = {
                 Button(
@@ -2696,7 +3046,7 @@ fun AdminFixturePublisherTab(
                 Button(
                     onClick = {
                         showClearConfirmDialog = false
-                        viewModel.clearMatchweekAndStartNew { _, msg ->
+                        viewModel.clearMatchweekAndStartNew(forceClear = true) { _, msg ->
                             coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
                         }
                     },
@@ -2732,7 +3082,7 @@ fun AdminFixturePublisherTab(
         LaunchedEffect(isPlaying, animatedFixturesBitmaps) {
             if (isPlaying && animatedFixturesBitmaps.size > 1) {
                 while (true) {
-                    delay(1200L)
+                    delay(750L)
                     currentFrameIndex = (currentFrameIndex + 1) % animatedFixturesBitmaps.size
                 }
             }
@@ -2763,7 +3113,7 @@ fun AdminFixturePublisherTab(
                             )
                         }
                     }
-                    Text("Frame ${(currentFrameIndex % animatedFixturesBitmaps.size) + 1} of ${animatedFixturesBitmaps.size}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text("Frame ${(currentFrameIndex % animatedFixturesBitmaps.size) + 1} of ${animatedFixturesBitmaps.size} • ⏱ 0.75s", fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     if (animatedFixturesBitmaps.size > 1) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3367,16 +3717,22 @@ fun AdminMatchResultsTab(
         currentMatchResults.associateBy { it.fixtureId }
     }
 
-    val completedCount = publishedFixtures.indices.count { index ->
+    val fullTimeCount = publishedFixtures.indices.count { index ->
         val fixtureId = (publishedFixtures[index]["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
         val res = resultMap[fixtureId]
-        res != null && !res.isPending
+        res != null && !res.isPending && !res.isCanceled
     }
+    val canceledCount = publishedFixtures.indices.count { index ->
+        val fixtureId = (publishedFixtures[index]["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
+        val res = resultMap[fixtureId]
+        res != null && !res.isPending && res.isCanceled
+    }
+    val pendingCount = (publishedFixtures.size - fullTimeCount - canceledCount).coerceAtLeast(0)
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(16.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp)
     ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3385,65 +3741,20 @@ fun AdminMatchResultsTab(
         ) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = "Game #$selectedMatchweek Match Scores",
+                    text = "Game #$selectedMatchweek Official Results",
                     fontWeight = FontWeight.Bold,
                     fontSize = 18.sp,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
-                    text = "$completedCount/${publishedFixtures.size} Resolved (changes auto-saved)",
+                    text = "$fullTimeCount Full-Time • $pendingCount Pending • $canceledCount Canceled (auto-saved)",
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
 
-        if (publishedFixtures.isNotEmpty()) {
-            Spacer(modifier = Modifier.height(8.dp))
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { viewModel.setAllMatchResultsPending(false) }
-                        .testTag("admin_mark_all_ft_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.primary)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Mark All Full-Time", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                    }
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .clickable { viewModel.setAllMatchResultsPending(true) }
-                        .testTag("admin_set_all_pending_button")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.Center
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Set All Pending", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-            }
-        }
-
-        Spacer(modifier = Modifier.height(12.dp))
+        Spacer(modifier = Modifier.height(8.dp))
 
         if (publishedFixtures.isEmpty()) {
             Box(
@@ -3468,8 +3779,47 @@ fun AdminMatchResultsTab(
                 modifier = Modifier
                     .weight(1f)
                     .testTag("admin_results_list"),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+                contentPadding = PaddingValues(bottom = 8.dp)
             ) {
+                item(key = "results_bulk_actions") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Button(
+                            onClick = { viewModel.setAllMatchResultsPending(false) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_mark_all_ft_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Mark All Full-Time", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        OutlinedButton(
+                            onClick = { viewModel.setAllMatchResultsPending(true) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_set_all_pending_button"),
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Set All Pending", fontSize = 11.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                    }
+                }
+
                 itemsIndexed(publishedFixtures, key = { idx, m -> (m["id"] as? Int) ?: idx }) { index, match ->
                     val fixtureId = (match["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
                     val homeTeamName = (match["homeTeamName"] as? String) ?: "Home"
@@ -3489,16 +3839,18 @@ fun AdminMatchResultsTab(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_result_card_$fixtureId"),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-                        shape = RoundedCornerShape(20.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                        shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
+                            // Row 1: Status Badge + Date/Time
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -3541,106 +3893,112 @@ fun AdminMatchResultsTab(
 
                                 Text(
                                     text = "$dateStr • $timeStr".uppercase(),
-                                    fontSize = 11.sp,
+                                    fontSize = 10.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
 
-                            Spacer(modifier = Modifier.height(14.dp))
-
+                            // Row 2: Full readable Home vs Away team names & logos
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    TeamLogo(teamName = homeTeamName, league = itemLeague, modifier = Modifier.size(38.dp))
-                                    Spacer(modifier = Modifier.height(4.dp))
+                                    TeamLogo(teamName = homeTeamName, league = itemLeague, modifier = Modifier.size(32.dp))
                                     Text(
                                         text = homeTeamName,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
-                                    )
-                                    Text(
-                                        text = homeTeamName.take(3).uppercase(),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
+
+                                Text(
+                                    text = "VS",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.outline,
+                                    modifier = Modifier.padding(horizontal = 6.dp)
+                                )
 
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    modifier = Modifier.padding(horizontal = 4.dp)
-                                ) {
-                                    ScoreEntryStepper(
-                                        value = hScore,
-                                        enabled = isPending,
-                                        onValueChange = { newH ->
-                                            viewModel.upsertMatchResult(
-                                                AdminMatchResultEntity(
-                                                    fixtureId = fixtureId,
-                                                    matchweek = selectedMatchweek,
-                                                    homeScore = newH,
-                                                    awayScore = aScore,
-                                                    isCanceled = false,
-                                                    isPending = true
-                                                )
-                                            )
-                                        }
-                                    )
-                                    Text(":", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
-                                    ScoreEntryStepper(
-                                        value = aScore,
-                                        enabled = isPending,
-                                        onValueChange = { newA ->
-                                            viewModel.upsertMatchResult(
-                                                AdminMatchResultEntity(
-                                                    fixtureId = fixtureId,
-                                                    matchweek = selectedMatchweek,
-                                                    homeScore = hScore,
-                                                    awayScore = newA,
-                                                    isCanceled = false,
-                                                    isPending = true
-                                                )
-                                            )
-                                        }
-                                    )
-                                }
-
-                                Column(
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    horizontalArrangement = Arrangement.End,
                                     modifier = Modifier.weight(1f)
                                 ) {
-                                    TeamLogo(teamName = awayTeamName, league = itemLeague, modifier = Modifier.size(38.dp))
-                                    Spacer(modifier = Modifier.height(4.dp))
                                     Text(
                                         text = awayTeamName,
                                         fontWeight = FontWeight.Bold,
-                                        fontSize = 13.sp,
+                                        fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
+                                        maxLines = 2,
                                         overflow = TextOverflow.Ellipsis,
-                                        textAlign = TextAlign.Center
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
-                                    Text(
-                                        text = awayTeamName.take(3).uppercase(),
-                                        fontSize = 11.sp,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    TeamLogo(teamName = awayTeamName, league = itemLeague, modifier = Modifier.size(32.dp))
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(14.dp))
+                            // Row 3: Centered Score Entry Steppers (always enabled unless Canceled so post-lock editing works directly)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                ScoreEntryStepper(
+                                    value = hScore,
+                                    enabled = !isCanceled,
+                                    tagPrefix = "admin_result_home_$fixtureId",
+                                    onValueChange = { newH ->
+                                        viewModel.upsertMatchResult(
+                                            AdminMatchResultEntity(
+                                                fixtureId = fixtureId,
+                                                matchweek = selectedMatchweek,
+                                                homeScore = newH,
+                                                awayScore = aScore,
+                                                isCanceled = false,
+                                                isPending = isPending
+                                            )
+                                        )
+                                    }
+                                )
+                                Text(
+                                    text = " : ",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 20.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                )
+                                ScoreEntryStepper(
+                                    value = aScore,
+                                    enabled = !isCanceled,
+                                    tagPrefix = "admin_result_away_$fixtureId",
+                                    onValueChange = { newA ->
+                                        viewModel.upsertMatchResult(
+                                            AdminMatchResultEntity(
+                                                fixtureId = fixtureId,
+                                                matchweek = selectedMatchweek,
+                                                homeScore = hScore,
+                                                awayScore = newA,
+                                                isCanceled = false,
+                                                isPending = isPending
+                                            )
+                                        )
+                                    }
+                                )
+                            }
 
+                            // Row 4: Full-Time / Pending toggle + Canceled toggle
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3716,6 +4074,7 @@ fun AdminMatchResultsTab(
                                         .heightIn(min = 48.dp)
                                         .testTag("admin_match_canceled_button_$fixtureId"),
                                     shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(1.dp, Color(0xFFF59E0B)),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = if (isCanceled) Color(0xFFF59E0B) else Color.Transparent,
                                         contentColor = if (isCanceled) Color.White else Color(0xFFF59E0B)
@@ -3737,7 +4096,7 @@ fun AdminMatchResultsTab(
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Button(
                 onClick = {
@@ -3759,14 +4118,14 @@ fun AdminMatchResultsTab(
                 },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(52.dp)
+                    .height(50.dp)
                     .testTag("admin_calculate_standings_button"),
-                shape = RoundedCornerShape(16.dp),
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
             ) {
                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Done & Calculate Standings", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = Color.White)
+                Text("Done & Calculate Standings", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
             }
         }
     }
@@ -3776,6 +4135,7 @@ fun AdminMatchResultsTab(
 fun ScoreEntryStepper(
     value: Int,
     enabled: Boolean = true,
+    tagPrefix: String? = null,
     onValueChange: (Int) -> Unit
 ) {
     Row(
@@ -3785,28 +4145,34 @@ fun ScoreEntryStepper(
                 MaterialTheme.colorScheme.surfaceVariant,
                 shape = RoundedCornerShape(12.dp)
             )
-            .padding(2.dp)
+            .padding(horizontal = 4.dp, vertical = 2.dp)
     ) {
         IconButton(
             onClick = { if (value > 0) onValueChange(value - 1) },
             enabled = enabled && value > 0,
-            modifier = Modifier.size(32.dp)
+            modifier = Modifier
+                .size(48.dp)
+                .then(if (tagPrefix != null) Modifier.testTag("${tagPrefix}_minus") else Modifier)
         ) {
-            Text("-", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
         }
         Text(
             text = value.toString(),
             fontWeight = FontWeight.Bold,
-            fontSize = 15.sp,
+            fontSize = 17.sp,
             color = MaterialTheme.colorScheme.onSurface,
-            modifier = Modifier.padding(horizontal = 6.dp)
+            modifier = Modifier
+                .padding(horizontal = 6.dp)
+                .then(if (tagPrefix != null) Modifier.testTag("${tagPrefix}_value") else Modifier)
         )
         IconButton(
             onClick = { onValueChange(value + 1) },
             enabled = enabled,
-            modifier = Modifier.size(32.dp)
+            modifier = Modifier
+                .size(48.dp)
+                .then(if (tagPrefix != null) Modifier.testTag("${tagPrefix}_plus") else Modifier)
         ) {
-            Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurface)
+            Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
@@ -3884,13 +4250,16 @@ fun AdminSelfPredictTab(
         OutlinedTextField(
             value = username,
             onValueChange = {
-                username = it
+                username = UsernameUtils.limitInput(it)
                 errorMsg = null
                 successMsg = null
             },
             enabled = !isMatchweekLocked,
             label = { Text("Unique Participant Username") },
             placeholder = { Text("Enter username (e.g. CoachSam)") },
+            supportingText = {
+                Text("${UsernameUtils.characterCount(username)} / ${UsernameUtils.MAX_USERNAME_CHARS} characters max", fontSize = 11.sp)
+            },
             singleLine = true,
             modifier = Modifier
                 .fillMaxWidth()
@@ -4022,7 +4391,7 @@ fun AdminSelfPredictTab(
 @Composable
 fun AdminPredictionCard(pred: AdminPredictionEntity) {
     val initials = remember(pred.username) {
-        pred.username.take(2).uppercase()
+        UsernameUtils.initials(pred.username)
     }
 
     val parsedPredictions = remember(pred.predictionsJson) {
@@ -4081,11 +4450,13 @@ fun AdminPredictionCard(pred: AdminPredictionEntity) {
                             )
                         }
                     }
-                    Column {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = "@${pred.username}",
                             fontWeight = FontWeight.Bold,
                             fontSize = 15.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
@@ -4223,7 +4594,7 @@ fun AdminQrScanner(
                                                 val now = System.currentTimeMillis()
                                                 for (barcode in barcodes) {
                                                     barcode.rawValue?.let { raw ->
-                                                        if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                        if (raw != lastScannedRaw || now - lastScannedAtMs >= 250L) {
                                                             lastScannedRaw = raw
                                                             lastScannedAtMs = now
                                                             onQrCodeScanned(raw)

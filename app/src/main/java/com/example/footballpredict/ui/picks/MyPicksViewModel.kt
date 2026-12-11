@@ -3,11 +3,8 @@ package com.example.footballpredict.ui.picks
 import android.app.Application
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.Color
 import android.net.Uri
 import androidx.core.content.FileProvider
-import androidx.core.graphics.createBitmap
-import androidx.core.graphics.set
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.data.activation.ActivationManager
@@ -16,15 +13,15 @@ import com.example.footballpredict.data.db.ParticipantPredictionEntity
 import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
-import com.google.zxing.BarcodeFormat
-import com.google.zxing.EncodeHintType
-import com.google.zxing.qrcode.QRCodeWriter
-import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
+import com.example.footballpredict.util.QrBitmapHelper
+import com.example.footballpredict.util.UsernameUtils
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -204,71 +201,79 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         _isSharingAllUsers.value = lockAll
         viewModelScope.launch {
             val mw = activeMatchweek.value
-            val allPicks = dao.getParticipantPredictions(mw).first()
-            val picksToShare = if (lockAll) {
-                allPicks
-            } else {
-                val devicePicks = allPicks.filter { it.deviceId == localDeviceId }
-                if (devicePicks.isNotEmpty()) devicePicks else allPicks
-            }
-            _allPicksPayloadJson.value = buildAllPicksJsonString(picksToShare, lockAllUsers = lockAll)
+            val prepared = withContext(Dispatchers.Default) {
+                val allPicks = dao.getParticipantPredictions(mw).first()
+                val picksToShare = if (lockAll) {
+                    allPicks
+                } else {
+                    val devicePicks = allPicks.filter { it.deviceId == localDeviceId }
+                    if (devicePicks.isNotEmpty()) devicePicks else allPicks
+                }
+                val payloadJson = buildAllPicksJsonString(picksToShare, lockAllUsers = lockAll)
+                if (picksToShare.isEmpty()) {
+                    return@withContext Triple(payloadJson, emptyList<Bitmap>(), true)
+                }
 
-            if (picksToShare.isEmpty()) {
+                val exportedAt = System.currentTimeMillis()
+                val lockedAtTs = AppSettings.adminLockedAt.value ?: exportedAt
+                val batchTag = AppSettings.currentBatchId.value ?: "${localDeviceId.take(6)}_$exportedAt"
+                data class PickSlice(val pick: ParticipantPredictionEntity, val scores: List<JSONObject>)
+                val slices = mutableListOf<PickSlice>()
+                picksToShare.forEach { p ->
+                    val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
+                    val objs = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
+                    if (objs.isEmpty()) {
+                        slices.add(PickSlice(p, emptyList()))
+                    } else {
+                        objs.chunked(2).forEach { sub ->
+                            slices.add(PickSlice(p, sub))
+                        }
+                    }
+                }
+
+                val frames = mutableListOf<Bitmap>()
+                slices.forEachIndexed { idx, slice ->
+                    val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                    val entryArr = JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("username", slice.pick.username)
+                            put("deviceId", slice.pick.deviceId)
+                            put("matchweek", slice.pick.matchweek)
+                            put("predictions", scoresArr)
+                        })
+                    }
+                    val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                        put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
+                        put("fromAdmin", false)
+                        put("isAllPicksShare", lockAll)
+                        put("isLocked", lockAll)
+                        if (lockAll) {
+                            put("lockedAt", lockedAtTs)
+                        }
+                        put("matchweek", slice.pick.matchweek)
+                        put("batchId", batchTag)
+                        put("f", idx + 1)
+                        put("total", slices.size)
+                        put("allPredictions", entryArr)
+                        put("exportedAt", exportedAt)
+                    }).toString()
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
+                    if (bmp != null) {
+                        frames.add(bmp)
+                    }
+                }
+                Triple(payloadJson, frames, false)
+            }
+
+            _allPicksPayloadJson.value = prepared.first
+            if (prepared.third) {
                 _animatedQrBitmaps.value = emptyList()
                 _singleQrBitmap.value = null
                 _scanMessage.value = "No predictions to share yet."
                 return@launch
             }
 
-            val exportedAt = System.currentTimeMillis()
-            val lockedAtTs = AppSettings.adminLockedAt.value ?: exportedAt
-            val batchTag = AppSettings.currentBatchId.value ?: "${localDeviceId.take(6)}_$exportedAt"
-            data class PickSlice(val pick: ParticipantPredictionEntity, val scores: List<JSONObject>)
-            val slices = mutableListOf<PickSlice>()
-            picksToShare.forEach { p ->
-                val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
-                val objs = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                if (objs.isEmpty()) {
-                    slices.add(PickSlice(p, emptyList()))
-                } else {
-                    objs.chunked(2).forEach { sub ->
-                        slices.add(PickSlice(p, sub))
-                    }
-                }
-            }
-
-            val frameBitmaps = mutableListOf<Bitmap>()
-            slices.forEachIndexed { idx, slice ->
-                val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
-                val entryArr = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("username", slice.pick.username)
-                        put("deviceId", slice.pick.deviceId)
-                        put("matchweek", slice.pick.matchweek)
-                        put("predictions", scoresArr)
-                    })
-                }
-                val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
-                    put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
-                    put("fromAdmin", false)
-                    put("isAllPicksShare", lockAll)
-                    put("isLocked", lockAll)
-                    if (lockAll) {
-                        put("lockedAt", lockedAtTs)
-                    }
-                    put("matchweek", slice.pick.matchweek)
-                    put("batchId", batchTag)
-                    put("f", idx + 1)
-                    put("total", slices.size)
-                    put("allPredictions", entryArr)
-                    put("exportedAt", exportedAt)
-                }).toString()
-                val bmp = createQrBitmap(framePayload, 720, 720)
-                if (bmp != null) {
-                    frameBitmaps.add(bmp)
-                }
-            }
-
+            val frameBitmaps = prepared.second
             if (frameBitmaps.isNotEmpty()) {
                 _singleQrBitmap.value = frameBitmaps.first()
                 _animatedQrBitmaps.value = frameBitmaps
@@ -403,10 +408,18 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 val list = mutableListOf<ParticipantPredictionEntity>()
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
+                    val rawName = obj.getString("username")
+                    val safeName = if (fromAdmin && rawName.contains("#")) {
+                        val base = UsernameUtils.sanitize(rawName.substringBefore("#"))
+                        val suffix = rawName.substringAfter("#", "")
+                        if (suffix.isNotEmpty()) "$base#$suffix" else base
+                    } else {
+                        UsernameUtils.sanitize(rawName)
+                    }.ifEmpty { "Predictor" }
                     list.add(
                         ParticipantPredictionEntity(
                             matchweek = mw,
-                            username = obj.getString("username"),
+                            username = safeName,
                             deviceId = obj.getString("deviceId"),
                             predictionsJson = obj.optString("predictionsJson", obj.optJSONArray("predictions")?.toString() ?: "[]"),
                             isSharedToAdmin = true
@@ -476,7 +489,14 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                     val list = mutableListOf<ParticipantPredictionEntity>()
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
-                        val uname = obj.optString("username", "Predictor")
+                        val rawName = obj.optString("username", "Predictor")
+                        val uname = if (fromAdmin && rawName.contains("#")) {
+                            val base = UsernameUtils.sanitize(rawName.substringBefore("#"))
+                            val suffix = rawName.substringAfter("#", "")
+                            if (suffix.isNotEmpty()) "$base#$suffix" else base
+                        } else {
+                            UsernameUtils.sanitize(rawName)
+                        }.ifEmpty { "Predictor" }
                         val devId = obj.optString("deviceId", "DEV")
                         val pJson = obj.optString("predictionsJson", obj.optJSONArray("predictions")?.toString() ?: "[]")
                         dao.deleteParticipantPredictionForUser(mw, uname)
@@ -502,7 +522,9 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                     }
                     _scanComplete.value = true
                 } else if (arr != null) {
-                    val username = json.optString("u", json.optString("username", "Predictor"))
+                    val username = UsernameUtils.sanitize(
+                        json.optString("u", json.optString("username", "Predictor"))
+                    ).ifEmpty { "Predictor" }
                     val deviceId = json.optString("d", json.optString("deviceId", "DEV"))
                     dao.deleteParticipantPredictionForUser(mw, username)
                     dao.insertParticipantPredictions(
@@ -542,26 +564,5 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearScanMessage() {
         _scanMessage.value = null
-    }
-
-    private fun createQrBitmap(content: String, width: Int, height: Int): Bitmap? {
-        return try {
-            val writer = QRCodeWriter()
-            val hints = mapOf(
-                EncodeHintType.ERROR_CORRECTION to ErrorCorrectionLevel.L,
-                EncodeHintType.MARGIN to 2
-            )
-            val bitMatrix = writer.encode(content, BarcodeFormat.QR_CODE, width, height, hints)
-            val bmp = createBitmap(width, height, Bitmap.Config.RGB_565)
-            for (x in 0 until width) {
-                for (y in 0 until height) {
-                    bmp[x, y] = if (bitMatrix.get(x, y)) Color.BLACK else Color.WHITE
-                }
-            }
-            bmp
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
     }
 }

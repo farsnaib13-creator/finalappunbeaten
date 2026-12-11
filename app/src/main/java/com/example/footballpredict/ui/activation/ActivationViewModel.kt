@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.data.activation.ActivationManager
 import com.example.footballpredict.data.activation.UserProfile
+import com.example.footballpredict.util.UsernameUtils
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -42,10 +43,11 @@ class ActivationViewModel(application: Application) : AndroidViewModel(applicati
     }
 
     fun saveRegistrationAndGenerateQr(username: String, ageStr: String) {
+        val cleanUsername = UsernameUtils.sanitize(username)
         val age = ageStr.toIntOrNull() ?: 0
         viewModelScope.launch {
-            activationManager.saveUserProfile(username, age)
-            val updatedProfile = UserProfile(username, age)
+            activationManager.saveUserProfile(cleanUsername, age)
+            val updatedProfile = UserProfile(cleanUsername, age)
             _deviceQrBitmap.value = activationManager.generateDeviceQrCode(updatedProfile)
         }
     }

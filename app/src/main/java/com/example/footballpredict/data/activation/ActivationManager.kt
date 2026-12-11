@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.footballpredict.util.UsernameUtils
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import kotlinx.coroutines.flow.Flow
@@ -52,15 +53,17 @@ class ActivationManager(private val context: Context) {
      * Saves user registration details locally on the device.
      */
     suspend fun saveUserProfile(username: String, age: Int) {
+        val clean = UsernameUtils.sanitize(username)
         context.dataStore.edit { prefs ->
-            prefs[KEY_USERNAME] = username
+            prefs[KEY_USERNAME] = clean
             prefs[KEY_USER_AGE] = age
         }
     }
 
     suspend fun saveAssignedUsername(username: String) {
+        val clean = UsernameUtils.sanitize(username)
         context.dataStore.edit { prefs ->
-            prefs[KEY_USERNAME] = username
+            prefs[KEY_USERNAME] = clean
         }
     }
 

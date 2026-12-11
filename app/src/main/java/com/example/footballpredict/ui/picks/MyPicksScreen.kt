@@ -62,6 +62,7 @@ import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
 import com.example.footballpredict.util.AllPicksPdfGenerator
+import com.example.footballpredict.util.UsernameUtils
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.delay
@@ -355,7 +356,7 @@ fun MyPicksScreen(
             } else {
                 items(sortedParticipantPredictions, key = { it.id }) { item ->
                         val initials = remember(item.username) {
-                            item.username.take(2).uppercase()
+                            UsernameUtils.initials(item.username)
                         }
                         val isThisDevice = remember(item.deviceId, localDeviceId) {
                             item.deviceId == localDeviceId
@@ -771,7 +772,7 @@ fun PredictionTransferModal(
     LaunchedEffect(isPlaying, animatedBitmaps, selectedTab) {
         if (selectedTab == 0 && isPlaying && animatedBitmaps.size > 1) {
             while (true) {
-                delay(1200L)
+                delay(750L)
                 currentFrameIndex = (currentFrameIndex + 1) % animatedBitmaps.size
             }
         }
@@ -1063,7 +1064,7 @@ fun PredictionTransferModal(
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "⏱ 1.2s",
+                                    text = "⏱ 0.75s",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF38BDF8),
@@ -1191,7 +1192,7 @@ fun AndroidCameraScannerView(
                                             val now = System.currentTimeMillis()
                                             for (barcode in barcodes) {
                                                 barcode.rawValue?.let { raw ->
-                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 250L) {
                                                         lastScannedRaw = raw
                                                         lastScannedAtMs = now
                                                         onQrScanned(raw)

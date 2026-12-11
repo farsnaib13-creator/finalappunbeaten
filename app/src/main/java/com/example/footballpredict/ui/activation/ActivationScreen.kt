@@ -39,6 +39,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.footballpredict.util.UsernameUtils
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import java.util.concurrent.Executors
@@ -151,8 +152,11 @@ fun ActivationScreen(
 
                                 OutlinedTextField(
                                     value = usernameInput,
-                                    onValueChange = { usernameInput = it },
+                                    onValueChange = { usernameInput = UsernameUtils.limitInput(it) },
                                     label = { Text("Username") },
+                                    supportingText = {
+                                        Text("${UsernameUtils.characterCount(usernameInput)} / ${UsernameUtils.MAX_USERNAME_CHARS}")
+                                    },
                                     modifier = Modifier.fillMaxWidth(),
                                     singleLine = true
                                 )

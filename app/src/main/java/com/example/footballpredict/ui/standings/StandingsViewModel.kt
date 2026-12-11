@@ -19,6 +19,7 @@ import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
 import com.example.footballpredict.util.StandingsPdfGenerator
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -31,6 +32,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -95,97 +97,98 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                 val matchweek = activeMatchweek.value
                 val fixturesList = dao.getFixturesForMatchweek(matchweek).first()
                 val allPreds = dao.getParticipantPredictions(matchweek).first()
-                val leaderboardEntries = mutableListOf<LeaderboardEntity>()
-
-                fixturesList.forEach { f ->
-                    val fId = f.fixtureId
-                    val isCanceled = canceledMap[fId] == true
-                    val isFinished = statusMap[fId] == true
-                    val score = resultMap[fId]
-                    when {
-                        isCanceled -> {
-                            dao.updateFixtureResult(fId, null, null, isFinished = true, isCanceled = true)
-                            dao.updatePredictionPoints(fId, 0)
-                        }
-                        isFinished && score != null -> {
-                            dao.updateFixtureResult(fId, score.first, score.second, isFinished = true, isCanceled = false)
-                            if (f.predictedHomeScore != null && f.predictedAwayScore != null) {
-                                val pts = ScoringCalculator.calculatePoints(
-                                    f.predictedHomeScore,
-                                    f.predictedAwayScore,
-                                    score.first,
-                                    score.second,
-                                    isCanceled = false
-                                )
-                                dao.updatePredictionPoints(fId, pts)
+                val leaderboardEntries = withContext(Dispatchers.Default) {
+                    val entries = mutableListOf<LeaderboardEntity>()
+                    fixturesList.forEach { f ->
+                        val fId = f.fixtureId
+                        val isCanceled = canceledMap[fId] == true
+                        val isFinished = statusMap[fId] == true
+                        val score = resultMap[fId]
+                        when {
+                            isCanceled -> {
+                                dao.updateFixtureResult(fId, null, null, isFinished = true, isCanceled = true)
+                                dao.updatePredictionPoints(fId, 0)
                             }
-                        }
-                        else -> {
-                            dao.updateFixtureResult(fId, null, null, isFinished = false, isCanceled = false)
-                            dao.updatePredictionPoints(fId, 0)
-                        }
-                    }
-                }
-
-                allPreds.forEach { pred ->
-                    var userPts = 0
-                    var exacts = 0
-                    var margins = 0
-                    var outcomes = 0
-
-                    try {
-                        val arr = JSONArray(pred.predictionsJson)
-                        for (i in 0 until arr.length()) {
-                            val obj = arr.getJSONObject(i)
-                            val fId = obj.optInt("fixtureId", obj.optInt("id"))
-                            val pHome = obj.optInt("homeScore", obj.optInt("hs", 0))
-                            val pAway = obj.optInt("awayScore", obj.optInt("as", 0))
-
-                            val isCanceled = canceledMap[fId] == true
-                            if (isCanceled) {
-                                continue
-                            }
-
-                            val isFinished = statusMap[fId] == true
-                            if (isFinished) {
-                                val actual = resultMap[fId]
-                                if (actual != null) {
+                            isFinished && score != null -> {
+                                dao.updateFixtureResult(fId, score.first, score.second, isFinished = true, isCanceled = false)
+                                if (f.predictedHomeScore != null && f.predictedAwayScore != null) {
                                     val pts = ScoringCalculator.calculatePoints(
-                                        predHome = pHome,
-                                        predAway = pAway,
-                                        actualHome = actual.first,
-                                        actualAway = actual.second,
+                                        f.predictedHomeScore,
+                                        f.predictedAwayScore,
+                                        score.first,
+                                        score.second,
                                         isCanceled = false
                                     )
-                                    userPts += pts
-                                    when (pts) {
-                                        3 -> exacts++
-                                        2 -> margins++
-                                        1 -> outcomes++
+                                    dao.updatePredictionPoints(fId, pts)
+                                }
+                            }
+                            else -> {
+                                dao.updateFixtureResult(fId, null, null, isFinished = false, isCanceled = false)
+                                dao.updatePredictionPoints(fId, 0)
+                            }
+                        }
+                    }
+
+                    allPreds.forEach { pred ->
+                        var userPts = 0
+                        var exacts = 0
+                        var margins = 0
+                        var outcomes = 0
+
+                        try {
+                            val arr = JSONArray(pred.predictionsJson)
+                            for (i in 0 until arr.length()) {
+                                val obj = arr.getJSONObject(i)
+                                val fId = obj.optInt("fixtureId", obj.optInt("id"))
+                                val pHome = obj.optInt("homeScore", obj.optInt("hs", 0))
+                                val pAway = obj.optInt("awayScore", obj.optInt("as", 0))
+
+                                val isCanceled = canceledMap[fId] == true
+                                if (isCanceled) {
+                                    continue
+                                }
+
+                                val isFinished = statusMap[fId] == true
+                                if (isFinished) {
+                                    val actual = resultMap[fId]
+                                    if (actual != null) {
+                                        val pts = ScoringCalculator.calculatePoints(
+                                            predHome = pHome,
+                                            predAway = pAway,
+                                            actualHome = actual.first,
+                                            actualAway = actual.second,
+                                            isCanceled = false
+                                        )
+                                        userPts += pts
+                                        when (pts) {
+                                            3 -> exacts++
+                                            2 -> margins++
+                                            1 -> outcomes++
+                                        }
                                     }
                                 }
                             }
+                        } catch (e: Exception) {
+                            e.printStackTrace()
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
-                    }
 
-                    leaderboardEntries.add(
-                        LeaderboardEntity(
-                            matchweek = matchweek,
-                            username = pred.username,
-                            deviceId = pred.deviceId,
-                            points = userPts,
-                            exactScores = exacts,
-                            marginScores = margins,
-                            outcomeScores = outcomes
+                        entries.add(
+                            LeaderboardEntity(
+                                matchweek = matchweek,
+                                username = pred.username,
+                                deviceId = pred.deviceId,
+                                points = userPts,
+                                exactScores = exacts,
+                                marginScores = margins,
+                                outcomeScores = outcomes
+                            )
                         )
-                    )
+                    }
+                    dao.deleteLeaderboardForMatchweek(matchweek)
+                    dao.insertLeaderboardEntries(entries)
+                    entries
                 }
-
-                dao.deleteLeaderboardForMatchweek(matchweek)
-                dao.insertLeaderboardEntries(leaderboardEntries)
-
+                leaderboardEntries.size
                 val canceledCount = canceledMap.values.count { it }
                 _scanMessage.value = if (canceledCount > 0) {
                     "Match scores saved! ($canceledCount canceled match(es) awarded 0 pts)"
@@ -199,7 +202,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
         }
     }
 
-    suspend fun buildStandingsShareJson(): String {
+    suspend fun buildStandingsShareJson(): String = withContext(Dispatchers.Default) {
         val matchweek = activeMatchweek.value
         val fixtures = dao.getFixturesForMatchweek(matchweek).first()
         val leaderboard = dao.getOverallLeaderboard().first()
@@ -243,7 +246,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             })
         }
 
-        return PayloadSigner.signUserPayload(JSONObject().apply {
+        PayloadSigner.signUserPayload(JSONObject().apply {
             put("type", "FP_PEER_STANDINGS_SHARE")
             put("fromAdmin", false)
             put("matchweek", matchweek)

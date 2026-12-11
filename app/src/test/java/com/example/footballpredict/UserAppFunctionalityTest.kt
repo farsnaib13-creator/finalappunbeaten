@@ -33,6 +33,7 @@ import com.example.footballpredict.ui.predictions.PredictionsViewModel
 import com.example.footballpredict.ui.standings.StandingsScreen
 import com.example.footballpredict.ui.standings.StandingsViewModel
 import com.example.footballpredict.util.PayloadSigner
+import com.example.footballpredict.util.UsernameUtils
 import com.example.footballpredict.util.WifiDirectTransferHelper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -307,7 +308,7 @@ class UserAppFunctionalityTest {
 
         // Re-importing the SAME locked GW 11 batch MUST NOT unlock!
         predictionsVm.updateFixturesFromQr(sampleFixturesJson(11, "mw_11_batch_a"))
-        waitUntil { predictionsVm.predictionError.value?.contains("Wait for the next matchweek", ignoreCase = true) == true }
+        waitUntil { predictionsVm.predictionError.value?.contains("Wait for the next game", ignoreCase = true) == true }
         assertTrue(AppSettings.isAdminLocked.value)
 
         // Importing NEXT matchweek (GW 12) fixtures MUST unlock for the new matchweek!
@@ -591,7 +592,7 @@ class UserAppFunctionalityTest {
                         db.footballDao().getParticipantPredictions(11).first().size == 1
                     }
             }
-            assertEquals("UNB GW11 NearKickoffHero 2-1", predictionsVm.lastSubmissionSmsText.value)
+            assertEquals("UNB GN11 NearKickoffHero 2-1", predictionsVm.lastSubmissionSmsText.value)
 
             composeTestRule.setContent {
                 MaterialTheme {
@@ -662,7 +663,7 @@ class UserAppFunctionalityTest {
         waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(14).first().count { it.predictedHomeScore != null } == 3 } }
         predictionsVm.lockAndSavePredictions()
         waitUntil { predictionsVm.animatedQrBitmaps.value.size == 3 }
-        assertEquals("UNB GW14 SecondUser 1-1 2-0 3-1", predictionsVm.lastSubmissionSmsText.value)
+        assertEquals("UNB GN14 SecondUser 1-1 2-0 3-1", predictionsVm.lastSubmissionSmsText.value)
     }
 
     @Test
@@ -947,7 +948,7 @@ class UserAppFunctionalityTest {
 
         predictionsVm.lockAndSavePredictions()
         waitUntil { predictionsVm.lastSubmissionSmsText.value.isNotBlank() }
-        assertEquals("UNB GW11 Coach_Sam 2-1 0-0", predictionsVm.lastSubmissionSmsText.value)
+        assertEquals("UNB GN11 Coach_Sam 2-1 0-0", predictionsVm.lastSubmissionSmsText.value)
 
         val myPicksVm = MyPicksViewModel(app)
         composeTestRule.setContent {
@@ -957,7 +958,7 @@ class UserAppFunctionalityTest {
         }
         waitUntil { myPicksVm.participantPredictions.value.isNotEmpty() }
         composeTestRule.waitForIdle()
-        assertEquals("UNB GW11 Coach_Sam 2-1 0-0", myPicksVm.buildSmsPredictionText())
+        assertEquals("UNB GN11 Coach_Sam 2-1 0-0", myPicksVm.buildSmsPredictionText())
 
         // Open Share All Picks & Lock modal, verify SMS tab shows the exact UNB string, and verify Copy Text marks shared
         composeTestRule.onNodeWithTag("mypicks_share_all_lock_button").performClick()
@@ -965,7 +966,7 @@ class UserAppFunctionalityTest {
 
         composeTestRule.onNodeWithTag("mypicks_sms_tab").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mypicks_sms_text").performScrollTo().assertTextContains("UNB GW11 Coach_Sam 2-1 0-0")
+        composeTestRule.onNodeWithTag("mypicks_sms_text").performScrollTo().assertTextContains("UNB GN11 Coach_Sam 2-1 0-0")
         composeTestRule.onNodeWithTag("mypicks_copy_sms_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
@@ -1086,5 +1087,88 @@ class UserAppFunctionalityTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("mypicks_scan_dialog").assertDoesNotExist()
+    }
+
+    @Test
+    fun usernameLimit_enforces15UnicodeCharactersAcrossEnglishArabicAndTigrigna() {
+        // 1. Utility level: 15-char exact allowed, 16+ clipped cleanly in EN, AR (incl. diacritic), TI
+        val en16 = "ABCDEFGHIJKLMNOP"
+        assertEquals(15, UsernameUtils.characterCount(UsernameUtils.sanitize(en16)))
+        assertEquals("ABCDEFGHIJKLMNO", UsernameUtils.sanitize(en16))
+
+        val ar15 = "محمدعبداللهأحمد" // 15 Arabic letters
+        val ar16 = "محمدعبداللهأحمدس" // 16 Arabic letters
+        assertEquals(15, UsernameUtils.characterCount(ar15))
+        assertEquals(ar15, UsernameUtils.sanitize(ar15))
+        assertEquals(15, UsernameUtils.characterCount(UsernameUtils.sanitize(ar16)))
+        assertEquals(ar15, UsernameUtils.sanitize(ar16))
+
+        val ti15 = "ሰላምታንበያኩዕሶእግሪሃም" // 15 Tigrigna/Ethiopic characters
+        val ti16 = "${ti15}ግ"
+        assertEquals(15, UsernameUtils.characterCount(ti15))
+        assertEquals(ti15, UsernameUtils.sanitize(ti15))
+        assertEquals(15, UsernameUtils.characterCount(UsernameUtils.sanitize(ti16)))
+        assertEquals(ti15, UsernameUtils.sanitize(ti16))
+
+        // 2. ViewModel + Compose UI clamping in PredictionsScreen
+        val predictionsVm = PredictionsViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                PredictionsScreen(viewModel = predictionsVm, onNavigateToStandings = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("predictions_username_input").performTextInput(ar16)
+        composeTestRule.waitForIdle()
+        assertEquals(ar15, predictionsVm.predictorIdentity.value)
+        composeTestRule.onNodeWithText("15/15 characters max").assertIsDisplayed()
+    }
+
+    @Test
+    fun standingsImport_supports4thAnd5thPlacePrizesAndPdfExport(): Unit = runBlocking {
+        val standingsVm = StandingsViewModel(app)
+        val adminResultsJson = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_STANDINGS_RESULTS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("matchweek", 11)
+            put("batchId", "mw11_top5_prizes")
+            put("leaderboard", JSONArray().apply {
+                listOf(
+                    Triple("Winner1", 15, 1000 to "1000 Nakfa (1st Place Share)"),
+                    Triple("Winner2", 12, 500 to "500 Nakfa (2nd Place Share)"),
+                    Triple("Winner3", 9, 250 to "250 Nakfa (3rd Place Share)"),
+                    Triple("Winner4", 6, 150 to "150 Nakfa (4th Place Share)"),
+                    Triple("Winner5", 3, 100 to "100 Nakfa (5th Place Share)")
+                ).forEachIndexed { idx, (name, pts, prizePair) ->
+                    put(JSONObject().apply {
+                        put("username", name)
+                        put("deviceId", "dev-$idx")
+                        put("points", pts)
+                        put("exact", 5 - idx)
+                        put("margin", 0)
+                        put("outcome", 0)
+                        put("prize", prizePair.second)
+                        put("prizeAmount", prizePair.first)
+                    })
+                }
+            })
+        }).toString()
+
+        standingsVm.processScannedAdminResultsQr(adminResultsJson)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getOverallLeaderboard().first().size == 5 } }
+
+        val entries = db.footballDao().getOverallLeaderboard().first()
+        val fourth = entries.first { it.username == "Winner4" }
+        val fifth = entries.first { it.username == "Winner5" }
+        assertEquals(150, fourth.prizeAmount)
+        assertTrue(fourth.prizeText.contains("4th Place"))
+        assertEquals(100, fifth.prizeAmount)
+        assertTrue(fifth.prizeText.contains("5th Place"))
+
+        val ranked = entries.mapIndexed { idx, e -> (idx + 1) to e }
+        val pdfUri = standingsVm.exportStandingsPdfUri(app, ranked)
+        assertNotNull(pdfUri)
     }
 }

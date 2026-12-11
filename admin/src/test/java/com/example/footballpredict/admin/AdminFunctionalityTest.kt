@@ -16,15 +16,22 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
 import androidx.test.core.app.ApplicationProvider
 import com.example.footballpredict.admin.activation.AdminActivationManager
 import com.example.footballpredict.admin.activation.AdminActivationScreen
 import com.example.footballpredict.admin.db.AdminDatabase
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminSettings
+import com.example.footballpredict.admin.scoring.PrizeCalculator
+import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
 import com.example.footballpredict.admin.util.PayloadSigner
+import com.example.footballpredict.admin.util.PdfGenerator
+import com.example.footballpredict.admin.util.UsernameUtils
 import com.example.footballpredict.admin.util.WifiDirectTransferHelper
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -305,7 +312,7 @@ class AdminFunctionalityTest {
         viewModel.parseAndSaveSmsPrediction("UNB GW12 Sam 2-1 1-0") { ok, msg -> wrongMwRes.complete(ok to msg) }
         waitUntil { wrongMwRes.isCompleted }
         assertFalse(wrongMwRes.await().first)
-        assertTrue(wrongMwRes.await().second.contains("GW 12"))
+        assertTrue(wrongMwRes.await().second.contains("Game #12"))
 
         val wrongCountRes = CompletableDeferred<Pair<Boolean, String>>()
         viewModel.parseAndSaveSmsPrediction("UNB GW11 Sam 2-1") { ok, msg -> wrongCountRes.complete(ok to msg) }
@@ -417,7 +424,8 @@ class AdminFunctionalityTest {
         waitUntil { viewModel.publishedFixtures.value.size == 1 }
         assertEquals(tomorrowDate, viewModel.publishedFixtures.value.first()["date"])
 
-        // Bottom Post Matches -> Edit toggle
+        // Bottom Post Matches -> Edit toggle (inside admin_fixtures_list LazyColumn)
+        composeTestRule.onNodeWithTag("admin_fixtures_list").performScrollToNode(hasTestTag("admin_post_edit_matches_button"))
         composeTestRule.onNodeWithTag("admin_post_edit_matches_button").assertTextContains("Post Matches")
         composeTestRule.onNodeWithTag("admin_post_edit_matches_button").performClick()
         composeTestRule.waitForIdle()
@@ -541,10 +549,12 @@ class AdminFunctionalityTest {
         composeTestRule.waitForIdle()
 
         waitUntil {
-            runBlocking(Dispatchers.IO) {
-                db.adminDao().getMatchResultsForMatchweek(11).first().any { it.fixtureId == 1101 && it.isCanceled }
-            }
+            viewModel.currentMatchResults.value.any { it.fixtureId == 1101 && it.isCanceled } &&
+                runBlocking(Dispatchers.IO) {
+                    db.adminDao().getMatchResultsForMatchweek(11).first().any { it.fixtureId == 1101 && it.isCanceled }
+                }
         }
+        composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithText("MATCH CANCELED (0 PTS)").assertIsDisplayed()
         composeTestRule.onNodeWithTag("admin_results_list").performScrollToNode(hasTestTag("admin_result_card_1102"))
@@ -793,6 +803,7 @@ class AdminFunctionalityTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("admin_fixtures_list").performScrollToNode(hasTestTag("admin_post_edit_matches_button"))
         composeTestRule.onNodeWithTag("admin_post_edit_matches_button").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_rearrange_delete_preds_dialog").assertIsDisplayed()
@@ -887,6 +898,322 @@ class AdminFunctionalityTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_scan_dialog").assertDoesNotExist()
+    }
+
+    @Test
+    fun adminMatchResultsUi_allowsEditingScoresAfterLockingAndFullTime() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        viewModel.updatePublishedFixtures(
+            listOf(
+                mapOf(
+                    "id" to 1101,
+                    "matchweek" to 11,
+                    "homeTeamName" to "Arsenal",
+                    "awayTeamName" to "Chelsea",
+                    "league" to "Premier League",
+                    "date" to "27 Nov 2026",
+                    "time" to "15:00"
+                )
+            )
+        )
+        val predDone = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("PickerOne", mapOf(1101 to (1 to 0))) { ok, _ ->
+            predDone.complete(ok)
+        }
+        waitUntil { predDone.isCompleted }
+        // Lock the game via All Picks sharing first
+        runBlocking { viewModel.generateAllPredictionsExportPayloadJson() }
+        waitUntil { viewModel.isMatchweekLocked.value }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = true,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Navigate to Results tab while locked -> results must remain editable (no "Resolved" / disabled lock)
+        composeTestRule.onNodeWithText("Results").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_result_card_1101").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("admin_result_home_1101_plus").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        waitUntil {
+            viewModel.currentMatchResults.value.firstOrNull { it.fixtureId == 1101 }?.homeScore == 1
+        }
+        composeTestRule.onNodeWithTag("admin_set_score_button_1101").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        waitUntil {
+            viewModel.currentMatchResults.value.firstOrNull { it.fixtureId == 1101 }?.isPending == false
+        }
+
+        // Even after setting Full-Time, steppers stay enabled so scores can be adjusted directly
+        composeTestRule.onNodeWithTag("admin_result_away_1101_plus").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        waitUntil {
+            viewModel.currentMatchResults.value.firstOrNull { it.fixtureId == 1101 }?.let {
+                it.homeScore == 1 && it.awayScore == 1 && !it.isPending
+            } == true
+        }
+    }
+
+    @Test
+    fun adminFixturesUi_clearAndNewAlwaysClearableWithWarningWhenPredictionsOrUnsavedStandingsExist() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        waitUntil { viewModel.publishedFixtures.value.size == 1 }
+        val fId = viewModel.publishedFixtures.value.first()["id"] as Int
+
+        val predDeferred = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("PredictorOne", mapOf(fId to (2 to 1))) { ok, _ ->
+            predDeferred.complete(ok)
+        }
+        waitUntil { predDeferred.isCompleted }
+
+        composeTestRule.setContent {
+            val preds by viewModel.allPredictions.collectAsState()
+            val results by viewModel.currentMatchResults.collectAsState()
+            MaterialTheme {
+                AdminFixturePublisherTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 11,
+                    allPredictions = preds,
+                    matchResults = results
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Tap Clear & New while matches are unfinished & predictions exist & standings PDF not saved
+        composeTestRule.onNodeWithTag("admin_clear_matchweek_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_clear_standings_pdf_warning_dialog").assertIsDisplayed()
+
+        // Confirm Clear Anyway -> confirm modal -> forceClear clears fixtures & predictions
+        composeTestRule.onNodeWithTag("admin_clear_anyway_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_clear_matchweek_confirm_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_clear_matchweek_confirm_yes").performClick()
+
+        waitUntil {
+            viewModel.publishedFixtures.value.isEmpty() &&
+                runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(11).first().isEmpty() }
+        }
+    }
+
+    @Test
+    fun usernameLimit_enforces15UnicodeCharactersAcrossAdminPredictSmsAndUi(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        waitUntil { viewModel.publishedFixtures.value.isNotEmpty() }
+        val fId = viewModel.publishedFixtures.value.first()["id"] as Int
+
+        // 1. Place Admin prediction with 20-char Tigrigna/Ethiopic name -> saved cleanly at 15 chars
+        val ti15 = "ሰላምታንበያኩዕሶእግሪሃም"
+        val ti20 = "${ti15}ግሪሃግሪ"
+        assertEquals(15, UsernameUtils.characterCount(ti15))
+        val adminDone = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction(ti20, mapOf(fId to (2 to 1))) { ok, _ -> adminDone.complete(ok) }
+        waitUntil { adminDone.isCompleted }
+        assertTrue(adminDone.await())
+
+        // 2. SMS import with >15 Arabic characters -> saved cleanly at 15 chars
+        val ar15 = "محمدعبداللهأحمد"
+        val ar18 = "${ar15}علي"
+        val smsDone = CompletableDeferred<Boolean>()
+        viewModel.parseAndSaveSmsPrediction("UNB GN11 $ar18 1-0") { ok, _ -> smsDone.complete(ok) }
+        waitUntil { smsDone.isCompleted }
+        assertTrue(smsDone.await())
+
+        val storedNames = db.adminDao().getPredictionsForMatchweek(11).first().map { it.username }
+        assertTrue(storedNames.contains(ti15))
+        assertTrue(storedNames.contains(ar15))
+
+        // 3. UI input in AdminSelfPredictTab clamps to 15 chars
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminSelfPredictTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 11,
+                    isMatchweekLocked = false,
+                    lockedAtTimestamp = null
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_username_input").performTextInput("ABCDEFGHIJKLMNOPQRST")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("15 / 15 characters max").assertIsDisplayed()
+    }
+
+    @Test
+    fun prizeCalculationAndPersistence_supports1stThrough5thWith1224TieSplittingAndOutcomeTieBreaker(): Unit = runBlocking {
+        // 1. Outcome tie-breaker must sort cleanly and group 1224 ties for 1st and 4th places
+        val rawRows = listOf(
+            LeaderboardRow("Bob", "d2", points = 12, exact = 2, margin = 1, outcome = 2, predictionRows = emptyList()),
+            LeaderboardRow("EveLowOut", "d6", points = 6, exact = 1, margin = 1, outcome = 0, predictionRows = emptyList()),
+            LeaderboardRow("Alice", "d1", points = 12, exact = 2, margin = 1, outcome = 2, predictionRows = emptyList()),
+            LeaderboardRow("DaveTie4B", "d5", points = 6, exact = 1, margin = 1, outcome = 1, predictionRows = emptyList()),
+            LeaderboardRow("Carol3rd", "d3", points = 9, exact = 2, margin = 0, outcome = 1, predictionRows = emptyList()),
+            LeaderboardRow("DaveTie4A", "d4", points = 6, exact = 1, margin = 1, outcome = 1, predictionRows = emptyList())
+        )
+        val ranked = PrizeCalculator.sortAndRankLeaderboard(rawRows)
+        assertEquals(1, ranked[0].first)
+        assertEquals(1, ranked[1].first)
+        assertEquals(3, ranked[2].first)
+        assertEquals("Carol3rd", ranked[2].second.username)
+        assertEquals(4, ranked[3].first)
+        assertEquals(4, ranked[4].first)
+        assertEquals(6, ranked[5].first)
+        assertEquals("EveLowOut", ranked[5].second.username)
+
+        val pools = PrizePools(first = 1000, second = 500, third = 250, fourth = 150, fifth = 100)
+        val shares = PrizeCalculator.computePrizeShares(ranked, pools)
+        assertEquals(500, shares[1]) // 1000 / 2
+        assertEquals(0, shares[2])   // #2 skipped under 1224
+        assertEquals(250, shares[3]) // full 3rd
+        assertEquals(75, shares[4])  // 150 / 2
+        assertEquals(0, shares[5])   // #5 skipped when 2 tie at #4
+
+        // 2. ViewModel + AdminSettings persistence + Sync JSON + PDF export with 1st-5th slots
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        waitUntil { viewModel.publishedFixtures.value.isNotEmpty() }
+        val fId = viewModel.publishedFixtures.value.first()["id"] as Int
+
+        listOf(
+            "P1_Exact" to (2 to 1),  // 3 pts
+            "P2_Margin" to (1 to 0), // 2 pts
+            "P3_OutA" to (3 to 0),   // 1 pt
+            "P4_OutB" to (4 to 0),   // 1 pt
+            "P5_Miss" to (0 to 2)    // 0 pts
+        ).forEach { (name, score) ->
+            val d = CompletableDeferred<Boolean>()
+            viewModel.placeAdminPrediction(name, mapOf(fId to score)) { ok, _ -> d.complete(ok) }
+            waitUntil { d.isCompleted }
+            assertTrue(d.await())
+        }
+
+        val calcDone = CompletableDeferred<Boolean>()
+        viewModel.saveResultsAndCalculateStandings(
+            listOf(AdminMatchResultEntity(fixtureId = fId, matchweek = 11, homeScore = 2, awayScore = 1, isPending = false))
+        ) { calcDone.complete(true) }
+        waitUntil { calcDone.isCompleted }
+
+        viewModel.setPrizes("1000", "500", "250", "150", "100")
+
+        // Verify persistence across a fresh AdminViewModel instance
+        val reloadedVm = AdminViewModel(app)
+        assertEquals("1000", reloadedVm.firstPrize.value)
+        assertEquals("500", reloadedVm.secondPrize.value)
+        assertEquals("250", reloadedVm.thirdPrize.value)
+        assertEquals("150", reloadedVm.fourthPrize.value)
+        assertEquals("100", reloadedVm.fifthPrize.value)
+
+        val payload = reloadedVm.generateGameweekSyncJsonPayload(requirePrizes = true)!!
+        val prizesObj = payload.getJSONObject("prizes")
+        assertTrue(prizesObj.getString("fourthPlacePool").contains("150 Nakfa"))
+        assertTrue(prizesObj.getString("fifthPlacePool").contains("100 Nakfa"))
+
+        val lb = payload.getJSONArray("leaderboard")
+        val rows = (0 until lb.length()).map { lb.getJSONObject(it) }
+        val p1 = rows.first { it.getString("username") == "P1_Exact" }
+        val p2 = rows.first { it.getString("username") == "P2_Margin" }
+        val p3 = rows.first { it.getString("username") == "P3_OutA" }
+        val p4 = rows.first { it.getString("username") == "P4_OutB" }
+        val p5 = rows.first { it.getString("username") == "P5_Miss" }
+        assertEquals(1000, p1.getInt("prizeAmount"))
+        assertEquals(500, p2.getInt("prizeAmount"))
+        assertEquals(125, p3.getInt("prizeAmount")) // #3 split 250 / 2
+        assertEquals(125, p4.getInt("prizeAmount")) // #3 split 250 / 2
+        assertEquals(100, p5.getInt("prizeAmount")) // #5 gets full 5th place 100 Nfk!
+
+        val pdfUri = PdfGenerator.generateStandingsPdf(
+            context = app,
+            matchweek = 11,
+            leaderboard = ranked,
+            firstPrize = "1000",
+            secondPrize = "500",
+            thirdPrize = "250",
+            fourthPrize = "150",
+            fifthPrize = "100"
+        )
+        assertNotNull(pdfUri)
+    }
+
+    @Test
+    fun adminStandingsAndFixturesUi_inputsAll5PrizesAndDragReordersCardsCleanly() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(11)
+        viewModel.updatePublishedFixtures(
+            listOf(
+                mapOf("id" to 1101, "matchweek" to 11, "homeTeamName" to "Arsenal", "awayTeamName" to "Chelsea", "league" to "Premier League", "date" to "22 Nov 2026", "time" to "15:00"),
+                mapOf("id" to 1102, "matchweek" to 11, "homeTeamName" to "Liverpool", "awayTeamName" to "Everton", "league" to "Premier League", "date" to "22 Nov 2026", "time" to "17:30"),
+                mapOf("id" to 1103, "matchweek" to 11, "homeTeamName" to "Man City", "awayTeamName" to "Spurs", "league" to "Premier League", "date" to "22 Nov 2026", "time" to "20:00")
+            )
+        )
+        waitUntil { viewModel.publishedFixtures.value.size == 3 }
+
+        val showStandings = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            val preds by viewModel.allPredictions.collectAsState()
+            val results by viewModel.currentMatchResults.collectAsState()
+            MaterialTheme {
+                if (!showStandings.value) {
+                    AdminFixturePublisherTab(
+                        viewModel = viewModel,
+                        selectedMatchweek = 11,
+                        allPredictions = preds,
+                        matchResults = results
+                    )
+                } else {
+                    AdminStandingsTab(
+                        viewModel = viewModel,
+                        selectedMatchweek = 11,
+                        allPredictions = preds,
+                        currentMatchResults = results
+                    )
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fixture_drag_handle_1101").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fixture_drag_handle_1101").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 520f, durationMillis = 450)
+        }
+        waitUntil(timeoutMs = 5000) {
+            viewModel.publishedFixtures.value.firstOrNull()?.get("id") != 1101
+        }
+        val newOrderIds = viewModel.publishedFixtures.value.map { it["id"] as Int }
+        assertNotEquals(listOf(1101, 1102, 1103), newOrderIds)
+        assertTrue(newOrderIds.containsAll(listOf(1101, 1102, 1103)))
+
+        // 2. Test AdminStandingsTab entering & saving all 5 prize places
+        showStandings.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_prize_1st_input").performScrollTo().performTextInput("1000")
+        composeTestRule.onNodeWithTag("admin_prize_2nd_input").performScrollTo().performTextInput("500")
+        composeTestRule.onNodeWithTag("admin_prize_3rd_input").performScrollTo().performTextInput("250")
+        composeTestRule.onNodeWithTag("admin_prize_4th_input").performScrollTo().performTextInput("150")
+        composeTestRule.onNodeWithTag("admin_prize_5th_input").performScrollTo().performTextInput("100")
+        composeTestRule.onNodeWithTag("admin_save_prizes_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_confirm_save_prizes_button").performClick()
+
+        waitUntil {
+            viewModel.firstPrize.value == "1000" &&
+                viewModel.fourthPrize.value == "150" &&
+                viewModel.fifthPrize.value == "100"
+        }
     }
 }
 

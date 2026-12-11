@@ -61,6 +61,7 @@ import coil.compose.AsyncImage
 import com.example.footballpredict.data.api.PremierLeagueApiRepository
 import com.example.footballpredict.data.db.LeaderboardEntity
 import com.example.footballpredict.data.scoring.ScoringCalculator
+import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -245,8 +246,8 @@ fun StandingsScreen(
                             }
                         }
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Official Leaderboard", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
-                            Text("Unbeaten Live Standings & Point Breakdowns", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(AppStrings.get("official_leaderboard"), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
+                            Text(AppStrings.format("standings_subtitle", activeMatchweek), fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
 
@@ -269,7 +270,7 @@ fun StandingsScreen(
                         ) {
                             Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("SCAN QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(AppStrings.get("scan_qr_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
 
                         // SCORES Button
@@ -284,7 +285,7 @@ fun StandingsScreen(
                         ) {
                             Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("SCORES", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(AppStrings.get("scores_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
 
                         // EXPORT / SHARE Button (Yellow/Gold)
@@ -304,7 +305,7 @@ fun StandingsScreen(
                         ) {
                             Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("EXPORT", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(AppStrings.get("export_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
 
@@ -320,8 +321,8 @@ fun StandingsScreen(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("1ST PLACE", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD700))
-                                Text("LEADER", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD700))
+                                Text(AppStrings.get("first_place"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD700))
+                                Text(AppStrings.get("leader_caps"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color(0xFFFFD700))
                                 Text(
                                     text = topLeader?.let { "@${it.username}" } ?: "---",
                                     fontWeight = FontWeight.Bold,
@@ -331,7 +332,7 @@ fun StandingsScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "${topLeader?.points ?: 0} PTS",
+                                    text = "${topLeader?.points ?: 0} ${AppStrings.get("pts_caps")}",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF00C853)
@@ -346,8 +347,8 @@ fun StandingsScreen(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("MATCHES", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                                Text("FINISHED", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Text(AppStrings.get("matches_caps"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                                Text(AppStrings.get("finished_caps"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
                                 Text(
                                     text = "$finishedMatchesCount / $totalMatchesCount",
                                     fontWeight = FontWeight.Bold,
@@ -356,7 +357,7 @@ fun StandingsScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = if (finishedMatchesCount == totalMatchesCount) "Completed" else "In Progress",
+                                    text = if (finishedMatchesCount == totalMatchesCount) AppStrings.get("completed") else AppStrings.get("in_progress"),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
@@ -371,8 +372,8 @@ fun StandingsScreen(
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
                         ) {
                             Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text("TOTAL", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
-                                Text("PREDICTORS", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+                                Text(AppStrings.get("total_caps"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
+                                Text(AppStrings.get("predictors_caps"), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.secondary)
                                 Text(
                                     text = "$totalPredictors",
                                     fontWeight = FontWeight.Bold,
@@ -381,7 +382,7 @@ fun StandingsScreen(
                                     maxLines = 1
                                 )
                                 Text(
-                                    text = "Avg: ${if (totalPredictors > 0) participantLeaderboard.sumOf { it.points } / totalPredictors else 0} pts",
+                                    text = AppStrings.format("avg_pts", if (totalPredictors > 0) participantLeaderboard.sumOf { it.points } / totalPredictors else 0),
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -412,11 +413,11 @@ fun StandingsScreen(
                                 }
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text("@${currentUsername.ifEmpty { "striker494" }}", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = MaterialTheme.colorScheme.onPrimaryContainer, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    Text("Total Points: ${userRankAndEntry?.second?.points ?: 0} PTS", fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
+                                    Text(AppStrings.format("total_points_val", userRankAndEntry?.second?.points ?: 0), fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f))
                                 }
                             }
                             Text(
-                                text = userRankAndEntry?.let { "Position: #${it.first}" } ?: "Position: Unranked",
+                                text = userRankAndEntry?.let { AppStrings.format("position_ranked", it.first) } ?: AppStrings.get("position_unranked"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.primary,
@@ -431,7 +432,7 @@ fun StandingsScreen(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = { searchQuery = it },
-                placeholder = { Text("Search predictor username...") },
+                placeholder = { Text(AppStrings.get("search_predictor_placeholder")) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 modifier = Modifier.fillMaxWidth(),
                 singleLine = true,
@@ -449,14 +450,14 @@ fun StandingsScreen(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "OFFICIAL LEADERBOARD",
+                    text = AppStrings.get("official_leaderboard_caps"),
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
                     letterSpacing = 1.sp
                 )
                 Text(
-                    text = "${rankedLeaderboard.size} ENTRIES",
+                    text = AppStrings.format("entries_count", rankedLeaderboard.size),
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.outline
@@ -471,7 +472,7 @@ fun StandingsScreen(
                     contentAlignment = Alignment.Center
                 ) {
                     Text(
-                        text = if (searchQuery.isNotBlank()) "No predictors found matching '@$searchQuery'." else "No leaderboard entries available.\nTap 'SCAN QR' above to import live results from Admin!",
+                        text = if (searchQuery.isNotBlank()) AppStrings.format("no_predictors_match", searchQuery) else AppStrings.get("no_leaderboard_entries"),
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(24.dp)
@@ -511,8 +512,21 @@ fun StandingsScreen(
                                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
+                                        val rankBadgeColor = when (rank) {
+                                            1 -> Color(0xFFFFD700)
+                                            2 -> Color(0xFFC0D0D0)
+                                            3 -> Color(0xFFCD7F32)
+                                            4 -> Color(0xFF10B981)
+                                            5 -> Color(0xFF38BDF8)
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
+                                        }
+                                        val rankTextColor = when (rank) {
+                                            1, 2, 5 -> Color.Black
+                                            3, 4 -> Color.White
+                                            else -> MaterialTheme.colorScheme.onSurface
+                                        }
                                         Surface(
-                                            color = if (rank == 1) Color(0xFFFFD700) else MaterialTheme.colorScheme.surfaceVariant,
+                                            color = rankBadgeColor,
                                             shape = CircleShape,
                                             modifier = Modifier.size(36.dp)
                                         ) {
@@ -521,14 +535,14 @@ fun StandingsScreen(
                                                     text = "$rank",
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 14.sp,
-                                                    color = if (rank == 1) Color.Black else MaterialTheme.colorScheme.onSurface
+                                                    color = rankTextColor
                                                 )
                                             }
                                         }
 
                                         Column(modifier = Modifier.weight(1f)) {
                                             Text(
-                                                text = "@${item.username}" + if (isYou) " (You)" else "",
+                                                text = "@${item.username}" + if (isYou) " ${AppStrings.get("you_suffix")}" else "",
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 15.sp,
                                                 color = if (isYou) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
@@ -540,13 +554,13 @@ fun StandingsScreen(
                                                 modifier = Modifier.padding(top = 2.dp)
                                             ) {
                                                 Surface(color = Color(0xFF00C853), shape = RoundedCornerShape(4.dp)) {
-                                                    Text("${item.exactScores} exact", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                                                    Text(AppStrings.format("exact_chip", item.exactScores), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                                                 }
                                                 Surface(color = Color(0xFF38BDF8), shape = RoundedCornerShape(4.dp)) {
-                                                    Text("${item.marginScores} margin", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                                                    Text(AppStrings.format("margin_chip", item.marginScores), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                                                 }
                                                 Surface(color = Color(0xFFF43F5E), shape = RoundedCornerShape(4.dp)) {
-                                                    Text("${item.outcomeScores} out", fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
+                                                    Text(AppStrings.format("out_chip", item.outcomeScores), fontSize = 9.sp, fontWeight = FontWeight.Bold, color = Color.White, modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp))
                                                 }
                                             }
                                             if (item.prizeText.isNotBlank() || item.prizeAmount > 0) {
@@ -573,7 +587,7 @@ fun StandingsScreen(
                                                 color = MaterialTheme.colorScheme.primary
                                             )
                                             Text(
-                                                text = "PTS",
+                                                text = AppStrings.get("pts_caps"),
                                                 fontSize = 9.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.outline
@@ -596,7 +610,7 @@ fun StandingsScreen(
                                             .padding(12.dp),
                                         verticalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
-                                        Text("Match Prediction Breakdown:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Text(AppStrings.get("match_pred_breakdown"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                         val userPredEntity = participantPredictions.firstOrNull {
                                             it.deviceId == item.deviceId && it.username.equals(item.username, ignoreCase = true)
                                         } ?: participantPredictions.firstOrNull {
@@ -645,12 +659,12 @@ fun StandingsScreen(
                                                 }
 
                                                 val label = when (accuracyType) {
-                                                    ScoringCalculator.AccuracyType.EXACT -> "Exact (3 Pts)"
-                                                    ScoringCalculator.AccuracyType.MARGIN -> "Margin (2 Pts)"
-                                                    ScoringCalculator.AccuracyType.OUTCOME -> "Outcome (1 Pt)"
-                                                    ScoringCalculator.AccuracyType.MISS -> "Miss (0 Pts)"
-                                                    ScoringCalculator.AccuracyType.CANCELED -> "Canceled (0 Pts)"
-                                                    null -> "Pending"
+                                                    ScoringCalculator.AccuracyType.EXACT -> AppStrings.get("exact_label")
+                                                    ScoringCalculator.AccuracyType.MARGIN -> AppStrings.get("margin_label")
+                                                    ScoringCalculator.AccuracyType.OUTCOME -> AppStrings.get("outcome_label")
+                                                    ScoringCalculator.AccuracyType.MISS -> AppStrings.get("miss_pts_label")
+                                                    ScoringCalculator.AccuracyType.CANCELED -> AppStrings.get("canceled_pts_label")
+                                                    null -> AppStrings.get("pending_label")
                                                 }
 
                                                 Surface(
@@ -671,7 +685,7 @@ fun StandingsScreen(
                                                 }
                                             }
                                         } else {
-                                            Text("No breakdown available.", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                                            Text(AppStrings.get("no_breakdown"), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                                         }
                                     }
                                 }
@@ -698,8 +712,8 @@ fun StandingsScreen(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column {
-                        Text("Scan Live Results", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                        Text("Point camera at Admin's Results & Leaderboard QR", fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
+                        Text(AppStrings.get("scan_live_results"), fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                        Text(AppStrings.get("scan_live_results_sub"), fontSize = 11.sp, color = MaterialTheme.colorScheme.outline)
                     }
                     TextButton(onClick = {
                         viewModel.resetScanCompletion()
@@ -735,7 +749,7 @@ fun StandingsScreen(
                     ) {
                         Text(
                             text = scanProgressText
-                                ?: "Point camera at Standings or All Picks QR — stays open until all frames are scanned.",
+                                ?: AppStrings.get("scan_standings_prompt"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -761,7 +775,7 @@ fun StandingsScreen(
                         ) {
                             Icon(Icons.Default.Image, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Gallery", fontSize = 11.sp)
+                            Text(AppStrings.get("gallery"), fontSize = 11.sp)
                         }
                         Button(
                             onClick = {
@@ -774,7 +788,7 @@ fun StandingsScreen(
                         ) {
                             Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                             Spacer(modifier = Modifier.width(4.dp))
-                            Text("Open File", fontSize = 11.sp)
+                            Text(AppStrings.get("open_file"), fontSize = 11.sp)
                         }
                     }
 
@@ -794,7 +808,7 @@ fun StandingsScreen(
                     ) {
                         Icon(Icons.Default.ContentPaste, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Paste Sync Payload", fontSize = 11.sp)
+                        Text(AppStrings.get("paste_sync_payload"), fontSize = 11.sp)
                     }
 
                     Button(
@@ -806,9 +820,9 @@ fun StandingsScreen(
                         shape = RoundedCornerShape(12.dp),
                         colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White)
                     ) {
-                        Icon(Icons.Default.Wifi, contentDescription = "Receive via Wi-Fi Direct", modifier = Modifier.size(16.dp))
+                        Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("receive_via_wifi"), modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Receive via Wi-Fi Direct", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                        Text(AppStrings.get("receive_via_wifi"), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             },
@@ -821,7 +835,7 @@ fun StandingsScreen(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(12.dp)
                 ) {
-                    Text("Close", fontWeight = FontWeight.Bold)
+                    Text(AppStrings.get("close"), fontWeight = FontWeight.Bold)
                 }
             }
         )
@@ -829,8 +843,8 @@ fun StandingsScreen(
 
     if (showWifiReceiveDialog) {
         WifiDirectReceiveDialog(
-            title = "Receive Results via Wi-Fi Direct",
-            subtitle = "Keep this screen open while the Admin sends live results & standings.",
+            title = AppStrings.get("receive_results_wifi_title"),
+            subtitle = AppStrings.get("receive_results_wifi_sub"),
             serviceLabel = "Unbeaten-Standings",
             onDismiss = { showWifiReceiveDialog = false },
             onDataReceived = { raw ->
@@ -844,7 +858,7 @@ fun StandingsScreen(
     if (showExportShareDialog) {
         AlertDialog(
             onDismissRequest = { showExportShareDialog = false },
-            title = { Text("Export & Share GW $activeMatchweek Standings", fontWeight = FontWeight.Bold, fontSize = 16.sp) },
+            title = { Text(AppStrings.format("export_share_standings_title", activeMatchweek), fontWeight = FontWeight.Bold, fontSize = 16.sp) },
             text = {
                 Column(
                     modifier = Modifier
@@ -873,7 +887,7 @@ fun StandingsScreen(
                     ) {
                         Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Export Standings PDF", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("export_standings_pdf"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
 
                     Button(
@@ -898,20 +912,20 @@ fun StandingsScreen(
                     ) {
                         Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Share Standings .fnc File", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        Text(AppStrings.get("share_standings_fnc"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     }
 
                     HorizontalDivider()
 
                     WifiDirectSendPanel(
                         payloadJson = standingsSharePayloadJson,
-                        transferLabel = "GW $activeMatchweek Standings"
+                        transferLabel = "${AppStrings.format("game_num_short", activeMatchweek)} ${AppStrings.get("standings")}"
                     )
                 }
             },
             confirmButton = {
                 TextButton(onClick = { showExportShareDialog = false }) {
-                    Text("Close")
+                    Text(AppStrings.get("close"))
                 }
             }
         )
@@ -963,9 +977,9 @@ fun StandingsScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column {
-                            Text("Enter Match Scores", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                            Text(AppStrings.get("enter_match_scores"), fontWeight = FontWeight.Bold, fontSize = 18.sp)
                             Text(
-                                "Enter match scores ($resolvedCount/${fixturesList.size} Resolved)",
+                                AppStrings.format("scores_resolved_count", resolvedCount, fixturesList.size),
                                 fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.outline
                             )
@@ -1008,7 +1022,7 @@ fun StandingsScreen(
                             ) {
                                 Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text("Mark All Full-Time", fontSize = 11.sp)
+                                Text(AppStrings.get("mark_all_fulltime"), fontSize = 11.sp)
                             }
                             OutlinedButton(
                                 onClick = {
@@ -1027,7 +1041,7 @@ fun StandingsScreen(
                                 shape = RoundedCornerShape(10.dp),
                                 contentPadding = PaddingValues(4.dp)
                             ) {
-                                Text("Reset All to Pending", fontSize = 11.sp)
+                                Text(AppStrings.get("reset_all_pending"), fontSize = 11.sp)
                             }
                         }
 
@@ -1036,7 +1050,7 @@ fun StandingsScreen(
                             shape = RoundedCornerShape(8.dp)
                         ) {
                             Text(
-                                text = "Standings calculate for Full-Time matches. Canceled matches award 0 points to every predictor; Pending fixtures are skipped.",
+                                text = AppStrings.get("scores_explanation"),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(10.dp)
@@ -1066,7 +1080,7 @@ fun StandingsScreen(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "MW ${fixture.matchweek} • ${fixture.homeTeamShort} vs ${fixture.awayTeamShort}",
+                                            "${AppStrings.format("game_num_short", fixture.matchweek)} • ${fixture.homeTeamShort} vs ${fixture.awayTeamShort}",
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.outline
@@ -1085,9 +1099,9 @@ fun StandingsScreen(
                                         ) {
                                             Text(
                                                 text = when {
-                                                    isCanceled -> "CANCELED (0 PTS)"
-                                                    isFullTime -> "FULL-TIME"
-                                                    else -> "PENDING"
+                                                    isCanceled -> AppStrings.get("canceled_status")
+                                                    isFullTime -> AppStrings.get("fulltime_status")
+                                                    else -> AppStrings.get("pending_status")
                                                 },
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
@@ -1110,7 +1124,7 @@ fun StandingsScreen(
                                             TeamLogo(teamName = fixture.homeTeamName, league = fixture.league, modifier = Modifier.size(28.dp))
                                             Text(fixture.homeTeamName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         }
-                                        Text("VS", fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 4.dp))
+                                        Text(AppStrings.get("vs_caps"), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 4.dp))
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -1165,7 +1179,7 @@ fun StandingsScreen(
                                         border = BorderStroke(1.dp, Color(0xFFF59E0B))
                                     ) {
                                         Text(
-                                            text = if (isCanceled) "Match Canceled (0 Pts) ✓" else "Match Canceled",
+                                            text = if (isCanceled) AppStrings.get("match_canceled_checked") else AppStrings.get("match_canceled_btn"),
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 12.sp
                                         )
@@ -1192,7 +1206,7 @@ fun StandingsScreen(
                     ) {
                         Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Calculate Standings", fontWeight = FontWeight.Bold)
+                        Text(AppStrings.get("calculate_standings"), fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -1274,7 +1288,7 @@ fun StandingsQrScanner(
                                             val now = System.currentTimeMillis()
                                             for (barcode in barcodes) {
                                                 barcode.rawValue?.let { raw ->
-                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 250L) {
                                                         lastScannedRaw = raw
                                                         lastScannedAtMs = now
                                                         onQrScanned(raw)
@@ -1314,7 +1328,7 @@ fun StandingsQrScanner(
             modifier = Modifier.fillMaxSize(),
             contentAlignment = Alignment.Center
         ) {
-            Text("Camera Permission Required", color = Color.White)
+            Text(AppStrings.get("camera_permission_required"), color = Color.White)
         }
     }
 }

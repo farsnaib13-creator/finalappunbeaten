@@ -62,6 +62,7 @@ import com.example.footballpredict.data.db.FixtureWithTeams
 import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
+import com.example.footballpredict.util.UsernameUtils
 import coil.compose.AsyncImage
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -319,12 +320,23 @@ fun PredictionsScreen(
                                 value = usernameInput,
                                 onValueChange = {
                                     if (!isInputLocked) {
-                                        usernameInput = it
-                                        viewModel.updatePredictorIdentity(it)
+                                        val clamped = UsernameUtils.limitInput(it)
+                                        usernameInput = clamped
+                                        viewModel.updatePredictorIdentity(clamped)
                                     }
                                 },
                                 enabled = !isInputLocked,
                                 label = { Text(AppStrings.get("username_label")) },
+                                supportingText = {
+                                    Text(
+                                        text = AppStrings.format(
+                                            "username_max_chars_counter",
+                                            UsernameUtils.characterCount(usernameInput),
+                                            UsernameUtils.MAX_USERNAME_CHARS
+                                        ),
+                                        fontSize = 11.sp
+                                    )
+                                },
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .testTag("predictions_username_input"),
@@ -862,7 +874,7 @@ fun PredictionTransferModal(
     LaunchedEffect(isPlaying, animatedBitmaps, selectedTab) {
         if (selectedTab == 0 && isPlaying && animatedBitmaps.size > 1) {
             while (true) {
-                delay(1200L)
+                delay(750L)
                 currentFrameIndex = (currentFrameIndex + 1) % animatedBitmaps.size
             }
         }
@@ -1155,7 +1167,7 @@ fun PredictionTransferModal(
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "⏱ 1.2s",
+                                    text = "⏱ 0.75s",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
                                     color = Color(0xFF38BDF8),
@@ -1283,7 +1295,7 @@ fun AndroidCameraScannerView(
                                             val now = System.currentTimeMillis()
                                             for (barcode in barcodes) {
                                                 barcode.rawValue?.let { raw ->
-                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 400L) {
+                                                    if (raw != lastScannedRaw || now - lastScannedAtMs >= 250L) {
                                                         lastScannedRaw = raw
                                                         lastScannedAtMs = now
                                                         onQrScanned(raw)

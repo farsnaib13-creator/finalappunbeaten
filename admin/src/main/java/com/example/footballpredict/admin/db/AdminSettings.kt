@@ -42,7 +42,12 @@ object AdminSettings {
         val isAllPicksShared: Boolean = false,
         val isFixturesPosted: Boolean = false,
         val isStandingsCalculated: Boolean = false,
-        val isStandingsPdfSaved: Boolean = false
+        val isStandingsPdfSaved: Boolean = false,
+        val firstPrize: String = "",
+        val secondPrize: String = "",
+        val thirdPrize: String = "",
+        val fourthPrize: String = "",
+        val fifthPrize: String = ""
     )
 
     private val mwStates = mutableMapOf<Int, MatchweekState>()
@@ -74,6 +79,21 @@ object AdminSettings {
     private val _isStandingsPdfSaved = MutableStateFlow(false)
     val isStandingsPdfSaved: StateFlow<Boolean> = _isStandingsPdfSaved.asStateFlow()
 
+    private val _firstPrize = MutableStateFlow("")
+    val firstPrize: StateFlow<String> = _firstPrize.asStateFlow()
+
+    private val _secondPrize = MutableStateFlow("")
+    val secondPrize: StateFlow<String> = _secondPrize.asStateFlow()
+
+    private val _thirdPrize = MutableStateFlow("")
+    val thirdPrize: StateFlow<String> = _thirdPrize.asStateFlow()
+
+    private val _fourthPrize = MutableStateFlow("")
+    val fourthPrize: StateFlow<String> = _fourthPrize.asStateFlow()
+
+    private val _fifthPrize = MutableStateFlow("")
+    val fifthPrize: StateFlow<String> = _fifthPrize.asStateFlow()
+
     private val _hasFallbackPasscode = MutableStateFlow(false)
     val hasFallbackPasscode: StateFlow<Boolean> = _hasFallbackPasscode.asStateFlow()
 
@@ -97,6 +117,11 @@ object AdminSettings {
         _isFixturesPosted.value = state.isFixturesPosted
         _isStandingsCalculated.value = state.isStandingsCalculated
         _isStandingsPdfSaved.value = state.isStandingsPdfSaved
+        _firstPrize.value = state.firstPrize
+        _secondPrize.value = state.secondPrize
+        _thirdPrize.value = state.thirdPrize
+        _fourthPrize.value = state.fourthPrize
+        _fifthPrize.value = state.fifthPrize
     }
 
     @Synchronized
@@ -111,6 +136,11 @@ object AdminSettings {
                 put("isFixturesPosted", st.isFixturesPosted)
                 put("isStandingsCalculated", st.isStandingsCalculated)
                 put("isStandingsPdfSaved", st.isStandingsPdfSaved)
+                put("firstPrize", st.firstPrize)
+                put("secondPrize", st.secondPrize)
+                put("thirdPrize", st.thirdPrize)
+                put("fourthPrize", st.fourthPrize)
+                put("fifthPrize", st.fifthPrize)
             })
         }
         return root.toString()
@@ -134,7 +164,12 @@ object AdminSettings {
                     isAllPicksShared = obj.optBoolean("isAllPicksShared", false),
                     isFixturesPosted = obj.optBoolean("isFixturesPosted", false),
                     isStandingsCalculated = obj.optBoolean("isStandingsCalculated", false),
-                    isStandingsPdfSaved = obj.optBoolean("isStandingsPdfSaved", false)
+                    isStandingsPdfSaved = obj.optBoolean("isStandingsPdfSaved", false),
+                    firstPrize = obj.optString("firstPrize", ""),
+                    secondPrize = obj.optString("secondPrize", ""),
+                    thirdPrize = obj.optString("thirdPrize", ""),
+                    fourthPrize = obj.optString("fourthPrize", ""),
+                    fifthPrize = obj.optString("fifthPrize", "")
                 )
             }
         }
@@ -250,6 +285,41 @@ object AdminSettings {
     }
 
     @Synchronized
+    fun setPrizes(
+        first: String,
+        second: String,
+        third: String,
+        fourth: String = "",
+        fifth: String = "",
+        matchweek: Int = _selectedMatchweek.value
+    ) {
+        val p1 = first.filter { it.isDigit() }
+        val p2 = second.filter { it.isDigit() }
+        val p3 = third.filter { it.isDigit() }
+        val p4 = fourth.filter { it.isDigit() }
+        val p5 = fifth.filter { it.isDigit() }
+        val current = getOrCreateMwState(matchweek)
+        mwStates[matchweek] = current.copy(
+            firstPrize = p1,
+            secondPrize = p2,
+            thirdPrize = p3,
+            fourthPrize = p4,
+            fifthPrize = p5
+        )
+        if (_selectedMatchweek.value == matchweek) {
+            _firstPrize.value = p1
+            _secondPrize.value = p2
+            _thirdPrize.value = p3
+            _fourthPrize.value = p4
+            _fifthPrize.value = p5
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
     fun bumpBatchId(matchweek: Int = _selectedMatchweek.value) {
         val current = getOrCreateMwState(matchweek)
         if (current.isLocked) return
@@ -313,16 +383,15 @@ object AdminSettings {
             isAllPicksShared = false,
             isFixturesPosted = false,
             isStandingsCalculated = false,
-            isStandingsPdfSaved = false
+            isStandingsPdfSaved = false,
+            firstPrize = "",
+            secondPrize = "",
+            thirdPrize = "",
+            fourthPrize = "",
+            fifthPrize = ""
         )
         if (_selectedMatchweek.value == matchweek) {
-            _currentBatchId.value = newBatchId
-            _isMatchweekLocked.value = false
-            _lockedAtTimestamp.value = null
-            _isAllPicksShared.value = false
-            _isFixturesPosted.value = false
-            _isStandingsCalculated.value = false
-            _isStandingsPdfSaved.value = false
+            applyStateFlowsForMw(matchweek)
         }
         val statesJson = serializeMwStates()
         persist { prefs ->
@@ -349,16 +418,15 @@ object AdminSettings {
             isAllPicksShared = false,
             isFixturesPosted = false,
             isStandingsCalculated = false,
-            isStandingsPdfSaved = false
+            isStandingsPdfSaved = false,
+            firstPrize = "",
+            secondPrize = "",
+            thirdPrize = "",
+            fourthPrize = "",
+            fifthPrize = ""
         )
         _selectedMatchweek.value = nextMatchweek
-        _currentBatchId.value = newBatchId
-        _isMatchweekLocked.value = false
-        _lockedAtTimestamp.value = null
-        _isAllPicksShared.value = false
-        _isFixturesPosted.value = false
-        _isStandingsCalculated.value = false
-        _isStandingsPdfSaved.value = false
+        applyStateFlowsForMw(nextMatchweek)
         val statesJson = serializeMwStates()
         persist { prefs ->
             prefs[KEY_MATCHWEEK] = nextMatchweek
@@ -394,14 +462,8 @@ object AdminSettings {
     fun resetForTesting() {
         mwStates.clear()
         _selectedMatchweek.value = 11
-        _currentBatchId.value = "mw_11_init"
         mwStates[11] = MatchweekState(batchId = "mw_11_init")
-        _isMatchweekLocked.value = false
-        _lockedAtTimestamp.value = null
-        _isAllPicksShared.value = false
-        _isFixturesPosted.value = false
-        _isStandingsCalculated.value = false
-        _isStandingsPdfSaved.value = false
+        applyStateFlowsForMw(11)
         storedPasscodeHash = null
         _hasFallbackPasscode.value = false
         appContext?.let { ctx ->
