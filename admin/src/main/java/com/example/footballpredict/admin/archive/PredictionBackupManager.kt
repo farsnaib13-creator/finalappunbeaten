@@ -346,6 +346,27 @@ object PredictionBackupManager {
                 }
             }
 
+        // 2b. Legacy auto-saved admin_predictions.fnc from older Admin versions (external & internal app files)
+        listOfNotNull(
+            context.getExternalFilesDir(null)?.let { File(it, "admin_predictions.fnc") },
+            File(context.filesDir, "admin_predictions.fnc")
+        ).filter { it.exists() && it.isFile }.forEach { legacyFile ->
+            runCatching {
+                val json = FncFileCodec.readFncFile(legacyFile)
+                val summary = parseSummaryFromJson(
+                    json = json,
+                    id = legacyFile.absolutePath,
+                    fileName = legacyFile.name,
+                    filePath = legacyFile.absolutePath,
+                    contentUri = null,
+                    sourceLabel = "Legacy Saved Data",
+                    currentFingerprint = currentFp,
+                    currentMatchweek = currentMatchweek
+                )
+                addIfUnique(summary)
+            }
+        }
+
         // 3. Shared Documents/UnbeatenAdminBackups (survives app reinstalls on Android 10+)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             runCatching {
@@ -409,17 +430,47 @@ object PredictionBackupManager {
         currentMatchweek: Int
     ): PredictionBackupSummary? {
         val type = json.optString("type", "")
-        if (type != BACKUP_TYPE && type != "FP_ALL_PICKS_EXPORT") return null
+        val isLegacyPredictionsFile = type.isBlank() && json.has("predictions")
+        val isSupportedType = type == BACKUP_TYPE ||
+            type == "FP_ALL_PICKS_EXPORT" ||
+            type == "FP_STANDINGS_RESULTS_EXPORT" ||
+            type == "FP_GAMEWEEK_ARCHIVE" ||
+            isLegacyPredictionsFile
+        if (!isSupportedType) return null
 
-        val mw = json.optInt("matchweek", currentMatchweek)
-        val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
-        val predsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
+        val allPredsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
+        if (allPredsArr.length() == 0) return null
+
+        val mw = if (json.has("matchweek")) {
+            json.optInt("matchweek", currentMatchweek)
+        } else {
+            val matchingCurrent = (0 until allPredsArr.length()).any {
+                allPredsArr.optJSONObject(it)?.optInt("matchweek", -1) == currentMatchweek
+            }
+            if (matchingCurrent) currentMatchweek
+            else allPredsArr.optJSONObject(0)?.optInt("matchweek", currentMatchweek) ?: currentMatchweek
+        }
+
+        val predsArr = if (isLegacyPredictionsFile) {
+            JSONArray().apply {
+                for (i in 0 until allPredsArr.length()) {
+                    val obj = allPredsArr.optJSONObject(i) ?: continue
+                    if (obj.optInt("matchweek", mw) == mw) put(obj)
+                }
+            }
+        } else {
+            allPredsArr
+        }
         if (predsArr.length() == 0) return null
 
+        val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
         val fp = json.optString("fixturesFingerprint", "").ifBlank {
             computeFixturesFingerprintFromJson(fixturesArr)
         }
-        val ts = json.optLong("backupTimestamp", json.optLong("exportedAt", System.currentTimeMillis()))
+        val ts = json.optLong(
+            "backupTimestamp",
+            json.optLong("exportedAt", json.optLong("archivedAt", System.currentTimeMillis()))
+        )
 
         val fixtureLabels = mutableListOf<String>()
         for (i in 0 until fixturesArr.length()) {
@@ -507,8 +558,18 @@ object PredictionBackupManager {
         restoreFixturesIfDifferent: Boolean = true
     ): RestoreBackupResult = withContext(Dispatchers.IO) {
         try {
-            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-            if (raw.isNullOrBlank()) {
+            val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            if (bytes == null || bytes.isEmpty()) {
+                return@withContext RestoreBackupResult(false, "Selected backup file is empty or unreadable.")
+            }
+            val raw = if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                java.util.zip.GZIPInputStream(bytes.inputStream())
+                    .bufferedReader(Charsets.UTF_8)
+                    .use { it.readText() }
+            } else {
+                String(bytes, Charsets.UTF_8)
+            }
+            if (raw.isBlank()) {
                 return@withContext RestoreBackupResult(false, "Selected backup file is empty or unreadable.")
             }
             val json = FncFileCodec.decodeFncString(raw)
@@ -527,21 +588,50 @@ object PredictionBackupManager {
     ): RestoreBackupResult = withContext(Dispatchers.IO) {
         try {
             val type = json.optString("type", "")
-            if (type != BACKUP_TYPE && type != "FP_ALL_PICKS_EXPORT") {
-                return@withContext RestoreBackupResult(false, "File is not a valid Admin prediction backup or All Picks file.")
+            val isLegacyPredictionsFile = type.isBlank() && json.has("predictions")
+            val isSupported = type == BACKUP_TYPE ||
+                type == "FP_ALL_PICKS_EXPORT" ||
+                type == "FP_STANDINGS_RESULTS_EXPORT" ||
+                type == "FP_GAMEWEEK_ARCHIVE" ||
+                isLegacyPredictionsFile
+            if (!isSupported) {
+                return@withContext RestoreBackupResult(false, "File is not a valid Admin prediction backup, archive, or export file.")
             }
 
             if (json.has(PayloadSigner.SIGNATURE_FIELD) && !PayloadSigner.verifyAdminPayload(json)) {
                 return@withContext RestoreBackupResult(false, "Backup signature verification failed (file may be tampered).")
             }
 
-            val backupMw = json.optInt("matchweek", AdminSettings.selectedMatchweek.value).coerceAtLeast(1)
+            val allPredsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
+            if (allPredsArr.length() == 0) {
+                return@withContext RestoreBackupResult(false, "Backup contains no predictions to restore.")
+            }
+
+            val currentSelectedMw = AdminSettings.selectedMatchweek.value
+            val backupMw = if (json.has("matchweek")) {
+                json.optInt("matchweek", currentSelectedMw).coerceAtLeast(1)
+            } else {
+                val hasCurrent = (0 until allPredsArr.length()).any {
+                    allPredsArr.optJSONObject(it)?.optInt("matchweek", -1) == currentSelectedMw
+                }
+                if (hasCurrent) currentSelectedMw
+                else (allPredsArr.optJSONObject(0)?.optInt("matchweek", currentSelectedMw) ?: currentSelectedMw).coerceAtLeast(1)
+            }
             val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
-            val predsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
+            val predsArr = if (isLegacyPredictionsFile) {
+                JSONArray().apply {
+                    for (i in 0 until allPredsArr.length()) {
+                        val obj = allPredsArr.optJSONObject(i) ?: continue
+                        if (obj.optInt("matchweek", backupMw) == backupMw) put(obj)
+                    }
+                }
+            } else {
+                allPredsArr
+            }
             val resultsArr = json.optJSONArray("results") ?: JSONArray()
 
             if (predsArr.length() == 0) {
-                return@withContext RestoreBackupResult(false, "Backup contains no predictions to restore.")
+                return@withContext RestoreBackupResult(false, "Backup contains no predictions to restore for Game #$backupMw.")
             }
 
             val backupFixtures = mutableListOf<AdminFixtureEntity>()

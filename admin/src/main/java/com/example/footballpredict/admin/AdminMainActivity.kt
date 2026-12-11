@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.ClearAll
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
@@ -72,6 +73,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Star
@@ -230,6 +232,7 @@ fun AdminAppContent(
     val allPredictions by viewModel.allPredictions.collectAsState()
     val currentMatchResults by viewModel.currentMatchResults.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
+    val duplicateWarningMessage by viewModel.duplicateWarningMessage.collectAsState()
     val resultsQrBitmap by viewModel.resultsQrBitmap.collectAsState()
     val isMatchweekLocked by viewModel.isMatchweekLocked.collectAsState()
     val lockedAtTimestamp by viewModel.lockedAtTimestamp.collectAsState()
@@ -970,7 +973,11 @@ fun AdminAppContent(
                                 "Enter your device password/PIN to lock Game #$selectedMatchweek predictions permanently."
                             )
                             if (credentialIntent != null) {
-                                deviceCredentialLauncher.launch(credentialIntent)
+                                runCatching {
+                                    deviceCredentialLauncher.launch(credentialIntent)
+                                }.onFailure {
+                                    showFallbackPasswordDialog = true
+                                }
                             } else {
                                 showFallbackPasswordDialog = true
                             }
@@ -1278,6 +1285,46 @@ fun AdminAppContent(
         )
     }
 
+    duplicateWarningMessage?.let { dupMsg ->
+        AlertDialog(
+            onDismissRequest = { viewModel.clearDuplicateWarning() },
+            modifier = Modifier.testTag("admin_duplicate_warning_dialog"),
+            icon = {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = "Duplicate prediction warning",
+                    tint = Color(0xFFF59E0B),
+                    modifier = Modifier.size(32.dp)
+                )
+            },
+            title = {
+                Text(
+                    text = "Duplicate Prediction Blocked",
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.error
+                )
+            },
+            text = {
+                Text(
+                    text = dupMsg,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = { viewModel.clearDuplicateWarning() },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_duplicate_warning_dismiss"),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("OK", fontWeight = FontWeight.Bold)
+                }
+            }
+        )
+    }
+
     if (showSmsImportDialog) {
         var smsTextInput by remember { mutableStateOf("") }
         var smsErrorText by remember { mutableStateOf<String?>(null) }
@@ -1402,7 +1449,8 @@ fun AdminStandingsTab(
     val matchResultsMap = remember(currentMatchResults) {
         currentMatchResults.filter { !it.isPending }.associateBy { it.fixtureId }
     }
-    var expandedUserIndex by remember { mutableStateOf<Int?>(null) }
+    var expandedUserKey by remember { mutableStateOf<String?>(null) }
+    var searchQuery by remember { mutableStateOf("") }
 
     val firstPrize by viewModel.firstPrize.collectAsState()
     val secondPrize by viewModel.secondPrize.collectAsState()
@@ -1484,14 +1532,14 @@ fun AdminStandingsTab(
                     }
 
                     val label = when (accuracyType) {
-                        ScoringCalculator.AccuracyType.EXACT -> "Exact (3 Pts)"
-                        ScoringCalculator.AccuracyType.MARGIN -> "Margin (2 Pts)"
-                        ScoringCalculator.AccuracyType.OUTCOME -> "Outcome (1 Pt)"
-                        ScoringCalculator.AccuracyType.MISS -> "Miss (0 Pts)"
-                        ScoringCalculator.AccuracyType.CANCELED -> "Canceled (0 Pts)"
+                        ScoringCalculator.AccuracyType.EXACT -> "Exact +3"
+                        ScoringCalculator.AccuracyType.MARGIN -> "Margin +2"
+                        ScoringCalculator.AccuracyType.OUTCOME -> "Outcome +1"
+                        ScoringCalculator.AccuracyType.MISS -> "Miss 0"
+                        ScoringCalculator.AccuracyType.CANCELED -> "Canceled"
                         null -> "Pending"
                     }
-                    predRows.add(Triple("$home  $pHome - $pAway  $away", label, accuracyType))
+                    predRows.add(Triple("$home|$pHome-$pAway|$away", label, accuracyType))
                 }
 
                 list.add(
@@ -1527,6 +1575,22 @@ fun AdminStandingsTab(
 
     val topFive = remember(rankedLeaderboard) {
         rankedLeaderboard.filter { entry -> entry.first <= 5 }
+    }
+
+    val filteredLeaderboard = remember(rankedLeaderboard, searchQuery, sharesByRank) {
+        val q = searchQuery.trim()
+        if (q.isBlank()) {
+            rankedLeaderboard
+        } else {
+            val qNoPrefix = q.removePrefix("#").removePrefix("@")
+            rankedLeaderboard.filter { (rank, row) ->
+                row.username.contains(qNoPrefix, ignoreCase = true) ||
+                    "#$rank".equals(q, ignoreCase = true) ||
+                    rank.toString() == qNoPrefix ||
+                    "${row.points} pts".contains(q, ignoreCase = true) ||
+                    (sharesByRank[rank]?.takeIf { it > 0 }?.let { "$it nfk".contains(q, ignoreCase = true) } == true)
+            }
+        }
     }
 
     Scaffold(
@@ -1801,7 +1865,48 @@ fun AdminStandingsTab(
                     }
                 }
             } else {
-                if (topFive.isNotEmpty()) {
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search standings by username or rank (#1)...") },
+                        leadingIcon = {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Search standings"
+                            )
+                        },
+                        trailingIcon = {
+                            if (searchQuery.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.testTag("admin_standings_search_clear")
+                                ) {
+                                    Icon(Icons.Default.Close, contentDescription = "Clear search")
+                                }
+                            }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(14.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_standings_search_input")
+                    )
+                }
+
+                if (searchQuery.isNotBlank()) {
+                    item {
+                        Text(
+                            text = "Showing ${filteredLeaderboard.size} of ${rankedLeaderboard.size} participants",
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("admin_standings_search_count")
+                        )
+                    }
+                }
+
+                if (topFive.isNotEmpty() && searchQuery.isBlank()) {
                     item {
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -1841,16 +1946,40 @@ fun AdminStandingsTab(
                     }
                 }
 
-                itemsIndexed(rankedLeaderboard) { index, pair ->
+                if (filteredLeaderboard.isEmpty()) {
+                    item {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 120.dp)
+                                .testTag("admin_standings_search_empty"),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "No participants match \"$searchQuery\".",
+                                textAlign = TextAlign.Center,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(16.dp)
+                            )
+                        }
+                    }
+                }
+
+                items(
+                    items = filteredLeaderboard,
+                    key = { pair -> "${pair.first}_${pair.second.deviceId}_${pair.second.username}" }
+                ) { pair ->
                     val rank = pair.first
                     val item = pair.second
-                    val isExpanded = expandedUserIndex == index
+                    val rowKey = "${item.deviceId}_${item.username}"
+                    val isExpanded = expandedUserKey == rowKey
 
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .testTag("admin_standings_row_${item.username}")
                             .clickable {
-                                expandedUserIndex = if (isExpanded) null else index
+                                expandedUserKey = if (isExpanded) null else rowKey
                             },
                         shape = RoundedCornerShape(16.dp),
                         colors = CardDefaults.cardColors(
@@ -1869,15 +1998,20 @@ fun AdminStandingsTab(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
                                     Text(
                                         text = "#$rank",
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 16.sp,
                                         color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
                                         modifier = Modifier.width(36.dp)
                                     )
-                                    Column {
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1886,7 +2020,10 @@ fun AdminStandingsTab(
                                                 text = item.username,
                                                 fontWeight = FontWeight.Bold,
                                                 fontSize = 15.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
                                             )
                                             if (item.isDuplicateUsername) {
                                                 Surface(
@@ -1898,6 +2035,8 @@ fun AdminStandingsTab(
                                                         fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = Color.White,
+                                                        maxLines = 1,
+                                                        softWrap = false,
                                                         modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
                                                     )
                                                 }
@@ -1908,10 +2047,14 @@ fun AdminStandingsTab(
                                             text = if (share > 0) "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome} • Prize: $share Nfk" else "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome}",
                                             fontSize = 10.sp,
                                             color = if (share > 0) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = if (share > 0) FontWeight.Bold else FontWeight.Normal
+                                            fontWeight = if (share > 0) FontWeight.Bold else FontWeight.Normal,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
+
+                                Spacer(modifier = Modifier.width(8.dp))
 
                                 Row(verticalAlignment = Alignment.CenterVertically) {
                                     Surface(
@@ -1946,7 +2089,7 @@ fun AdminStandingsTab(
                                     Text("Match Predictions & Color-Coded Accuracy:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     Spacer(modifier = Modifier.height(2.dp))
 
-                                    item.predictionRows.forEach { triple ->
+                                    item.predictionRows.forEachIndexed { idx, triple ->
                                         val predText = triple.first
                                         val label = triple.second
                                         val accuracyType = triple.third
@@ -1965,30 +2108,91 @@ fun AdminStandingsTab(
                                             else -> Color.White
                                         }
 
+                                        val pillBg = when (accuracyType) {
+                                            ScoringCalculator.AccuracyType.OUTCOME -> Color.Black.copy(alpha = 0.14f)
+                                            null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
+                                            else -> Color.Black.copy(alpha = 0.22f)
+                                        }
+
+                                        val parts = predText.split("|")
+
                                         Surface(
                                             color = badgeColor,
                                             shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.fillMaxWidth()
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .testTag("admin_standings_pred_row_${item.username}_$idx")
                                         ) {
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
-                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                    .padding(horizontal = 8.dp, vertical = 7.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                                 verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Text(
-                                                    text = predText,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    color = textColor
-                                                )
-                                                Text(
-                                                    text = label,
-                                                    fontSize = 10.sp,
-                                                    fontWeight = FontWeight.Bold,
-                                                    color = textColor
-                                                )
+                                                if (parts.size == 3) {
+                                                    Text(
+                                                        text = parts[0],
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp,
+                                                        color = textColor,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        textAlign = TextAlign.End,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Surface(
+                                                        color = pillBg,
+                                                        shape = RoundedCornerShape(6.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = parts[1],
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            fontSize = 11.sp,
+                                                            color = textColor,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = parts[2],
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp,
+                                                        color = textColor,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        textAlign = TextAlign.Start,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                } else {
+                                                    Text(
+                                                        text = predText,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        fontSize = 11.sp,
+                                                        color = textColor,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                }
+                                                Surface(
+                                                    color = pillBg,
+                                                    shape = RoundedCornerShape(6.dp)
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 10.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = textColor,
+                                                        maxLines = 1,
+                                                        softWrap = false,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
                                             }
                                         }
                                     }
@@ -4355,10 +4559,24 @@ fun AdminSelfPredictTab(
     lockedAtTimestamp: Long?
 ) {
     val publishedFixtures by viewModel.publishedFixtures.collectAsState()
+    val allPredictions by viewModel.allPredictions.collectAsState()
     var username by remember { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var successMsg by remember { mutableStateOf<String?>(null) }
     var resetCounter by remember { mutableStateOf(0) }
+    val sanitizedUsername = remember(username) { UsernameUtils.sanitize(username) }
+    val existingDuplicateName = remember(sanitizedUsername, allPredictions) {
+        if (sanitizedUsername.isBlank()) {
+            null
+        } else {
+            allPredictions.firstOrNull { existing ->
+                existing.username.equals(sanitizedUsername, ignoreCase = true) ||
+                    existing.baseUsername.equals(sanitizedUsername, ignoreCase = true) ||
+                    existing.username.substringBefore("#").equals(sanitizedUsername, ignoreCase = true)
+            }?.username
+        }
+    }
+    val isDuplicateUsername = existingDuplicateName != null
     var scoreMap by remember(selectedMatchweek, publishedFixtures, resetCounter) {
         mutableStateOf(
             publishedFixtures.mapIndexed { idx, f ->
@@ -4425,10 +4643,30 @@ fun AdminSelfPredictTab(
                 successMsg = null
             },
             enabled = !isMatchweekLocked,
+            isError = isDuplicateUsername,
             label = { Text("Unique Participant Username") },
             placeholder = { Text("Enter username (e.g. CoachSam)") },
+            trailingIcon = {
+                if (isDuplicateUsername) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = "Duplicate username",
+                        tint = MaterialTheme.colorScheme.error
+                    )
+                }
+            },
             supportingText = {
-                Text("${UsernameUtils.characterCount(username)} / ${UsernameUtils.MAX_USERNAME_CHARS} characters max", fontSize = 11.sp)
+                if (isDuplicateUsername) {
+                    Text(
+                        text = "Username '@$existingDuplicateName' already exists for Game #$selectedMatchweek!",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.testTag("admin_predict_duplicate_warning")
+                    )
+                } else {
+                    Text("${UsernameUtils.characterCount(username)} / ${UsernameUtils.MAX_USERNAME_CHARS} characters max", fontSize = 11.sp)
+                }
             },
             singleLine = true,
             modifier = Modifier
@@ -4436,6 +4674,35 @@ fun AdminSelfPredictTab(
                 .testTag("admin_predict_username_input"),
             shape = RoundedCornerShape(12.dp)
         )
+
+        if (isDuplicateUsername) {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("admin_predict_duplicate_banner"),
+                shape = RoundedCornerShape(12.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+            ) {
+                Row(
+                    modifier = Modifier.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        Icons.Default.Warning,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onErrorContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Duplicate username detected! '@$existingDuplicateName' is already entered for Game #$selectedMatchweek. Please choose a different username.",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onErrorContainer
+                    )
+                }
+            }
+        }
 
         errorMsg?.let { err ->
             Text(
@@ -4544,7 +4811,7 @@ fun AdminSelfPredictTab(
                         }
                     }
                 },
-                enabled = !isMatchweekLocked,
+                enabled = !isMatchweekLocked && !isDuplicateUsername,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(50.dp)

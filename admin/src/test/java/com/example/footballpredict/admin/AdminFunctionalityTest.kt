@@ -6,6 +6,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasTestTag
@@ -18,8 +19,10 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTextInput
+import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeUp
 import androidx.test.core.app.ApplicationProvider
 import com.example.footballpredict.admin.activation.AdminActivationManager
 import com.example.footballpredict.admin.activation.AdminActivationScreen
@@ -163,29 +166,38 @@ class AdminFunctionalityTest {
         viewModel.processScannedQrCode(alice1Payload)
         waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(11).first().size == 1 } }
 
-        // Exact same payload from dev-alice1 ignored cleanly
+        // Exact same payload from dev-alice1 blocked & warns Admin without adding
         viewModel.processScannedQrCode(alice1Payload)
-        waitUntil { viewModel.statusMessage.value?.contains("ignored", ignoreCase = true) == true }
+        waitUntil { viewModel.duplicateWarningMessage.value?.contains("Duplicate", ignoreCase = true) == true }
         assertEquals(1, db.adminDao().getPredictionsForMatchweek(11).first().size)
+        viewModel.clearDuplicateWarning()
 
-        // Same username from dev-alice2 deterministically identified & flagged as duplicate!
+        // Same username from dev-alice2 is ALSO blocked without adding and warns Admin!
         viewModel.processScannedQrCode(aliceDupDevicePayload)
+        waitUntil {
+            viewModel.duplicateWarningMessage.value?.contains("Alice", ignoreCase = true) == true &&
+                viewModel.duplicateWarningMessage.value?.contains("NOT added", ignoreCase = true) == true
+        }
+        viewModel.clearDuplicateWarning()
+
+        // Unique username Bob is accepted
         viewModel.processScannedQrCode(bobPayload)
-        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(11).first().size == 3 } }
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(11).first().size == 2 } }
 
         val mw11Preds = db.adminDao().getPredictionsForMatchweek(11).first()
         val aliceEntries = mw11Preds.filter { it.baseUsername.equals("Alice", ignoreCase = true) }
-        assertEquals(2, aliceEntries.size)
-        assertTrue(aliceEntries.all { it.isDuplicateUsername })
-        assertTrue(aliceEntries.any { it.username == "Alice#ICE2" })
+        assertEquals(1, aliceEntries.size)
+        assertFalse(mw11Preds.any { it.username.contains("#") })
 
-        // 3. Admin places self-prediction: duplicate "Alice" blocked, unique "CoachSam" allowed
+        // 3. Admin places self-prediction: duplicate "Alice" blocked with warning, unique "CoachSam" allowed
         val dupAdminResult = CompletableDeferred<Boolean>()
         viewModel.placeAdminPrediction("Alice", mapOf(f1Id to (1 to 0), f2Id to (1 to 0))) { ok, _ ->
             dupAdminResult.complete(ok)
         }
         waitUntil { dupAdminResult.isCompleted }
         assertFalse(dupAdminResult.await())
+        assertTrue(viewModel.duplicateWarningMessage.value?.contains("Duplicate", ignoreCase = true) == true)
+        viewModel.clearDuplicateWarning()
 
         val okAdminResult = CompletableDeferred<Boolean>()
         viewModel.placeAdminPrediction("CoachSam", mapOf(f1Id to (2 to 2), f2Id to (2 to 1))) { ok, _ ->
@@ -193,7 +205,7 @@ class AdminFunctionalityTest {
         }
         waitUntil { okAdminResult.isCompleted }
         assertTrue(okAdminResult.await())
-        assertEquals(4, db.adminDao().getPredictionsForMatchweek(11).first().size)
+        assertEquals(3, db.adminDao().getPredictionsForMatchweek(11).first().size)
 
         // 4. Share All Predictions -> locks Admin irreversibly & blocks further incoming/Admin predictions
         val allPicksPayload = viewModel.generateAllPredictionsExportPayloadJson()
@@ -218,7 +230,7 @@ class AdminFunctionalityTest {
             }).toString()
         )
         waitUntil { viewModel.statusMessage.value?.contains("locked", ignoreCase = true) == true }
-        assertEquals(4, db.adminDao().getPredictionsForMatchweek(11).first().size)
+        assertEquals(3, db.adminDao().getPredictionsForMatchweek(11).first().size)
 
         // 5. Enter results (1101 canceled, 1102 = 2-1) -> calculate standings -> clear matchweek & advance to GW 12
         val doneCalled = CompletableDeferred<Boolean>()
@@ -1321,6 +1333,350 @@ class AdminFunctionalityTest {
         assertTrue(recoveredNames.contains("Daniel"))
         assertTrue(recoveredNames.contains("Hanna"))
     }
-}
 
+    @Test
+    fun duplicatePredictionBlocked_showsWarningDialogAndDoesNotAddEntry() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(15)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(15).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(15).first().first().id }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = true,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val firstPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-one"); put("u", "Samuel"); put("mw", 15)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("id", fId); put("h", "Arsenal"); put("a", "Chelsea"); put("hs", 2); put("as", 1) })
+            })
+        }).toString()
+        val duplicatePayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-two"); put("u", "samuel"); put("mw", 15)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("id", fId); put("h", "Arsenal"); put("a", "Chelsea"); put("hs", 0); put("as", 0) })
+            })
+        }).toString()
+
+        viewModel.processScannedQrCode(firstPayload)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(15).first().size == 1 } }
+
+        viewModel.processScannedQrCode(duplicatePayload)
+        waitUntil { viewModel.duplicateWarningMessage.value != null }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_duplicate_warning_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_duplicate_warning_dismiss").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_duplicate_warning_dialog").assertDoesNotExist()
+
+        val saved = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(15).first() }
+        assertEquals(1, saved.size)
+        assertEquals("Samuel", saved.first().username)
+    }
+
+    @Test
+    fun adminStandingsSearch_filtersParticipantsPreservingTrueRanks() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(16)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(16).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(16).first().first().id }
+
+        // Alice = 3 pts (#1), Bob = 1 pt (#2), Charlie = 0 pts (#3)
+        val p1 = CompletableDeferred<Boolean>()
+        val p2 = CompletableDeferred<Boolean>()
+        val p3 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("Alice", mapOf(fId to (2 to 1))) { ok, _ -> p1.complete(ok) }
+        viewModel.placeAdminPrediction("Bob", mapOf(fId to (3 to 0))) { ok, _ -> p2.complete(ok) }
+        viewModel.placeAdminPrediction("Charlie", mapOf(fId to (0 to 2))) { ok, _ -> p3.complete(ok) }
+        waitUntil { p1.isCompleted && p2.isCompleted && p3.isCompleted }
+
+        val resDone = CompletableDeferred<Boolean>()
+        viewModel.saveResultsAndCalculateStandings(
+            listOf(AdminMatchResultEntity(fixtureId = fId, matchweek = 16, homeScore = 2, awayScore = 1, isPending = false))
+        ) { resDone.complete(true) }
+        waitUntil { resDone.isCompleted }
+
+        val preds = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(16).first() }
+        val results = runBlocking(Dispatchers.IO) { db.adminDao().getMatchResultsForMatchweek(16).first() }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminStandingsTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 16,
+                    allPredictions = preds,
+                    currentMatchResults = results
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Scroll to search input and type "Charlie"
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_search_input"))
+        composeTestRule.onNodeWithTag("admin_standings_search_input").performTextInput("Charlie")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_search_count"))
+        composeTestRule.onNodeWithTag("admin_standings_search_count")
+            .assertTextContains("Showing 1 of 3", substring = true)
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_row_Charlie"))
+        composeTestRule.onNodeWithTag("admin_standings_row_Charlie").assertIsDisplayed()
+        composeTestRule.onNodeWithText("#3").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_standings_row_Alice").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_standings_row_Bob").assertDoesNotExist()
+
+        // Clear search restores full standings
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_search_input"))
+        composeTestRule.onNodeWithTag("admin_standings_search_clear").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_search_count").assertDoesNotExist()
+    }
+
+    @Test
+    fun adminPredictTab_warnsImmediatelyWhenDuplicateUsernameEntered() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(17)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(17).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(17).first().first().id }
+
+        val placed = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("Samuel", mapOf(fId to (1 to 0))) { ok, _ -> placed.complete(ok) }
+        waitUntil { placed.isCompleted }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminSelfPredictTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 17,
+                    isMatchweekLocked = false,
+                    lockedAtTimestamp = null
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        // Typing existing username (even lowercase) immediately warns and disables submit!
+        composeTestRule.onNodeWithTag("admin_predict_username_input").performTextInput("samuel")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_duplicate_warning", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_predict_duplicate_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_predict_submit_button").assertIsNotEnabled()
+
+        // Changing to a unique username immediately clears the warning and enables submit!
+        composeTestRule.onNodeWithTag("admin_predict_username_input").performTextReplacement("NewPlayer")
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_duplicate_warning", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_predict_duplicate_banner").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_predict_submit_button").assertIsEnabled()
+    }
+
+    @Test
+    fun adminStandingsTab_expandedDropdownRendersCompactSingleLineRowsForLongTeamNames() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(18)
+        viewModel.addMatchFixture(
+            "Premier League",
+            "Wolverhampton Wanderers",
+            "Brighton & Hove Albion",
+            "21 Nov 2026",
+            "15:00"
+        )
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(18).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(18).first().first().id }
+
+        val placed = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("LongTeamTester", mapOf(fId to (2 to 1))) { ok, _ -> placed.complete(ok) }
+        waitUntil { placed.isCompleted }
+
+        val results = listOf(
+            AdminMatchResultEntity(fixtureId = fId, matchweek = 18, homeScore = 2, awayScore = 1, isCanceled = false, isPending = false)
+        )
+        runBlocking(Dispatchers.IO) { db.adminDao().insertMatchResults(results) }
+        val preds = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(18).first() }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminStandingsTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 18,
+                    allPredictions = preds,
+                    currentMatchResults = results
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_row_LongTeamTester"))
+        composeTestRule.onNodeWithTag("admin_standings_row_LongTeamTester").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_list").performTouchInput {
+            swipeUp(
+                startY = bottom * 0.8f,
+                endY = top + (bottom - top) * 0.2f
+            )
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_standings_pred_row_LongTeamTester_0", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("2-1", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Exact +3", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Wolverhampton Wanderers", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Brighton & Hove Albion", useUnmergedTree = true).assertIsDisplayed()
+    }
+
+    @Test
+    fun adminViewModel_importsLegacyAdminPredictionsFncAndRemapsFixtureIds() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(19)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(19).first().size == 1 } }
+        val liveFixtureId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(19).first().first().id }
+
+        // Build an unsigned legacy admin_predictions.fnc file matching exportDataToRootDirectory()
+        val legacyPredsArr = JSONArray().apply {
+            put(JSONObject().apply {
+                put("username", "LegacyUser")
+                put("deviceId", "old_dev_01")
+                put("matchweek", 19)
+                put(
+                    "predictionsJson",
+                    JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("fixtureId", 9999) // Different legacy fixture ID
+                            put("home", "Arsenal")
+                            put("away", "Chelsea")
+                            put("homeScore", 3)
+                            put("awayScore", 1)
+                        })
+                    }.toString()
+                )
+            })
+        }
+        val legacyRoot = JSONObject().apply {
+            put("predictions", legacyPredsArr)
+        }
+        val tempFile = java.io.File(app.cacheDir, "legacy_admin_predictions.fnc")
+        com.example.footballpredict.admin.util.FncFileCodec.writeFncFile(tempFile, legacyRoot)
+
+        viewModel.importPredictionsFromJsonUri(app, android.net.Uri.fromFile(tempFile))
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(19).first().size == 1 }
+        }
+
+        val imported = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(19).first().first() }
+        assertEquals("LegacyUser", imported.username)
+        val parsedPicks = JSONArray(imported.predictionsJson)
+        assertEquals(1, parsedPicks.length())
+        assertEquals(liveFixtureId, parsedPicks.getJSONObject(0).getInt("fixtureId"))
+        assertEquals(3, parsedPicks.getJSONObject(0).getInt("homeScore"))
+        assertEquals(1, parsedPicks.getJSONObject(0).getInt("awayScore"))
+
+        // Re-importing the exact same legacy file triggers duplicate rejection without duplicating entries
+        viewModel.importPredictionsFromJsonUri(app, android.net.Uri.fromFile(tempFile))
+        waitUntil { viewModel.duplicateWarningMessage.value?.contains("LegacyUser", ignoreCase = true) == true }
+        val countAfterDup = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(19).first().size }
+        assertEquals(1, countAfterDup)
+    }
+
+    @Test
+    fun adminDatabase_migratesFromOlderVersionPreservingSavedPredictions() = runBlocking(Dispatchers.IO) {
+        val dbName = "test_upgrade_migration_admin.db"
+        app.deleteDatabase(dbName)
+        val dbFile = app.getDatabasePath(dbName)
+        dbFile.parentFile?.mkdirs()
+
+        // Create a real legacy v3 SQLite database (missing baseUsername, isDuplicateUsername, isPending, admin_fixtures)
+        val rawDb = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        rawDb.execSQL(
+            """
+            CREATE TABLE admin_users (
+                deviceId TEXT NOT NULL PRIMARY KEY,
+                username TEXT NOT NULL,
+                age INTEGER NOT NULL,
+                password TEXT NOT NULL,
+                activationKey TEXT NOT NULL,
+                registeredAtTimestamp INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE admin_predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                deviceId TEXT NOT NULL,
+                username TEXT NOT NULL,
+                matchweek INTEGER NOT NULL,
+                predictionsJson TEXT NOT NULL,
+                submittedAtTimestamp INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE admin_match_results (
+                fixtureId INTEGER NOT NULL PRIMARY KEY,
+                matchweek INTEGER NOT NULL,
+                homeScore INTEGER NOT NULL,
+                awayScore INTEGER NOT NULL,
+                isCanceled INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            """
+            CREATE TABLE used_topups (
+                topupId TEXT NOT NULL PRIMARY KEY,
+                addCount INTEGER NOT NULL,
+                redeemedAt INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawDb.execSQL(
+            """
+            INSERT INTO admin_predictions (deviceId, username, matchweek, predictionsJson, submittedAtTimestamp)
+            VALUES ('old_dev_99', 'Fars', 20, '[{"fixtureId":2001,"home":"Arsenal","away":"Chelsea","homeScore":2,"awayScore":1}]', 1700000000000)
+            """.trimIndent()
+        )
+        rawDb.version = 3
+        rawDb.close()
+
+        // Open v6 AdminDatabase on top of the legacy v3 file using ALL_MIGRATIONS
+        val upgradedDb = androidx.room.Room.databaseBuilder(
+            app,
+            AdminDatabase::class.java,
+            dbName
+        )
+            .addMigrations(*AdminDatabase.ALL_MIGRATIONS)
+            .build()
+
+        try {
+            val survived = upgradedDb.adminDao().getPredictionsForMatchweek(20).first()
+            assertEquals(1, survived.size)
+            assertEquals("Fars", survived.first().username)
+            assertEquals("Fars", survived.first().baseUsername)
+            assertEquals("old_dev_99", survived.first().deviceId)
+            assertFalse(survived.first().isDuplicateUsername)
+        } finally {
+            upgradedDb.close()
+            app.deleteDatabase(dbName)
+        }
+    }
+}
 

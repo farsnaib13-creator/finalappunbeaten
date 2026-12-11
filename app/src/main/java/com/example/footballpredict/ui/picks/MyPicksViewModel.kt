@@ -101,7 +101,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             val matched = devicePicks.firstOrNull { it.username.equals(targetUsername.trim(), ignoreCase = true) }
             if (matched != null) return matched
         }
-        return devicePicks.firstOrNull { !it.isSharedToAdmin } ?: devicePicks.firstOrNull()
+        return devicePicks.firstOrNull()
     }
 
     fun buildSmsPredictionText(targetUsername: String? = null): String {
@@ -134,7 +134,6 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         phoneNumber: String = ADMIN_PHONE_NUMBER,
         targetUsername: String? = null
     ) {
-        val chosen = resolveSmsTargetPrediction(targetUsername)
         val smsBody = buildSmsPredictionText(targetUsername)
         if (smsBody.isBlank()) {
             _scanMessage.value = "No scored predictions found on this device to send via SMS."
@@ -146,11 +145,6 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 putExtra("sms_body", smsBody)
             }
             context.startActivity(android.content.Intent.createChooser(intent, "Send Prediction via SMS / Text"))
-            if (chosen != null) {
-                viewModelScope.launch {
-                    dao.markParticipantPredictionsShared(listOf(chosen.id))
-                }
-            }
         } catch (e: Exception) {
             _scanMessage.value = "Failed to launch SMS app: ${e.message}"
         }
@@ -166,19 +160,15 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("UNB Prediction SMS", smsBody)
         clipboard.setPrimaryClip(clip)
-        if (chosen != null) {
-            viewModelScope.launch {
-                dao.markParticipantPredictionsShared(listOf(chosen.id))
-            }
-        }
         _scanMessage.value = "Copied SMS prediction text for '@${chosen?.username ?: "User"}' to clipboard!"
     }
 
     fun buildAllPicksJsonString(
         picks: List<ParticipantPredictionEntity> = participantPredictions.value,
-        lockAllUsers: Boolean = _isSharingAllUsers.value || AppSettings.isAdminLocked.value
+        lockAllUsers: Boolean = AppSettings.isAdminLocked.value
     ): String {
         val mw = activeMatchweek.value
+        val effectiveLockAll = lockAllUsers && AppSettings.isAdminLocked.value
         val arr = JSONArray()
         picks.forEach { p ->
             arr.put(JSONObject().apply {
@@ -191,11 +181,12 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         val lockedAtTs = AppSettings.adminLockedAt.value ?: System.currentTimeMillis()
         val batch = AppSettings.currentBatchId.value ?: "mw_${mw}_all"
         return PayloadSigner.signUserPayload(JSONObject().apply {
-            put("type", if (lockAllUsers) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
+            put("type", if (effectiveLockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
             put("fromAdmin", false)
-            put("isAllPicksShare", lockAllUsers)
-            put("isLocked", lockAllUsers)
-            if (lockAllUsers) {
+            put("isAllPicksShare", effectiveLockAll)
+            put("isLocked", effectiveLockAll)
+            if (effectiveLockAll) {
+                put("peerAdminLockRelay", true)
                 put("lockedAt", lockedAtTs)
                 put("batchId", batch)
             }
@@ -290,7 +281,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateAllPicksQrData(shareAllUsers: Boolean = AppSettings.isAdminLocked.value) {
-        val lockAll = shareAllUsers || AppSettings.isAdminLocked.value
+        val lockAll = shareAllUsers && AppSettings.isAdminLocked.value
         _isSharingAllUsers.value = lockAll
         _sharingSingleUsername.value = null
         _isGeneratingQr.value = true
@@ -356,6 +347,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             put("isAllPicksShare", lockAll)
                             put("isLocked", lockAll)
                             if (lockAll) {
+                                put("peerAdminLockRelay", true)
                                 put("lockedAt", lockedAtTs)
                             }
                             put("matchweek", mw)
@@ -393,56 +385,6 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun markDevicePredictionsSharedToAdmin(singleUsername: String? = _sharingSingleUsername.value) {
-        viewModelScope.launch {
-            val mw = activeMatchweek.value
-            val currentPicks = dao.getParticipantPredictions(mw).first()
-            val targetIds = if (!singleUsername.isNullOrBlank()) {
-                currentPicks.filter { it.username.equals(singleUsername, ignoreCase = true) && !it.isSharedToAdmin }.map { it.id }
-            } else {
-                currentPicks.filter { it.deviceId == localDeviceId && !it.isSharedToAdmin }.map { it.id }
-            }
-            lastMarkedSharedIds = targetIds
-            if (targetIds.isNotEmpty()) {
-                dao.markParticipantPredictionsShared(targetIds)
-            } else if (singleUsername.isNullOrBlank()) {
-                dao.markAllDevicePredictionsShared(mw, localDeviceId)
-            }
-            _scanMessage.value = if (!singleUsername.isNullOrBlank()) {
-                "Marked '@$singleUsername' as shared. Tap Undo or the Unlock icon anytime before Admin locks."
-            } else {
-                "Marked device predictions as shared. Tap Undo or the Unlock icon anytime before Admin locks."
-            }
-        }
-    }
-
-    fun undoLastMarkShared() {
-        viewModelScope.launch {
-            if (AppSettings.isAdminLocked.value) {
-                _scanMessage.value = "Cannot undo: Game #${activeMatchweek.value} is already locked."
-                return@launch
-            }
-            val ids = lastMarkedSharedIds
-            if (ids.isNotEmpty()) {
-                ids.forEach { dao.unmarkParticipantPredictionShared(it) }
-                lastMarkedSharedIds = emptyList()
-                _scanMessage.value = "Undid 'Shared' status — your predictions are editable again."
-            }
-        }
-    }
-
-    fun unmarkPredictionShared(id: Int) {
-        viewModelScope.launch {
-            if (AppSettings.isAdminLocked.value) {
-                _scanMessage.value = "Cannot unlock: Game #${activeMatchweek.value} is permanently locked by Admin."
-                return@launch
-            }
-            val item = dao.getParticipantPredictionById(id) ?: return@launch
-            dao.unmarkParticipantPredictionShared(id)
-            _scanMessage.value = "Unlocked '@${item.username}' — you can now edit, delete, or re-share it."
-        }
-    }
-
     fun preparePickForEditing(id: Int, onReady: () -> Unit) {
         viewModelScope.launch {
             if (AppSettings.isAdminLocked.value) {
@@ -450,10 +392,6 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 return@launch
             }
             val item = dao.getParticipantPredictionById(id) ?: return@launch
-            if (item.isSharedToAdmin) {
-                _scanMessage.value = "Tap the Unlock icon on '@${item.username}' first before editing."
-                return@launch
-            }
             dao.clearAllDraftPredictions()
             val arr = runCatching { JSONArray(item.predictionsJson) }.getOrNull() ?: JSONArray()
             for (i in 0 until arr.length()) {
@@ -479,27 +417,14 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun markAllPicksSharedAndLock() {
-        viewModelScope.launch {
-            val mw = activeMatchweek.value
-            val lockedAtTs = AppSettings.adminLockedAt.value ?: System.currentTimeMillis()
-            val batch = AppSettings.currentBatchId.value ?: "mw_${mw}_peer_all"
-            dao.markAllMatchweekPredictionsShared(mw)
-            dao.clearAllDraftPredictions()
-            AppSettings.setActiveMatchweek(mw, batch)
-            AppSettings.setAdminLocked(true, lockedAtTs, batch)
-            _scanMessage.value = "All Picks of all users locked & shared for Game #$mw! No further editing allowed."
-        }
-    }
-
     fun exportAllPicksFileUri(
         context: Context,
-        shareAllUsers: Boolean = _isSharingAllUsers.value || AppSettings.isAdminLocked.value,
+        shareAllUsers: Boolean = AppSettings.isAdminLocked.value,
         singleUsername: String? = _sharingSingleUsername.value
     ): Uri? {
         return try {
             val mw = activeMatchweek.value
-            val lockAll = shareAllUsers || AppSettings.isAdminLocked.value
+            val lockAll = shareAllUsers && AppSettings.isAdminLocked.value
             val allPicks = participantPredictions.value.ifEmpty {
                 kotlinx.coroutines.runBlocking(Dispatchers.IO) { dao.getParticipantPredictions(mw).first() }
             }
@@ -531,10 +456,6 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             val fileName = if (lockAll) "All_Predictions_Game${mw}.fnc" else "Device_Predictions_Game${mw}.fnc"
             val file = File(context.cacheDir, fileName)
             FncFileCodec.writeFncFile(file, payload)
-            // Do NOT silently lock the entire device on Share File in lockAllMode — let user confirm via Shared & Done!
-            if (!lockAll) {
-                markDevicePredictionsSharedToAdmin(singleUsername = null)
-            }
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         } catch (e: Exception) {
@@ -551,10 +472,6 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             }
             val item = dao.getParticipantPredictionById(id)
             if (item == null) return@launch
-            if (item.isSharedToAdmin) {
-                _scanMessage.value = "Cannot delete '@${item.username}': already shared to Admin. Tap Unlock first if needed."
-                return@launch
-            }
             dao.deleteParticipantPrediction(id)
             _scanMessage.value = "Deleted prediction for '@${item.username}'."
         }
@@ -599,10 +516,11 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         val lockedAt = json.optLong("lockedAt", System.currentTimeMillis())
         val batchId = json.optString("batchId", AppSettings.currentBatchId.value ?: "")
         val fromAdmin = json.optBoolean("fromAdmin", false)
-        val shouldLockAll = fromAdmin ||
-            payloadType == "FP_ALL_PICKS_EXPORT" ||
-            json.optBoolean("isLocked", false) ||
+        val isPeerAdminLockRelay = !fromAdmin &&
+            payloadType == "FP_ALL_PICKS_EXPORT" &&
+            json.optBoolean("isLocked", false) &&
             json.optBoolean("isAllPicksShare", false)
+        val shouldLockAll = fromAdmin || isPeerAdminLockRelay
 
         val sigValid = if (fromAdmin) {
             PayloadSigner.verifyAdminPayload(json)
@@ -675,7 +593,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             username = displayNames[k] ?: "Predictor",
                             deviceId = k.first,
                             predictionsJson = JSONArray().apply { predsList.forEach { put(it) } }.toString(),
-                            isSharedToAdmin = true
+                            isSharedToAdmin = shouldLockAll
                         )
                     }
                     if (shouldLockAll) {
@@ -731,7 +649,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                                 username = uname,
                                 deviceId = devId,
                                 predictionsJson = pJson,
-                                isSharedToAdmin = true
+                                isSharedToAdmin = shouldLockAll
                             )
                         )
                     }
@@ -787,7 +705,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                                     username = username,
                                     deviceId = deviceId,
                                     predictionsJson = deduped.toString(),
-                                    isSharedToAdmin = true
+                                    isSharedToAdmin = shouldLockAll
                                 )
                             )
                         )

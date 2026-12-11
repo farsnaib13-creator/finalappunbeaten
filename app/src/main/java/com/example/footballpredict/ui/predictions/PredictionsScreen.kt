@@ -532,23 +532,10 @@ fun PredictionsScreen(
                     viewModel.reopenLastSubmissionForEditing()
                 }
             } else null,
-            onMarkSharedAndDone = {
-                viewModel.markLastSubmissionSharedToAdmin()
-                showTransferModal = false
-                viewModel.dismissQrDialog()
-                coroutineScope.launch {
-                    val result = snackbarHostState.showSnackbar(
-                        message = "Marked '@$modalUser' as shared.",
-                        actionLabel = undoLabel,
-                        duration = SnackbarDuration.Long
-                    )
-                    if (result == SnackbarResult.ActionPerformed) {
-                        viewModel.unmarkLastSubmissionShared()
-                    }
-                }
-            },
             onWifiTransferSuccess = {
-                viewModel.markLastSubmissionSharedToAdmin()
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Prediction sent via Wi-Fi Direct!")
+                }
             },
             onSendSms = {
                 viewModel.sendLastSubmissionViaSms(context)
@@ -575,7 +562,6 @@ fun PredictionsScreen(
                     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                     val clip = ClipData.newPlainText("Prediction Data", payload)
                     clipboard.setPrimaryClip(clip)
-                    viewModel.markLastSubmissionSharedToAdmin()
                     coroutineScope.launch {
                         snackbarHostState.showSnackbar(copiedPayloadMsg)
                     }
@@ -908,7 +894,6 @@ fun PredictionTransferModal(
     smsText: String = "",
     onDismiss: () -> Unit,
     onEditPicks: (() -> Unit)? = null,
-    onMarkSharedAndDone: () -> Unit = onDismiss,
     onWifiTransferSuccess: () -> Unit = {},
     onSendSms: () -> Unit = {},
     onCopySmsText: () -> Unit = {},
@@ -1293,28 +1278,16 @@ fun PredictionTransferModal(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("predictions_transfer_close_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White)
                 ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(AppStrings.get("keep_unshared"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = onMarkSharedAndDone,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("predictions_mark_shared_done"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853), contentColor = Color.White)
-                    ) {
-                        Text(AppStrings.get("shared_and_done"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
+                    Text(AppStrings.get("close"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         },

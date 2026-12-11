@@ -94,6 +94,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
+    private val _duplicateWarningMessage = MutableStateFlow<String?>(null)
+    val duplicateWarningMessage: StateFlow<String?> = _duplicateWarningMessage.asStateFlow()
+
+    fun clearDuplicateWarning() {
+        _duplicateWarningMessage.value = null
+    }
+
     private val _lastScannedUser = MutableStateFlow<AdminUserEntity?>(null)
     val lastScannedUser: StateFlow<AdminUserEntity?> = _lastScannedUser.asStateFlow()
 
@@ -587,8 +594,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         it.baseUsername.equals(username, ignoreCase = true)
                 }
                 if (duplicate) {
-                    val msg = "Username '@$username' is already used for Game #$mw! Please enter a different username."
+                    val msg = "Duplicate prediction blocked! '@$username' already exists for Game #$mw and was NOT added."
                     _statusMessage.value = msg
+                    _duplicateWarningMessage.value = msg
                     onComplete(false, msg)
                     return@withLock
                 }
@@ -799,7 +807,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         listOf(Triple(username, "SMS_${username.uppercase()}", predictionsArray.toString()))
                     )
                     _statusMessage.value = status
-                    onComplete(!status.startsWith("Duplicate submission ignored"), status)
+                    onComplete(!status.startsWith("Duplicate"), status)
                 } catch (e: Exception) {
                     e.printStackTrace()
                     onComplete(false, "Failed to parse SMS prediction text: ${e.message}")
@@ -974,14 +982,114 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     fun importPredictionsFromJsonUri(context: android.content.Context, uri: android.net.Uri) {
         viewModelScope.launch {
             try {
-                val jsonString = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                val rawText = withContext(Dispatchers.IO) {
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                        ?: return@withContext null
+                    if (bytes.size >= 2 && bytes[0] == 0x1f.toByte() && bytes[1] == 0x8b.toByte()) {
+                        java.util.zip.GZIPInputStream(bytes.inputStream())
+                            .bufferedReader(Charsets.UTF_8)
+                            .use { it.readText() }
+                    } else {
+                        String(bytes, Charsets.UTF_8)
+                    }
                 }
-                if (jsonString.isNullOrBlank()) {
+                if (rawText.isNullOrBlank()) {
                     _statusMessage.value = "Could not read selected file or file is empty."
                     return@launch
                 }
-                processIncomingPredictionPayload(jsonString, isLocked = isMatchweekLocked.value)
+
+                val decoded = runCatching { FncFileCodec.decodeFncString(rawText) }.getOrNull()
+                if (decoded != null) {
+                    val payloadType = decoded.optString("type", "")
+                    val hasSignature = decoded.has(PayloadSigner.SIGNATURE_FIELD)
+                    val isAdminLocalExport = payloadType == "FP_ADMIN_PREDICTION_BACKUP" ||
+                        payloadType == "FP_STANDINGS_RESULTS_EXPORT" ||
+                        payloadType == "FP_GAMEWEEK_ARCHIVE" ||
+                        (!hasSignature && (decoded.has("predictions") || decoded.has("allPredictions")))
+
+                    if (isAdminLocalExport) {
+                        if (hasSignature && !PayloadSigner.verifyAdminPayload(decoded)) {
+                            _statusMessage.value = "Invalid or tampered file signature."
+                            return@launch
+                        }
+                        if (isMatchweekLocked.value) {
+                            _statusMessage.value = "Game #${selectedMatchweek.value} is locked. New incoming predictions are blocked."
+                            return@launch
+                        }
+                        val predsArr = decoded.optJSONArray("predictions")
+                            ?: decoded.optJSONArray("allPredictions")
+                        val firstObj = predsArr?.optJSONObject(0)
+                        if (predsArr != null && predsArr.length() > 0 && firstObj != null &&
+                            (firstObj.has("username") || firstObj.has("u"))
+                        ) {
+                            val activeMw = selectedMatchweek.value
+                            val fileTopMw = decoded.optInt("matchweek", -1)
+                            val matchingItems = mutableListOf<JSONObject>()
+                            val foundWeeks = linkedSetOf<Int>()
+
+                            for (i in 0 until predsArr.length()) {
+                                val obj = predsArr.optJSONObject(i) ?: continue
+                                val itemMw = obj.optInt("matchweek", if (fileTopMw > 0) fileTopMw else activeMw)
+                                if (itemMw > 0) foundWeeks.add(itemMw)
+                                if (itemMw == activeMw) {
+                                    matchingItems.add(obj)
+                                }
+                            }
+
+                            if (matchingItems.isEmpty()) {
+                                val weeksLabel = foundWeeks.sorted().joinToString(", #")
+                                _statusMessage.value = if (weeksLabel.isNotBlank()) {
+                                    "This file contains predictions for Game #$weeksLabel. Switch to that Game Number first, then import again."
+                                } else {
+                                    "No predictions found for Game #$activeMw in the selected file."
+                                }
+                                return@launch
+                            }
+
+                            val liveFixtures = dao.getFixturesForMatchweekOnce(activeMw)
+                            val liveByPair = liveFixtures.associateBy {
+                                "${it.homeTeamName.trim().lowercase()}|${it.awayTeamName.trim().lowercase()}"
+                            }
+
+                            val candidates = matchingItems.mapIndexed { idx, obj ->
+                                val uname = obj.optString("username", obj.optString("u", "Predictor"))
+                                val devId = obj.optString("deviceId", obj.optString("d", "imported_dev_$idx"))
+                                    .ifBlank { "imported_dev_$idx" }
+                                val rawPicksArr = when {
+                                    obj.has("predictionsJson") -> runCatching {
+                                        JSONArray(obj.getString("predictionsJson"))
+                                    }.getOrElse { JSONArray() }
+                                    obj.has("predictions") -> obj.optJSONArray("predictions") ?: JSONArray()
+                                    else -> JSONArray()
+                                }
+                                val remapped = JSONArray()
+                                for (j in 0 until rawPicksArr.length()) {
+                                    val m = rawPicksArr.optJSONObject(j) ?: continue
+                                    val oldFid = m.optInt("fixtureId", m.optInt("id", -1))
+                                    val home = m.optString("home", m.optString("h", "")).trim()
+                                    val away = m.optString("away", m.optString("a", "")).trim()
+                                    val liveMatch = liveByPair["${home.lowercase()}|${away.lowercase()}"]
+                                    remapped.put(JSONObject().apply {
+                                        put("fixtureId", liveMatch?.id ?: oldFid)
+                                        put("home", liveMatch?.homeTeamName ?: home.ifBlank { "Home" })
+                                        put("away", liveMatch?.awayTeamName ?: away.ifBlank { "Away" })
+                                        put("homeScore", m.optInt("homeScore", m.optInt("hs", 0)))
+                                        put("awayScore", m.optInt("awayScore", m.optInt("as", 0)))
+                                    })
+                                }
+                                Triple(uname, devId, remapped.toString())
+                            }
+
+                            val msg = predictionsMutex.withLock {
+                                insertValidatedEntries(activeMw, candidates)
+                            }
+                            _statusMessage.value = msg
+                            return@launch
+                        }
+                    }
+                }
+
+                processIncomingPredictionPayload(rawText, isLocked = isMatchweekLocked.value)
             } catch (e: Exception) {
                 e.printStackTrace()
                 _statusMessage.value = "Error importing prediction file: ${e.localizedMessage}"
@@ -1386,33 +1494,35 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     ): String {
         val currentList = dao.getPredictionsForMatchweek(matchweek).first().toMutableList()
         var insertedCount = 0
-        var duplicateCount = 0
-        var skippedSameCount = 0
+        val rejectedDuplicateNames = mutableListOf<String>()
         var lastUsername = ""
 
         candidates.forEach { (rawUsername, deviceId, pJson) ->
-            val resolved = resolveIncomingUsername(rawUsername, deviceId, pJson, currentList)
-            if (resolved.skipExactDuplicate) {
-                skippedSameCount++
-                return@forEach
+            val base = UsernameUtils.sanitize(rawUsername).ifEmpty { "Predictor" }
+            val isDuplicate = currentList.any { existing ->
+                existing.username.equals(base, ignoreCase = true) ||
+                    existing.baseUsername.equals(base, ignoreCase = true) ||
+                    existing.username.substringBefore("#").equals(base, ignoreCase = true)
             }
-            if (resolved.isDuplicate) {
-                duplicateCount++
-                dao.markDuplicateBaseUsername(matchweek, resolved.baseUsername)
+            if (isDuplicate) {
+                if (rejectedDuplicateNames.none { it.equals(base, ignoreCase = true) }) {
+                    rejectedDuplicateNames.add(base)
+                }
+                return@forEach
             }
             val entity = AdminPredictionEntity(
                 deviceId = deviceId,
-                username = resolved.finalUsername,
+                username = base,
                 matchweek = matchweek,
                 predictionsJson = pJson,
                 submittedAtTimestamp = System.currentTimeMillis(),
-                baseUsername = resolved.baseUsername,
-                isDuplicateUsername = resolved.isDuplicate
+                baseUsername = base,
+                isDuplicateUsername = false
             )
             dao.insertPrediction(entity)
             currentList.add(entity)
             insertedCount++
-            lastUsername = resolved.finalUsername
+            lastUsername = base
         }
 
         if (insertedCount > 0) {
@@ -1423,17 +1533,23 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        if (rejectedDuplicateNames.isNotEmpty()) {
+            val dupListText = rejectedDuplicateNames.joinToString(", ") { "'@$it'" }
+            val extraSaved = if (insertedCount > 0) " ($insertedCount other new prediction(s) saved.)" else ""
+            val warningMsg = if (rejectedDuplicateNames.size == 1) {
+                "Duplicate prediction blocked! $dupListText already exists for Game #$matchweek and was NOT added.$extraSaved"
+            } else {
+                "Duplicate predictions blocked! $dupListText already exist for Game #$matchweek and were NOT added.$extraSaved"
+            }
+            _duplicateWarningMessage.value = warningMsg
+            return warningMsg
+        }
+
         return when {
-            duplicateCount > 0 && insertedCount == 1 ->
-                "⚠ Duplicate username detected! Identified & saved as '@$lastUsername'."
-            duplicateCount > 0 ->
-                "⚠ Imported $insertedCount predictions ($duplicateCount duplicate username(s) flagged & tagged by Device ID)."
             insertedCount == 1 ->
                 "Successfully received participant prediction for '@$lastUsername'!"
             insertedCount > 1 ->
                 "Successfully received $insertedCount participant predictions!"
-            skippedSameCount > 0 ->
-                "Duplicate submission ignored: predictions were already received."
             else -> "No new predictions to import."
         }
     }

@@ -182,10 +182,8 @@ fun WifiDirectSendPanel(
             )
             OutlinedButton(
                 onClick = {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                        !WifiDirectTransferHelper.hasWifiDirectPermission(context)
-                    ) {
-                        permissionLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+                    if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
+                        permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
                     } else {
                         scanTrigger++
                     }
@@ -341,10 +339,8 @@ fun WifiDirectReceiveDialog(
     ) { }
 
     LaunchedEffect(Unit) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-            !WifiDirectTransferHelper.hasWifiDirectPermission(context)
-        ) {
-            permissionLauncher.launch(Manifest.permission.NEARBY_WIFI_DEVICES)
+        if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
+            permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
         }
         val unregisterNsd = WifiDirectTransferHelper.registerNsdService(context, serviceLabel)
         val stopP2p = WifiDirectTransferHelper.startWifiDirectDiscovery(

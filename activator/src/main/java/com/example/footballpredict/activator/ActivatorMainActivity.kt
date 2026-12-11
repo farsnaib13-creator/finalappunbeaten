@@ -189,45 +189,56 @@ class ActivatorMainActivity : FragmentActivity() {
             BiometricManager.Authenticators.BIOMETRIC_WEAK or
             BiometricManager.Authenticators.DEVICE_CREDENTIAL
 
-        val canAuth = BiometricManager.from(this).canAuthenticate(authenticators)
+        val canAuth = runCatching { BiometricManager.from(this).canAuthenticate(authenticators) }
+            .getOrDefault(BiometricManager.BIOMETRIC_ERROR_HW_UNAVAILABLE)
         if (canAuth == BiometricManager.BIOMETRIC_SUCCESS && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val executor = ContextCompat.getMainExecutor(this)
-            val prompt = BiometricPrompt(
-                this,
-                executor,
-                object : BiometricPrompt.AuthenticationCallback() {
-                    override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                        isDeviceUnlockedState.value = true
-                        biometricErrorState.value = null
-                    }
+            val launchBiometric = runCatching {
+                val executor = ContextCompat.getMainExecutor(this)
+                val prompt = BiometricPrompt(
+                    this,
+                    executor,
+                    object : BiometricPrompt.AuthenticationCallback() {
+                        override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                            isDeviceUnlockedState.value = true
+                            biometricErrorState.value = null
+                        }
 
-                    override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                        biometricErrorState.value = errString.toString()
-                    }
+                        override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                            biometricErrorState.value = errString.toString()
+                        }
 
-                    override fun onAuthenticationFailed() {
-                        biometricErrorState.value = "Biometric not recognized. Try again or use device PIN/password."
+                        override fun onAuthenticationFailed() {
+                            biometricErrorState.value = "Biometric not recognized. Try again or use device PIN/password."
+                        }
                     }
-                }
-            )
-            val promptInfo = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Unlock Unbeaten Activator")
-                .setSubtitle("Verify with fingerprint, face, or device PIN/password")
-                .setAllowedAuthenticators(authenticators)
-                .build()
-            prompt.authenticate(promptInfo)
-        } else {
-            @Suppress("DEPRECATION")
-            val intent = keyguard.createConfirmDeviceCredentialIntent(
+                )
+                val promptInfo = BiometricPrompt.PromptInfo.Builder()
+                    .setTitle("Unlock Unbeaten Activator")
+                    .setSubtitle("Verify with fingerprint, face, or device PIN/password")
+                    .setAllowedAuthenticators(authenticators)
+                    .build()
+                prompt.authenticate(promptInfo)
+            }
+            if (launchBiometric.isSuccess) return
+        }
+
+        @Suppress("DEPRECATION")
+        val intent = runCatching {
+            keyguard.createConfirmDeviceCredentialIntent(
                 "Unlock Unbeaten Activator",
                 "Enter your device PIN, pattern, password, or biometrics"
             )
-            if (intent != null) {
+        }.getOrNull()
+        if (intent != null) {
+            runCatching {
                 keyguardFallbackLauncher.launch(intent)
-            } else {
+            }.onFailure {
                 isDeviceUnlockedState.value = true
                 biometricErrorState.value = null
             }
+        } else {
+            isDeviceUnlockedState.value = true
+            biometricErrorState.value = null
         }
     }
 }

@@ -396,7 +396,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     fun sendLastSubmissionViaSms(context: Context, phoneNumber: String = "+2917394890") {
         val smsBody = _lastSubmissionSmsText.value
         if (smsBody.isBlank()) {
-            _predictionError.value = "Lock your prediction first to generate SMS text."
+            _predictionError.value = "Save your prediction first to generate SMS text."
             return
         }
         try {
@@ -405,7 +405,6 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 putExtra("sms_body", smsBody)
             }
             context.startActivity(android.content.Intent.createChooser(intent, "Send Prediction via SMS / Text"))
-            markLastSubmissionSharedToAdmin()
         } catch (e: Exception) {
             _predictionError.value = "Failed to launch SMS app: ${e.message}"
         }
@@ -414,14 +413,13 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     fun copyLastSubmissionSmsText(context: Context) {
         val smsBody = _lastSubmissionSmsText.value
         if (smsBody.isBlank()) {
-            _predictionError.value = "Lock your prediction first to generate SMS text."
+            _predictionError.value = "Save your prediction first to generate SMS text."
             return
         }
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("UNB Prediction SMS", smsBody)
         clipboard.setPrimaryClip(clip)
-        markLastSubmissionSharedToAdmin()
-        _predictionError.value = "Copied SMS prediction text & marked shared!"
+        _predictionError.value = "Copied SMS prediction text to clipboard!"
     }
 
     fun exportPredictionFileUri(context: Context): Uri? {
@@ -433,7 +431,6 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 val mw = payload.optInt("matchweek", selectedMatchweek.value)
                 val file = File(context.cacheDir, "Prediction_${uname}_Game${mw}.fnc")
                 FncFileCodec.writeFncFile(file, payload)
-                markLastSubmissionSharedToAdmin()
                 return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
             }
 
@@ -466,7 +463,6 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
 
             val file = File(context.cacheDir, "Prediction_${username}_Game${matchweek}.fnc")
             FncFileCodec.writeFncFile(file, payload)
-            markLastSubmissionSharedToAdmin()
 
             FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
         } catch (e: Exception) {
@@ -575,10 +571,11 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             }
             json.has("allPredictions") || payloadType == "FP_ALL_PICKS_EXPORT" || payloadType == "FP_PEER_PICKS_SHARE" -> {
                 val fromAdmin = json.optBoolean("fromAdmin", false)
-                val shouldLockAll = fromAdmin ||
-                    payloadType == "FP_ALL_PICKS_EXPORT" ||
-                    json.optBoolean("isLocked", false) ||
+                val isPeerAdminLockRelay = !fromAdmin &&
+                    payloadType == "FP_ALL_PICKS_EXPORT" &&
+                    json.optBoolean("isLocked", false) &&
                     json.optBoolean("isAllPicksShare", false)
+                val shouldLockAll = fromAdmin || isPeerAdminLockRelay
                 val sigValid = if (fromAdmin) {
                     PayloadSigner.verifyAdminPayload(json)
                 } else {
@@ -646,7 +643,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                                 username = displayNames[k] ?: "Predictor",
                                 deviceId = k.first,
                                 predictionsJson = JSONArray().apply { predsList.forEach { put(it) } }.toString(),
-                                isSharedToAdmin = true
+                                isSharedToAdmin = shouldLockAll
                             )
                         }
                         if (shouldLockAll) {

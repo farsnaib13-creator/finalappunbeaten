@@ -532,10 +532,11 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             dao.insertParticipantPredictions(participantPredictionsList)
         }
 
-        val shouldLockAll = fromAdmin ||
-            payloadType == "FP_ALL_PICKS_EXPORT" ||
-            effectiveJson.optBoolean("isLocked", false) ||
+        val isPeerAdminLockRelay = !fromAdmin &&
+            payloadType == "FP_ALL_PICKS_EXPORT" &&
+            effectiveJson.optBoolean("isLocked", false) &&
             effectiveJson.optBoolean("isAllPicksShare", false)
+        val shouldLockAll = fromAdmin || isPeerAdminLockRelay
 
         if (shouldLockAll) {
             dao.markAllMatchweekPredictionsShared(matchweek)

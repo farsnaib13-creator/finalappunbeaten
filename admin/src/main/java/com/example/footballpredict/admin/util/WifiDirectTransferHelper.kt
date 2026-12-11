@@ -317,14 +317,17 @@ object WifiDirectTransferHelper {
         }
     }
 
-    fun hasWifiDirectPermission(context: Context): Boolean {
+    fun requiredWifiDirectPermission(): String {
         return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.NEARBY_WIFI_DEVICES) ==
-                PackageManager.PERMISSION_GRANTED
+            Manifest.permission.NEARBY_WIFI_DEVICES
         } else {
-            ContextCompat.checkSelfPermission(context, Manifest.permission.ACCESS_WIFI_STATE) ==
-                PackageManager.PERMISSION_GRANTED
+            Manifest.permission.ACCESS_FINE_LOCATION
         }
+    }
+
+    fun hasWifiDirectPermission(context: Context): Boolean {
+        return ContextCompat.checkSelfPermission(context, requiredWifiDirectPermission()) ==
+            PackageManager.PERMISSION_GRANTED
     }
 
     @SuppressLint("MissingPermission")

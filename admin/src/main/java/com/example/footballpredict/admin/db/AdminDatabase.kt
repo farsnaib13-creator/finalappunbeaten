@@ -4,6 +4,8 @@ import android.content.Context
 import androidx.room.Database
 import androidx.room.Room
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [AdminUserEntity::class, AdminPredictionEntity::class, AdminMatchResultEntity::class, UsedTopupEntity::class, AdminFixtureEntity::class],
@@ -18,6 +20,148 @@ abstract class AdminDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: AdminDatabase? = null
 
+        private fun getExistingColumns(db: SupportSQLiteDatabase, tableName: String): Set<String> {
+            val cols = mutableSetOf<String>()
+            db.query("PRAGMA table_info(`$tableName`)").use { cursor ->
+                val nameIndex = cursor.getColumnIndex("name")
+                while (cursor.moveToNext()) {
+                    if (nameIndex >= 0) {
+                        cols.add(cursor.getString(nameIndex))
+                    }
+                }
+            }
+            return cols
+        }
+
+        private fun ensureAdminSchemaUpToV6(db: SupportSQLiteDatabase) {
+            // 1. admin_users
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `admin_users` (
+                    `deviceId` TEXT NOT NULL,
+                    `username` TEXT NOT NULL,
+                    `age` INTEGER NOT NULL,
+                    `password` TEXT NOT NULL,
+                    `activationKey` TEXT NOT NULL,
+                    `registeredAtTimestamp` INTEGER NOT NULL,
+                    PRIMARY KEY(`deviceId`)
+                )
+                """.trimIndent()
+            )
+            val userCols = getExistingColumns(db, "admin_users")
+            if ("registeredAtTimestamp" !in userCols) {
+                db.execSQL("ALTER TABLE `admin_users` ADD COLUMN `registeredAtTimestamp` INTEGER NOT NULL DEFAULT 0")
+            }
+
+            // 2. admin_predictions (preserve all existing rows across upgrades!)
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `admin_predictions` (
+                    `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                    `deviceId` TEXT NOT NULL,
+                    `username` TEXT NOT NULL,
+                    `matchweek` INTEGER NOT NULL,
+                    `predictionsJson` TEXT NOT NULL,
+                    `submittedAtTimestamp` INTEGER NOT NULL,
+                    `baseUsername` TEXT NOT NULL,
+                    `isDuplicateUsername` INTEGER NOT NULL
+                )
+                """.trimIndent()
+            )
+            val predCols = getExistingColumns(db, "admin_predictions")
+            if ("submittedAtTimestamp" !in predCols) {
+                db.execSQL("ALTER TABLE `admin_predictions` ADD COLUMN `submittedAtTimestamp` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("baseUsername" !in predCols) {
+                db.execSQL("ALTER TABLE `admin_predictions` ADD COLUMN `baseUsername` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("UPDATE `admin_predictions` SET `baseUsername` = `username` WHERE `baseUsername` = ''")
+            }
+            if ("isDuplicateUsername" !in predCols) {
+                db.execSQL("ALTER TABLE `admin_predictions` ADD COLUMN `isDuplicateUsername` INTEGER NOT NULL DEFAULT 0")
+            }
+
+            // 3. admin_match_results
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `admin_match_results` (
+                    `fixtureId` INTEGER NOT NULL,
+                    `matchweek` INTEGER NOT NULL,
+                    `homeScore` INTEGER NOT NULL,
+                    `awayScore` INTEGER NOT NULL,
+                    `isCanceled` INTEGER NOT NULL,
+                    `isPending` INTEGER NOT NULL,
+                    PRIMARY KEY(`fixtureId`)
+                )
+                """.trimIndent()
+            )
+            val resultCols = getExistingColumns(db, "admin_match_results")
+            if ("isCanceled" !in resultCols) {
+                db.execSQL("ALTER TABLE `admin_match_results` ADD COLUMN `isCanceled` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("isPending" !in resultCols) {
+                db.execSQL("ALTER TABLE `admin_match_results` ADD COLUMN `isPending` INTEGER NOT NULL DEFAULT 0")
+            }
+
+            // 4. used_topups
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `used_topups` (
+                    `topupId` TEXT NOT NULL,
+                    `addCount` INTEGER NOT NULL,
+                    `redeemedAt` INTEGER NOT NULL,
+                    PRIMARY KEY(`topupId`)
+                )
+                """.trimIndent()
+            )
+            val topupCols = getExistingColumns(db, "used_topups")
+            if ("redeemedAt" !in topupCols) {
+                db.execSQL("ALTER TABLE `used_topups` ADD COLUMN `redeemedAt` INTEGER NOT NULL DEFAULT 0")
+            }
+
+            // 5. admin_fixtures
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS `admin_fixtures` (
+                    `id` INTEGER NOT NULL,
+                    `matchweek` INTEGER NOT NULL,
+                    `homeTeamId` INTEGER NOT NULL,
+                    `homeTeamName` TEXT NOT NULL,
+                    `homeTeamShort` TEXT NOT NULL,
+                    `awayTeamId` INTEGER NOT NULL,
+                    `awayTeamName` TEXT NOT NULL,
+                    `awayTeamShort` TEXT NOT NULL,
+                    `kickoffTimestamp` INTEGER NOT NULL,
+                    `date` TEXT NOT NULL,
+                    `time` TEXT NOT NULL,
+                    `league` TEXT NOT NULL,
+                    `sortOrder` INTEGER NOT NULL,
+                    PRIMARY KEY(`id`)
+                )
+                """.trimIndent()
+            )
+            val fixtureCols = getExistingColumns(db, "admin_fixtures")
+            if ("sortOrder" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("league" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `league` TEXT NOT NULL DEFAULT 'Premier League'")
+            }
+            if ("date" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `date` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("time" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `time` TEXT NOT NULL DEFAULT '15:00'")
+            }
+        }
+
+        val ALL_MIGRATIONS: Array<Migration> = (1 until 6).map { fromVersion ->
+            object : Migration(fromVersion, fromVersion + 1) {
+                override fun migrate(db: SupportSQLiteDatabase) {
+                    ensureAdminSchemaUpToV6(db)
+                }
+            }
+        }.toTypedArray()
+
         fun getDatabase(context: Context): AdminDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -25,8 +169,9 @@ abstract class AdminDatabase : RoomDatabase() {
                     AdminDatabase::class.java,
                     "admin_football_predict_db"
                 )
-                .fallbackToDestructiveMigrationOnDowngrade(true)
-                .build()
+                    .addMigrations(*ALL_MIGRATIONS)
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
+                    .build()
                 INSTANCE = instance
                 instance
             }

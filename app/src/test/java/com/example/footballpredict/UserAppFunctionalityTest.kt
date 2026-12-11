@@ -225,13 +225,7 @@ class UserAppFunctionalityTest {
         assertFalse(alicePick.isSharedToAdmin)
         assertFalse(bobPick.isSharedToAdmin)
 
-        // 3. Test All Picks share-lock behavior:
-        // Mark Alice shared -> cannot delete Alice, CAN delete unshared Bob, and CAN still add new username (Charlie) until Admin locks!
-        db.footballDao().markParticipantPredictionsShared(listOf(alicePick.id))
-        myPicksVm.deletePrediction(alicePick.id)
-        waitUntil { myPicksVm.scanMessage.value?.contains("already shared", ignoreCase = true) == true }
-        assertEquals(2, db.footballDao().getParticipantPredictions(11).first().size)
-
+        // 3. Before Admin All Picks lock, all device picks stay editable & deletable (no per-pick lock!)
         myPicksVm.deletePrediction(bobPick.id)
         waitUntil {
             runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 1 }
@@ -722,8 +716,10 @@ class UserAppFunctionalityTest {
         waitUntil { myPicksVm.participantPredictions.value.isNotEmpty() }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("mypicks_share_all_lock_button").performClick()
+        composeTestRule.onNodeWithTag("mypicks_share_all_lock_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("mypicks_share_button").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_mark_shared_done").assertDoesNotExist()
         composeTestRule.onNodeWithText("File").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("mypicks_file_tab_content").performScrollTo().assertIsDisplayed()
@@ -873,9 +869,47 @@ class UserAppFunctionalityTest {
         )
         waitUntil { myPicksVm.participantPredictions.value.size == 2 || runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 2 } }
 
-        // Sender triggers Share All Picks (All Users) -> must include ALL participants & lock sender
+        // Before Admin locks, calling generateAllPicksQrData(shareAllUsers = true) MUST NOT emit a locking payload or lock the sender!
         myPicksVm.generateAllPicksQrData(shareAllUsers = true)
         waitUntil { myPicksVm.allPicksPayloadJson.value != null }
+        val unlockedShareJson = JSONObject(myPicksVm.allPicksPayloadJson.value!!)
+        assertEquals("FP_PEER_PICKS_SHARE", unlockedShareJson.getString("type"))
+        assertFalse(unlockedShareJson.getBoolean("isAllPicksShare"))
+        assertFalse(unlockedShareJson.getBoolean("isLocked"))
+        assertFalse(AppSettings.isAdminLocked.value)
+
+        // Official Admin All-Picks export locks the sender device
+        val adminAllPicksJson = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isAllPicksShare", true)
+            put("matchweek", 11)
+            put("batchId", "mw_11_allpicks")
+            put("lockedAt", System.currentTimeMillis())
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "LocalAlice"); put("deviceId", myPicksVm.localDeviceId)
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 1) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 0); put("awayScore", 0) })
+                    })
+                })
+                put(JSONObject().apply {
+                    put("username", "RemoteBob"); put("deviceId", "dev-remote-bob")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 1); put("awayScore", 1) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 3); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(adminAllPicksJson)
+        waitUntil { AppSettings.isAdminLocked.value }
+
+        // Now that sender is Admin-locked, Share All Picks to Peers emits FP_ALL_PICKS_EXPORT with isLocked = true
+        myPicksVm.generateAllPicksQrData(shareAllUsers = true)
+        waitUntil { myPicksVm.allPicksPayloadJson.value?.contains("FP_ALL_PICKS_EXPORT") == true }
         val sharedPayloadStr = myPicksVm.allPicksPayloadJson.value!!
         val sharedPayloadJson = JSONObject(sharedPayloadStr)
         assertEquals("FP_ALL_PICKS_EXPORT", sharedPayloadJson.getString("type"))
@@ -884,15 +918,12 @@ class UserAppFunctionalityTest {
         assertTrue(PayloadSigner.verifyUserPayload(sharedPayloadJson))
         assertEquals(2, sharedPayloadJson.getJSONArray("allPredictions").length())
 
-        myPicksVm.markAllPicksSharedAndLock()
-        waitUntil { AppSettings.isAdminLocked.value }
-
-        // Sender cannot add/edit/delete after All Picks lock
+        // Sender cannot add/edit/delete after Admin All Picks lock
         predictionsVm.updatePredictorIdentity("LateUser")
         predictionsVm.lockAndSavePredictions()
         waitUntil { predictionsVm.predictionError.value?.contains("locked", ignoreCase = true) == true }
 
-        // Simulate Receiver User device importing that User-shared All Picks payload via Matches/Predictions flow
+        // Simulate Receiver User device importing that peer-relayed locked All Picks payload via Matches/Predictions flow
         AppSettings.resetForTesting()
         db.footballDao().deleteParticipantPredictionsForMatchweek(11)
         predictionsVm.submitPrediction(loaded[0], 9, 9) // existing draft score on receiver
@@ -903,11 +934,11 @@ class UserAppFunctionalityTest {
         assertTrue(db.footballDao().getParticipantPredictions(11).first().all { it.isSharedToAdmin })
         assertTrue(db.footballDao().getFixturesForMatchweek(11).first().all { it.predictedHomeScore == null })
 
-        // Verify receiver via MyPicksViewModel also locks on sliced All Picks QR import (max 2 picks per slice)
+        // Verify receiver via MyPicksViewModel also locks on sliced locked peer-relayed All Picks QR import (max 2 picks per slice)
         AppSettings.resetForTesting()
         db.footballDao().deleteParticipantPredictionsForMatchweek(11)
         val slicedFrame1 = PayloadSigner.signUserPayload(JSONObject().apply {
-            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true); put("isAllPicksShare", true)
             put("matchweek", 11); put("batchId", "mw11_slices"); put("f", 1); put("total", 2)
             put("allPredictions", JSONArray().apply {
                 put(JSONObject().apply {
@@ -919,7 +950,7 @@ class UserAppFunctionalityTest {
             })
         }).toString()
         val slicedFrame2 = PayloadSigner.signUserPayload(JSONObject().apply {
-            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true); put("isAllPicksShare", true)
             put("matchweek", 11); put("batchId", "mw11_slices"); put("f", 2); put("total", 2)
             put("allPredictions", JSONArray().apply {
                 put(JSONObject().apply {
@@ -944,7 +975,7 @@ class UserAppFunctionalityTest {
     }
 
     @Test
-    fun smsTextTransfer_buildsOrderedUnbStringAndWorksInMyPicksUi() {
+    fun smsTextTransfer_buildsOrderedUnbStringAndPerPickQrSmsWifiButtonsWorkWithoutLocking() {
         val predictionsVm = PredictionsViewModel(app)
         predictionsVm.updateFixturesFromQr(sampleFixturesJson(11, "mw_11_sms"))
         waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(11).first().size == 2 } }
@@ -971,30 +1002,41 @@ class UserAppFunctionalityTest {
         }
         waitUntil { myPicksVm.participantPredictions.value.isNotEmpty() }
         composeTestRule.waitForIdle()
+        val pickId = myPicksVm.participantPredictions.value.first().id
         assertEquals("UNB GN11 Coach_Sam 2-1 0-0", myPicksVm.buildSmsPredictionText())
 
-        // Open Share All Picks & Lock modal, verify SMS tab shows the exact UNB string, and verify Copy Text marks shared
-        composeTestRule.onNodeWithTag("mypicks_share_all_lock_button").performClick()
-        composeTestRule.waitForIdle()
+        // Per-pick QR, SMS, and Wi-Fi buttons appear right on top of the user's pick card
+        composeTestRule.onNodeWithTag("mypicks_pick_qr_button_$pickId").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_pick_sms_button_$pickId").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_pick_wifi_button_$pickId").performScrollTo().assertIsDisplayed()
 
-        composeTestRule.onNodeWithTag("mypicks_sms_tab").performScrollTo().performClick()
+        // Tap per-pick SMS button -> opens modal directly on SMS tab with exact UNB string; Copy Text does NOT lock pick!
+        composeTestRule.onNodeWithTag("mypicks_pick_sms_button_$pickId").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("mypicks_sms_text").performScrollTo().assertTextContains("UNB GN11 Coach_Sam 2-1 0-0")
         composeTestRule.onNodeWithTag("mypicks_copy_sms_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-
-        waitUntil {
-            runBlocking(Dispatchers.IO) {
-                db.footballDao().getParticipantPredictions(11).first().firstOrNull()?.isSharedToAdmin == true
-            }
-        }
-
-        // Complete "Shared & Done" -> shows Lock All confirmation dialog -> confirming locks the All Picks matchweek!
-        composeTestRule.onNodeWithTag("mypicks_mark_shared_done").performScrollTo().performClick()
+        composeTestRule.onNodeWithTag("mypicks_mark_shared_done").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("mypicks_transfer_close_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mypicks_confirm_lock_all_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("mypicks_confirm_lock_all_button").performClick()
-        waitUntil { AppSettings.isAdminLocked.value }
+
+        // Tap per-pick Wi-Fi button -> opens modal directly on Wi-Fi Direct panel without locking
+        composeTestRule.onNodeWithTag("mypicks_pick_wifi_button_$pickId").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_transfer_close_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Tap per-pick QR button -> opens modal directly on QR display without locking
+        composeTestRule.onNodeWithTag("mypicks_pick_qr_button_$pickId").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_transfer_close_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Neither the pick nor the app is locked!
+        val afterSharing = runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictionById(pickId) }
+        assertNotNull(afterSharing)
+        assertFalse(afterSharing!!.isSharedToAdmin)
+        assertFalse(AppSettings.isAdminLocked.value)
     }
 
     @Test
@@ -1066,7 +1108,7 @@ class UserAppFunctionalityTest {
         composeTestRule.onNodeWithTag("mypicks_scan_dialog").assertIsDisplayed()
 
         val picksFrame1 = PayloadSigner.signUserPayload(JSONObject().apply {
-            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true); put("isAllPicksShare", true)
             put("matchweek", 11); put("batchId", "anim_all_1"); put("f", 1); put("total", 2)
             put("allPredictions", JSONArray().apply {
                 put(JSONObject().apply {
@@ -1078,7 +1120,7 @@ class UserAppFunctionalityTest {
             })
         }).toString()
         val picksFrame2 = PayloadSigner.signUserPayload(JSONObject().apply {
-            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true)
+            put("type", "FP_ALL_PICKS_EXPORT"); put("fromAdmin", false); put("isLocked", true); put("isAllPicksShare", true)
             put("matchweek", 11); put("batchId", "anim_all_1"); put("f", 2); put("total", 2)
             put("allPredictions", JSONArray().apply {
                 put(JSONObject().apply {
@@ -1325,7 +1367,7 @@ class UserAppFunctionalityTest {
     }
 
     @Test
-    fun sharedAndDoneMistakeRecovery_unlockEditAndReshareBeforeAdminLockBlockedAfterLock(): Unit = runBlocking {
+    fun noPrematureLocking_picksStayDirectlyEditableUntilAdminAllPicksReceived(): Unit = runBlocking {
         val myPicksVm = MyPicksViewModel(app)
         val predictionsVm = PredictionsViewModel(app)
         predictionsVm.updateFixturesFromQr(sampleFixturesJson(11, "mw_11_rec"))
@@ -1341,7 +1383,7 @@ class UserAppFunctionalityTest {
                     predictionsJson = JSONArray().apply {
                         put(JSONObject().apply { put("fixtureId", 1101); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 3); put("awayScore", 0) })
                     }.toString(),
-                    isSharedToAdmin = true
+                    isSharedToAdmin = false
                 )
             )
         )
@@ -1360,25 +1402,13 @@ class UserAppFunctionalityTest {
             }
         }
         composeTestRule.waitUntil(timeoutMillis = 5000) {
-            composeTestRule.onAllNodesWithTag("mypicks_unlock_shared_button_${savedPick.id}").fetchSemanticsNodes().isNotEmpty()
-        }
-
-        // 1. Tap Unlock icon on shared card -> confirm dialog -> unlocks pick!
-        composeTestRule.onNodeWithTag("mypicks_unlock_shared_button_${savedPick.id}").performScrollTo().performClick()
-        composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("mypicks_unlock_confirm_dialog").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("mypicks_unlock_confirm_yes").performClick()
-
-        waitUntil {
-            runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictionById(savedPick.id)?.isSharedToAdmin == false }
-        }
-
-        // 2. Tap Edit button on now-unshared card -> reloads draft & navigates to Matches!
-        composeTestRule.mainClock.advanceTimeBy(5000L)
-        composeTestRule.waitForIdle()
-        composeTestRule.waitUntil(timeoutMillis = 5000) {
             composeTestRule.onAllNodesWithTag("mypicks_edit_button_${savedPick.id}").fetchSemanticsNodes().isNotEmpty()
         }
+
+        // 1. Unlocked pick is directly editable even after exporting/sharing (no Shared & Done or Unlock needed)
+        assertNotNull(myPicksVm.exportAllPicksFileUri(app, shareAllUsers = false, singleUsername = "MistakeUser"))
+        assertFalse(AppSettings.isAdminLocked.value)
+
         composeTestRule.onNodeWithTag("mypicks_edit_button_${savedPick.id}").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         waitUntil { navigatedToMatches }
@@ -1392,17 +1422,32 @@ class UserAppFunctionalityTest {
         assertEquals(3, restoredFixture!!.predictedHomeScore)
         assertEquals(0, restoredFixture.predictedAwayScore)
 
-        // 3. Re-insert & lock by Admin -> unmarkPredictionShared MUST be strictly refused!
-        db.footballDao().insertParticipantPredictions(
-            listOf(savedPick.copy(id = 0, isSharedToAdmin = true))
-        )
-        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().isNotEmpty() } }
-        val lockedPickId = db.footballDao().getParticipantPredictions(11).first().first().id
-        AppSettings.setAdminLocked(true, System.currentTimeMillis(), "mw_11_rec")
+        // 2. Receive official Admin All Picks -> locks app, blocks edits/deletes, and shows Share All Picks to Peers button!
+        val adminLockPayload = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isAllPicksShare", true)
+            put("matchweek", 11)
+            put("batchId", "mw_11_rec")
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "MistakeUser")
+                    put("deviceId", myPicksVm.localDeviceId)
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 3); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(adminLockPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        composeTestRule.waitForIdle()
 
-        myPicksVm.unmarkPredictionShared(lockedPickId)
-        waitUntil { myPicksVm.scanMessage.value?.contains("permanently locked", ignoreCase = true) == true }
-        assertTrue(db.footballDao().getParticipantPredictionById(lockedPickId)!!.isSharedToAdmin)
+        val lockedPickId = db.footballDao().getParticipantPredictions(11).first().first().id
+        composeTestRule.onNodeWithTag("mypicks_share_peers_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_edit_button_$lockedPickId").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("mypicks_delete_button_$lockedPickId").assertDoesNotExist()
     }
 
     @Test

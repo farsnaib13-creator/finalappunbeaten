@@ -36,13 +36,13 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -121,9 +121,8 @@ fun MyPicksScreen(
     var showScannerDialog by remember { mutableStateOf(false) }
     var showReceiveOptionsDialog by remember { mutableStateOf(false) }
     var showTransferModal by remember { mutableStateOf(false) }
+    var transferInitialTab by remember { mutableStateOf(0) }
     var showWifiReceiveDialog by remember { mutableStateOf(false) }
-    var showConfirmLockAllDialog by remember { mutableStateOf(false) }
-    var pendingUnlockItem by remember { mutableStateOf<com.example.footballpredict.data.db.ParticipantPredictionEntity?>(null) }
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
 
@@ -241,6 +240,7 @@ fun MyPicksScreen(
                         if (isAdminLocked) {
                             Button(
                                 onClick = {
+                                    transferInitialTab = 0
                                     viewModel.generateAllPicksQrData(shareAllUsers = true)
                                     showTransferModal = true
                                 },
@@ -259,6 +259,7 @@ fun MyPicksScreen(
                         } else {
                             Button(
                                 onClick = {
+                                    transferInitialTab = 0
                                     viewModel.generateAllPicksQrData(shareAllUsers = false)
                                     showTransferModal = true
                                 },
@@ -289,25 +290,6 @@ fun MyPicksScreen(
                                 Spacer(modifier = Modifier.width(3.dp))
                                 Text(AppStrings.get("receive_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                             }
-                        }
-                    }
-
-                    if (!isAdminLocked && participantPredictions.isNotEmpty()) {
-                        Button(
-                            onClick = {
-                                viewModel.generateAllPicksQrData(shareAllUsers = true)
-                                showTransferModal = true
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("mypicks_share_all_lock_button"),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853), contentColor = Color.White)
-                        ) {
-                            Icon(Icons.Default.Lock, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(AppStrings.get("share_all_lock_caps"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                         }
                     }
                 }
@@ -405,6 +387,100 @@ fun MyPicksScreen(
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
+                                if (isThisDevice) {
+                                    Surface(
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                        shape = RoundedCornerShape(12.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = 8.dp, vertical = 4.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    transferInitialTab = 0
+                                                    viewModel.generateSinglePickQrData(item)
+                                                    showTransferModal = true
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("mypicks_pick_qr_button_${item.id}"),
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = Color(0xFF0284C7).copy(alpha = 0.16f),
+                                                    contentColor = Color(0xFF0284C7)
+                                                )
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.QrCode,
+                                                    contentDescription = "Share ${item.username} via QR",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                            }
+
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    transferInitialTab = 4
+                                                    viewModel.generateSinglePickQrData(item)
+                                                    showTransferModal = true
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("mypicks_pick_sms_button_${item.id}"),
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = Color(0xFF8B5CF6).copy(alpha = 0.16f),
+                                                    contentColor = Color(0xFF8B5CF6)
+                                                )
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Sms,
+                                                    contentDescription = "Share ${item.username} via SMS",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("SMS", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                            }
+
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    transferInitialTab = 3
+                                                    viewModel.generateSinglePickQrData(item)
+                                                    showTransferModal = true
+                                                },
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("mypicks_pick_wifi_button_${item.id}"),
+                                                shape = RoundedCornerShape(10.dp),
+                                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = Color(0xFF00C853).copy(alpha = 0.16f),
+                                                    contentColor = Color(0xFF00A152)
+                                                )
+                                            ) {
+                                                Icon(
+                                                    Icons.Default.Wifi,
+                                                    contentDescription = "Share ${item.username} via Wi-Fi",
+                                                    modifier = Modifier.size(18.dp)
+                                                )
+                                                Spacer(modifier = Modifier.width(4.dp))
+                                                Text("Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                            }
+                                        }
+                                    }
+                                }
+
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -457,18 +533,18 @@ fun MyPicksScreen(
                                                     }
                                                 }
                                                 Surface(
-                                                    color = when {
-                                                        isAdminLocked -> MaterialTheme.colorScheme.errorContainer
-                                                        item.isSharedToAdmin -> Color(0xFF0284C7)
-                                                        else -> Color(0xFF00C853)
+                                                    color = if (isAdminLocked) {
+                                                        MaterialTheme.colorScheme.errorContainer
+                                                    } else {
+                                                        Color(0xFF00C853)
                                                     },
                                                     shape = RoundedCornerShape(6.dp)
                                                 ) {
                                                     Text(
-                                                        text = when {
-                                                            isAdminLocked -> AppStrings.get("admin_locked")
-                                                            item.isSharedToAdmin -> AppStrings.get("shared_locked")
-                                                            else -> AppStrings.get("unshared")
+                                                        text = if (isAdminLocked) {
+                                                            AppStrings.get("admin_locked")
+                                                        } else {
+                                                            AppStrings.get("unshared")
                                                         },
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 9.sp,
@@ -498,71 +574,32 @@ fun MyPicksScreen(
                                         Row(verticalAlignment = Alignment.CenterVertically) {
                                             IconButton(
                                                 onClick = {
-                                                    viewModel.generateSinglePickQrData(item)
-                                                    showTransferModal = true
+                                                    viewModel.preparePickForEditing(item.id) {
+                                                        onNavigateToMatches()
+                                                    }
                                                 },
                                                 modifier = Modifier
-                                                    .size(44.dp)
-                                                    .testTag("mypicks_reshare_button_${item.id}")
+                                                    .size(48.dp)
+                                                    .testTag("mypicks_edit_button_${item.id}")
                                             ) {
                                                 Icon(
-                                                    Icons.Default.Share,
-                                                    contentDescription = AppStrings.get("reshare_pick"),
-                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    Icons.Default.Edit,
+                                                    contentDescription = AppStrings.get("edit_pick"),
+                                                    tint = Color(0xFFF59E0B),
                                                     modifier = Modifier.size(20.dp)
                                                 )
                                             }
-                                            if (!item.isSharedToAdmin) {
-                                                IconButton(
-                                                    onClick = {
-                                                        viewModel.preparePickForEditing(item.id) {
-                                                            onNavigateToMatches()
-                                                        }
-                                                    },
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .testTag("mypicks_edit_button_${item.id}")
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Edit,
-                                                        contentDescription = AppStrings.get("edit_pick"),
-                                                        tint = Color(0xFFF59E0B),
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                                IconButton(
-                                                    onClick = { viewModel.deletePrediction(item.id) },
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .testTag("mypicks_delete_button_${item.id}")
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.Delete,
-                                                        contentDescription = AppStrings.get("delete"),
-                                                        tint = MaterialTheme.colorScheme.error,
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            } else if (isThisDevice) {
-                                                IconButton(
-                                                    onClick = { pendingUnlockItem = item },
-                                                    modifier = Modifier
-                                                        .size(44.dp)
-                                                        .testTag("mypicks_unlock_shared_button_${item.id}")
-                                                ) {
-                                                    Icon(
-                                                        Icons.Default.LockOpen,
-                                                        contentDescription = AppStrings.get("unlock_shared"),
-                                                        tint = Color(0xFFF59E0B),
-                                                        modifier = Modifier.size(20.dp)
-                                                    )
-                                                }
-                                            } else {
+                                            IconButton(
+                                                onClick = { viewModel.deletePrediction(item.id) },
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .testTag("mypicks_delete_button_${item.id}")
+                                            ) {
                                                 Icon(
-                                                    Icons.Default.Lock,
-                                                    contentDescription = AppStrings.get("locked"),
-                                                    tint = MaterialTheme.colorScheme.outline,
-                                                    modifier = Modifier.padding(horizontal = 8.dp).size(18.dp)
+                                                    Icons.Default.Delete,
+                                                    contentDescription = AppStrings.get("delete"),
+                                                    tint = MaterialTheme.colorScheme.error,
+                                                    modifier = Modifier.size(20.dp)
                                                 )
                                             }
                                         }
@@ -692,7 +729,7 @@ fun MyPicksScreen(
     }
 
     if (showTransferModal) {
-        val lockAllMode = isSharingAllUsers || isAdminLocked
+        val lockAllMode = isSharingAllUsers && isAdminLocked
         val modalTitle = when {
             !sharingSingleUsername.isNullOrBlank() -> sharingSingleUsername ?: "User"
             lockAllMode -> "AllPicks_Game$activeMatchweek"
@@ -705,32 +742,11 @@ fun MyPicksScreen(
             isLoadingQr = isGeneratingQr,
             payloadJson = allPicksPayloadJson,
             smsText = viewModel.buildSmsPredictionText(sharingSingleUsername),
+            initialTab = transferInitialTab,
             onDismiss = { showTransferModal = false },
-            onMarkSharedAndDone = {
-                if (lockAllMode && !isAdminLocked) {
-                    showConfirmLockAllDialog = true
-                } else if (lockAllMode) {
-                    showTransferModal = false
-                } else {
-                    viewModel.markDevicePredictionsSharedToAdmin(sharingSingleUsername)
-                    showTransferModal = false
-                    coroutineScope.launch {
-                        val res = snackbarHostState.showSnackbar(
-                            message = copiedPicksSharedMsg,
-                            actionLabel = undoLabel,
-                            duration = SnackbarDuration.Long
-                        )
-                        if (res == SnackbarResult.ActionPerformed) {
-                            viewModel.undoLastMarkShared()
-                        }
-                    }
-                }
-            },
             onWifiTransferSuccess = {
-                if (lockAllMode && !isAdminLocked) {
-                    showConfirmLockAllDialog = true
-                } else if (!lockAllMode) {
-                    viewModel.markDevicePredictionsSharedToAdmin(sharingSingleUsername)
+                coroutineScope.launch {
+                    snackbarHostState.showSnackbar("Predictions sent via Wi-Fi Direct!")
                 }
             },
             onSendSms = {
@@ -761,87 +777,10 @@ fun MyPicksScreen(
                 val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
                 val clip = ClipData.newPlainText("All Picks Data", payload)
                 clipboard.setPrimaryClip(clip)
-                if (!lockAllMode) {
-                    viewModel.markDevicePredictionsSharedToAdmin(sharingSingleUsername)
-                }
                 coroutineScope.launch {
                     snackbarHostState.showSnackbar(
                         if (lockAllMode) copiedAllPicksLockedMsg else copiedPicksSharedMsg
                     )
-                }
-            }
-        )
-    }
-
-    if (showConfirmLockAllDialog) {
-        AlertDialog(
-            onDismissRequest = { showConfirmLockAllDialog = false },
-            modifier = Modifier.testTag("mypicks_confirm_lock_all_dialog"),
-            title = {
-                Text(
-                    AppStrings.format("confirm_lock_all_title", activeMatchweek),
-                    fontWeight = FontWeight.Bold
-                )
-            },
-            text = {
-                Text(
-                    AppStrings.format("confirm_lock_all_body", activeMatchweek),
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showConfirmLockAllDialog = false
-                        showTransferModal = false
-                        viewModel.markAllPicksSharedAndLock()
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                    modifier = Modifier.testTag("mypicks_confirm_lock_all_button")
-                ) {
-                    Text(AppStrings.get("confirm_lock_now"), fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { showConfirmLockAllDialog = false },
-                    modifier = Modifier.testTag("mypicks_cancel_lock_all_button")
-                ) {
-                    Text(AppStrings.get("cancel"))
-                }
-            }
-        )
-    }
-
-    pendingUnlockItem?.let { target ->
-        AlertDialog(
-            onDismissRequest = { pendingUnlockItem = null },
-            modifier = Modifier.testTag("mypicks_unlock_confirm_dialog"),
-            title = {
-                Text(AppStrings.get("unlock_shared_title"), fontWeight = FontWeight.Bold)
-            },
-            text = {
-                Text(
-                    AppStrings.format("unlock_shared_body", target.username),
-                    fontSize = 13.sp
-                )
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        val idToUnlock = target.id
-                        pendingUnlockItem = null
-                        viewModel.unmarkPredictionShared(idToUnlock)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF59E0B), contentColor = Color.Black),
-                    modifier = Modifier.testTag("mypicks_unlock_confirm_yes")
-                ) {
-                    Text(AppStrings.get("unlock_shared"), fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingUnlockItem = null }) {
-                    Text(AppStrings.get("cancel"))
                 }
             }
         )
@@ -930,15 +869,15 @@ fun PredictionTransferModal(
     isLoadingQr: Boolean = false,
     payloadJson: String? = null,
     smsText: String = "",
+    initialTab: Int = 0,
     onDismiss: () -> Unit,
-    onMarkSharedAndDone: () -> Unit = onDismiss,
     onWifiTransferSuccess: () -> Unit = {},
     onSendSms: () -> Unit = {},
     onCopySmsText: () -> Unit = {},
     onShareFile: () -> Unit,
     onCopyData: () -> Unit
 ) {
-    var selectedTab by remember { mutableStateOf(0) }
+    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     var currentFrameIndex by remember(animatedBitmaps) { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
 
@@ -1300,28 +1239,16 @@ fun PredictionTransferModal(
                     }
                 }
 
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("mypicks_transfer_close_button"),
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White)
                 ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                        shape = RoundedCornerShape(12.dp)
-                    ) {
-                        Text(AppStrings.get("close"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = onMarkSharedAndDone,
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("mypicks_mark_shared_done"),
-                        shape = RoundedCornerShape(12.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853), contentColor = Color.White)
-                    ) {
-                        Text(AppStrings.get("shared_and_done"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                    }
+                    Text(AppStrings.get("close"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         },
