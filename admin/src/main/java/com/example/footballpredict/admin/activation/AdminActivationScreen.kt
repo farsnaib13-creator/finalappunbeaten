@@ -48,12 +48,13 @@ fun AdminActivationScreen(
     onActivated: () -> Unit
 ) {
     val deviceId = remember { activationManager.getDeviceId() }
+    val deviceName = remember { activationManager.getDeviceDisplayName() }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isScanning by remember { mutableStateOf(false) }
     var manualKeyInput by remember { mutableStateOf("") }
 
-    val regQrBitmap = remember(deviceId) {
-        val payload = "FP_ADMIN_REG:$deviceId"
+    val regQrBitmap = remember(deviceId, deviceName) {
+        val payload = "FP_ADMIN_REG:$deviceId|$deviceName"
         QrBitmapHelper.createQrBitmap(payload, 512)
     }
 
@@ -114,6 +115,14 @@ fun AdminActivationScreen(
                         .padding(10.dp)
                 )
             }
+
+            Text(
+                "Device: $deviceName",
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onBackground,
+                modifier = Modifier.testTag("admin_reg_device_name_text")
+            )
 
             Text(
                 "Serial ID: $deviceId",

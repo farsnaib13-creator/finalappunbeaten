@@ -93,6 +93,12 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     private val _singleQrBitmap = MutableStateFlow<Bitmap?>(null)
     val singleQrBitmap: StateFlow<Bitmap?> = _singleQrBitmap.asStateFlow()
 
+    private val _isGeneratingQr = MutableStateFlow(false)
+    val isGeneratingQr: StateFlow<Boolean> = _isGeneratingQr.asStateFlow()
+
+    private val _showSubmissionModal = MutableStateFlow(false)
+    val showSubmissionModal: StateFlow<Boolean> = _showSubmissionModal.asStateFlow()
+
     private val _lastSubmissionPayloadJson = MutableStateFlow<String?>(null)
     val lastSubmissionPayloadJson: StateFlow<String?> = _lastSubmissionPayloadJson.asStateFlow()
 
@@ -108,10 +114,23 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     init {
         AppSettings.init(application)
         viewModelScope.launch {
-            val profile = activationManager.userProfileFlow.first()
-            if (profile.username.isNotBlank() && predictorIdentity.value.isBlank()) {
-                predictorIdentity.value = profile.username
+            val pendingEdit = AppSettings.consumePendingEditUsername()
+            if (!pendingEdit.isNullOrBlank()) {
+                predictorIdentity.value = UsernameUtils.limitInput(pendingEdit)
+            } else {
+                val profile = activationManager.userProfileFlow.first()
+                if (profile.username.isNotBlank() && predictorIdentity.value.isBlank()) {
+                    predictorIdentity.value = profile.username
+                }
             }
+        }
+    }
+
+    fun consumePendingEditUsername() {
+        val pending = AppSettings.pendingEditUsername.value
+        if (!pending.isNullOrBlank()) {
+            predictorIdentity.value = UsernameUtils.limitInput(pending)
+            AppSettings.setPendingEditUsername(null)
         }
     }
 
@@ -167,7 +186,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             val deviceId = activationManager.getDeviceId()
 
             val existingPicks = dao.getParticipantPredictions(matchweek).first()
-            val leaderboardEntries = dao.getOverallLeaderboard().first()
+            val leaderboardEntries = dao.getLeaderboardForMatchweek(matchweek).first()
             val isTaken = existingPicks.any { it.username.equals(username, ignoreCase = true) } ||
                 leaderboardEntries.any { it.username.equals(username, ignoreCase = true) }
 
@@ -238,44 +257,57 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             _lastLockedUsername.value = username
             _lastSubmissionSmsText.value = "UNB GN$matchweek $safeSmsUsername ${smsScores.joinToString(" ")}"
             _lastSubmissionPayloadJson.value = fullPayload
+            _singleQrBitmap.value = null
+            _submissionQrBitmap.value = null
+            _animatedQrBitmaps.value = emptyList()
+            _isGeneratingQr.value = true
+            _showSubmissionModal.value = true
 
             val subBatchId = "sub_${deviceId.take(6)}_${System.currentTimeMillis()}"
             val monotonicTs = timeManager.getCurrentMonotonicTime()
             val predItems = (0 until predictionsArray.length()).map { predictionsArray.getJSONObject(it) }
-            val (singleBmp, frameBitmaps) = withContext(Dispatchers.Default) {
-                val single = QrBitmapHelper.createQrBitmap(fullPayload, 512)
-                // Strictly 1 match prediction per animated QR frame for crisp low-density scanning
-                val frames = mutableListOf<Bitmap>()
-                val chunks = predItems.chunked(1)
-                for ((idx, chunk) in chunks.withIndex()) {
-                    val chunkArr = JSONArray().apply { chunk.forEach { put(it) } }
-                    val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
-                        put("t", "FP_SUB")
-                        put("d", deviceId)
-                        put("u", username)
-                        put("mw", matchweek)
-                        put("batchId", subBatchId)
-                        put("f", idx + 1)
-                        put("total", chunks.size)
-                        put("ts", monotonicTs)
-                        put("p", chunkArr)
-                    }).toString()
-                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
-                    if (bmp == null) {
-                        frames.clear()
-                        break
+            try {
+                val (singleBmp, frameBitmaps) = withContext(Dispatchers.Default) {
+                    val single = if (fullPayload.length <= 1600) {
+                        QrBitmapHelper.createQrBitmap(fullPayload, 512)
+                    } else {
+                        null
                     }
-                    frames.add(bmp)
+                    // Strictly 1 match prediction per animated QR frame for crisp low-density scanning
+                    val frames = mutableListOf<Bitmap>()
+                    val chunks = predItems.chunked(1)
+                    for ((idx, chunk) in chunks.withIndex()) {
+                        val chunkArr = JSONArray().apply { chunk.forEach { put(it) } }
+                        val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                            put("t", "FP_SUB")
+                            put("d", deviceId)
+                            put("u", username)
+                            put("mw", matchweek)
+                            put("batchId", subBatchId)
+                            put("f", idx + 1)
+                            put("total", chunks.size)
+                            put("ts", monotonicTs)
+                            put("p", chunkArr)
+                        }).toString()
+                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
+                        if (bmp == null) {
+                            frames.clear()
+                            break
+                        }
+                        frames.add(bmp)
+                    }
+                    single to frames
                 }
-                single to frames
-            }
 
-            _singleQrBitmap.value = singleBmp
-            _submissionQrBitmap.value = singleBmp
-            if (frameBitmaps.isNotEmpty()) {
-                _animatedQrBitmaps.value = frameBitmaps
-            } else if (singleBmp != null) {
-                _animatedQrBitmaps.value = listOf(singleBmp)
+                _singleQrBitmap.value = singleBmp
+                _submissionQrBitmap.value = singleBmp ?: frameBitmaps.firstOrNull()
+                if (frameBitmaps.isNotEmpty()) {
+                    _animatedQrBitmaps.value = frameBitmaps
+                } else if (singleBmp != null) {
+                    _animatedQrBitmaps.value = listOf(singleBmp)
+                }
+            } finally {
+                _isGeneratingQr.value = false
             }
 
             _predictionError.value = "Predictions saved to All Picks for '@$username'!"
@@ -293,10 +325,71 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 val row = dao.getParticipantPredictions(mw).first()
                     .firstOrNull { it.username.equals(uname, ignoreCase = true) }
                 if (row != null) {
+                    lastLockedParticipantId = row.id
                     dao.markParticipantPredictionsShared(listOf(row.id))
                 }
             }
-            _predictionError.value = "Prediction for '@${_lastLockedUsername.value ?: ""}' marked shared & locked!"
+            _predictionError.value = "Prediction for '@${_lastLockedUsername.value ?: ""}' marked as shared."
+        }
+    }
+
+    fun unmarkLastSubmissionShared() {
+        viewModelScope.launch {
+            if (AppSettings.isAdminLocked.value) {
+                _predictionError.value = "Cannot undo: Game #${selectedMatchweek.value} is locked by Admin."
+                return@launch
+            }
+            val id = lastLockedParticipantId
+            if (id != null) {
+                dao.unmarkParticipantPredictionShared(id)
+                _predictionError.value = "Restored '@${_lastLockedUsername.value ?: ""}' to editable in All Picks."
+            }
+        }
+    }
+
+    fun reopenLastSubmissionForEditing() {
+        viewModelScope.launch {
+            if (AppSettings.isAdminLocked.value) {
+                _predictionError.value = "Cannot edit: Game #${selectedMatchweek.value} is locked by Admin."
+                return@launch
+            }
+            val id = lastLockedParticipantId
+            val row = if (id != null) {
+                dao.getParticipantPredictionById(id)
+            } else {
+                val uname = _lastLockedUsername.value
+                if (uname != null) {
+                    dao.getParticipantPredictions(selectedMatchweek.value).first()
+                        .firstOrNull { it.username.equals(uname, ignoreCase = true) }
+                } else null
+            }
+            if (row != null) {
+                dao.clearAllDraftPredictions()
+                val arr = runCatching { JSONArray(row.predictionsJson) }.getOrNull() ?: JSONArray()
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val fid = obj.optInt("fixtureId", obj.optInt("id", -1))
+                    if (fid > 0) {
+                        dao.insertPrediction(
+                            PredictionEntity(
+                                fixtureId = fid,
+                                predictedHomeScore = obj.optInt("homeScore", obj.optInt("hs", 0)),
+                                predictedAwayScore = obj.optInt("awayScore", obj.optInt("as", 0)),
+                                isSubmitted = true
+                            )
+                        )
+                    }
+                }
+                dao.deleteParticipantPrediction(row.id)
+                predictorIdentity.value = UsernameUtils.limitInput(row.username)
+                lastLockedParticipantId = null
+                _showSubmissionModal.value = false
+                dismissQrDialog()
+                _predictionError.value = "Loaded '@${row.username}' back into Matches so you can fix your scores!"
+            } else {
+                _showSubmissionModal.value = false
+                dismissQrDialog()
+            }
         }
     }
 
@@ -400,8 +493,13 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     fun importFixturesFromJsonUri(context: Context, uri: Uri) {
         viewModelScope.launch {
             try {
-                val inputStream = context.contentResolver.openInputStream(uri)
-                val fileContent = inputStream?.bufferedReader().use { it?.readText() } ?: return@launch
+                val fileContent = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }
+                if (fileContent.isNullOrBlank()) {
+                    _predictionError.value = "Could not read selected .fnc file or file is empty."
+                    return@launch
+                }
                 val json = FncFileCodec.decodeFncString(fileContent)
                 applyImportedFixturesOrLockPayload(json)
             } catch (e: Exception) {
@@ -419,7 +517,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     _predictionError.value = "Invalid or tampered Admin fixtures signature. Import rejected."
                     return@withLock
                 }
-                val matchweek = json.optInt("matchweek", json.optInt("mw", 11))
+                val matchweek = json.optInt("matchweek", json.optInt("mw", AppSettings.activeMatchweek.value))
                 val frameIdx = json.optInt("f", 1)
                 val totalFrames = json.optInt("total", 1)
                 val incomingBatchId = json.optString(
@@ -427,13 +525,13 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     "mw_${matchweek}_${json.optLong("exportedAt", 0L)}"
                 )
 
-                // Block re-importing the same locked matchweek/batch to prevent bypassing Admin lock
+                // Block ONLY re-importing the exact same locked game/batch; allow ANY new Game Number (higher OR lower) chosen by Admin
                 if (AppSettings.isAdminLocked.value) {
                     val lockedBatch = AppSettings.lockedBatchId.value
                     val activeMw = AppSettings.activeMatchweek.value
                     val isSameLockedBatch = (lockedBatch != null && incomingBatchId == lockedBatch) ||
-                        (matchweek <= activeMw && incomingBatchId.endsWith("_0"))
-                    if (isSameLockedBatch || matchweek < activeMw) {
+                        (matchweek == activeMw && incomingBatchId.endsWith("_0"))
+                    if (isSameLockedBatch) {
                         accumulatedFixturesFrames.clear()
                         _predictionError.value = "Game #$activeMw is locked by Admin. Wait for the next game to be posted!"
                         return@withLock
@@ -566,6 +664,9 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                         } else {
                             allCombined.forEach { dao.deleteParticipantPredictionForUser(it.matchweek, it.username) }
                             dao.insertParticipantPredictions(allCombined)
+                            if (!AppSettings.isAdminLocked.value && mw != AppSettings.activeMatchweek.value) {
+                                AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
+                            }
                             _predictionError.value = "Received peer predictions for Game #$mw (${allCombined.size} entries)."
                         }
                         _scanProgressText.value = _predictionError.value
@@ -691,9 +792,11 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun dismissQrDialog() {
+        _showSubmissionModal.value = false
         _submissionQrBitmap.value = null
         _animatedQrBitmaps.value = emptyList()
         _singleQrBitmap.value = null
+        _isGeneratingQr.value = false
     }
 
     fun clearError() {

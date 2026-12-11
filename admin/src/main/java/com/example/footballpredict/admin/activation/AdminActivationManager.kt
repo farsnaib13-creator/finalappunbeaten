@@ -56,6 +56,30 @@ class AdminActivationManager(private val context: Context) {
         return generated
     }
 
+    fun getDeviceDisplayName(): String {
+        val sysName = runCatching {
+            Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+        }.getOrNull()?.trim()
+        val manufacturer = android.os.Build.MANUFACTURER?.trim().orEmpty()
+        val model = android.os.Build.MODEL?.trim().orEmpty()
+        val hwName = when {
+            model.isNotEmpty() && manufacturer.isNotEmpty() && model.startsWith(manufacturer, ignoreCase = true) -> model
+            manufacturer.isNotEmpty() && model.isNotEmpty() -> "${manufacturer.replaceFirstChar { it.uppercase() }} $model"
+            model.isNotEmpty() -> model
+            else -> "Android Admin"
+        }
+        val raw = if (!sysName.isNullOrBlank() && !sysName.equals("unknown", ignoreCase = true)) {
+            if (hwName.isNotBlank() && !sysName.contains(model, ignoreCase = true) && model.isNotEmpty()) {
+                "$sysName ($hwName)"
+            } else {
+                sysName
+            }
+        } else {
+            hwName
+        }
+        return raw.replace("|", "-").replace("\n", " ").trim().take(42).ifBlank { "Android Admin" }
+    }
+
     fun verifyActivationSignature(token: String, deviceId: String = getDeviceId()): Boolean {
         val trimmed = token.trim()
         if (trimmed.isEmpty()) return false

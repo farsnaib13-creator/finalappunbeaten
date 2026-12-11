@@ -46,6 +46,7 @@ class ActivatorFunctionalityTest {
     fun setup() {
         app = ApplicationProvider.getApplicationContext()
         app.getSharedPreferences("activator_history_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        app.getSharedPreferences("activator_auth_prefs", Context.MODE_PRIVATE).edit().clear().commit()
     }
 
     private fun p1363ToDer(p1363: ByteArray): ByteArray {
@@ -71,6 +72,11 @@ class ActivatorFunctionalityTest {
         assertNull(ActivatorCrypto.parseRegistrationPayload("FP_ADMIN_ACT:ALREADYACT"))
         assertEquals("ADMIN_DEV_ABC123", ActivatorCrypto.parseRegistrationPayload("FP_ADMIN_REG:ADMIN_DEV_ABC123"))
         assertEquals("RAW_ID_99", ActivatorCrypto.parseRegistrationPayload("RAW_ID_99"))
+
+        val parsedWithName = ActivatorCrypto.parseRegistrationInfo("FP_ADMIN_REG:ADMIN_DEV_77|Samsung Galaxy S24")
+        assertNotNull(parsedWithName)
+        assertEquals("ADMIN_DEV_77", parsedWithName!!.deviceId)
+        assertEquals("Samsung Galaxy S24", parsedWithName.deviceName)
 
         val deviceId = "ADMIN_DEVICE_42"
         val generatedKey = ActivatorCrypto.generateActivationKey(deviceId)
@@ -104,8 +110,9 @@ class ActivatorFunctionalityTest {
     }
 
     @Test
-    fun activatorUi_generatesActivationQrAndPersistsHistory() {
+    fun activatorUi_generatesActivationQrAndPersistsHistoryWithDeviceName() {
         val deviceId = "PIXEL_ADMIN_007"
+        val deviceName = "Google Pixel 9 Pro"
 
         composeTestRule.setContent {
             MaterialTheme {
@@ -115,8 +122,8 @@ class ActivatorFunctionalityTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("activator_screen").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("activator_serial_input").performTextInput("FP_ADMIN_REG:$deviceId")
-        composeTestRule.onNodeWithTag("activator_generate_button").performClick()
+        composeTestRule.onNodeWithTag("activator_serial_input").performScrollTo().performTextInput("FP_ADMIN_REG:$deviceId|$deviceName")
+        composeTestRule.onNodeWithTag("activator_generate_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("activator_result_card").performScrollTo().assertIsDisplayed()
@@ -126,6 +133,7 @@ class ActivatorFunctionalityTest {
         val historyRaw = app.getSharedPreferences("activator_history_prefs", Context.MODE_PRIVATE)
             .getString("issued_records", "") ?: ""
         assertTrue(historyRaw.contains(deviceId))
+        assertTrue(historyRaw.contains(deviceName))
         val savedSig = historyRaw.lines().first().split("|")[1]
         composeTestRule.onNodeWithTag("activator_generated_key").performScrollTo().assertTextEquals(savedSig)
 
@@ -138,5 +146,84 @@ class ActivatorFunctionalityTest {
             update("ADMIN_ACTIVATE:$deviceId".toByteArray(Charsets.UTF_8))
         }
         assertTrue(verifier.verify(p1363ToDer(rawSig)))
+
+        // Switch to Devices tab and verify activated device card displays device name
+        composeTestRule.onNodeWithTag("activator_tab_devices").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_devices_panel").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("activator_device_card_$deviceId").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun activatorAuth_requiresExactLoginCredentialsAndShowsBiometricGate() {
+        assertFalse(ActivatorAuthManager.isOperatorActivated(app))
+        assertFalse(ActivatorAuthManager.activateOperator(app, "wrong", "pass"))
+        assertFalse(ActivatorAuthManager.activateOperator(app, "farsnaib", "flamboyant13"))
+        assertFalse(ActivatorAuthManager.activateOperator(app, "FarsNaib", "Flamboyant13"))
+        assertFalse(ActivatorAuthManager.isOperatorActivated(app))
+
+        val deviceUnlocked = androidx.compose.runtime.mutableStateOf(false)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                ActivatorAppRoot(
+                    isDeviceUnlocked = deviceUnlocked.value,
+                    hasDeviceLock = true,
+                    biometricError = null,
+                    onRequestDeviceAuth = {},
+                    onLockVault = { deviceUnlocked.value = false }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Step 1: Login screen shown first
+        composeTestRule.onNodeWithTag("activator_login_screen").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("activator_login_username").performScrollTo().performTextInput("WrongUser")
+        composeTestRule.onNodeWithTag("activator_login_password").performScrollTo().performTextInput("wrongpass")
+        composeTestRule.onNodeWithTag("activator_login_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_login_error").performScrollTo().assertIsDisplayed()
+        assertFalse(ActivatorAuthManager.isOperatorActivated(app))
+
+        // Verify exact credentials: FarsNaib / flamboyant13
+        assertTrue(ActivatorAuthManager.activateOperator(app, "FarsNaib", "flamboyant13"))
+        assertTrue(ActivatorAuthManager.isOperatorActivated(app))
+
+        // Sign out clears operator activation cleanly
+        ActivatorAuthManager.signOutOperator(app)
+        assertFalse(ActivatorAuthManager.isOperatorActivated(app))
+        assertTrue(ActivatorAuthManager.activateOperator(app, "FarsNaib", "flamboyant13"))
+        assertTrue(ActivatorAuthManager.isOperatorActivated(app))
+    }
+
+    @Test
+    fun activatorAppRoot_transitionsFromBiometricGateToConsoleOnUnlock() {
+        assertTrue(ActivatorAuthManager.activateOperator(app, "FarsNaib", "flamboyant13"))
+        val unlocked = androidx.compose.runtime.mutableStateOf(false)
+        var promptTriggered = false
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                ActivatorAppRoot(
+                    isDeviceUnlocked = unlocked.value,
+                    hasDeviceLock = true,
+                    biometricError = null,
+                    onRequestDeviceAuth = { promptTriggered = true },
+                    onLockVault = { unlocked.value = false }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Biometric gate is shown when operator is logged in but device is locked
+        composeTestRule.onNodeWithTag("activator_biometric_gate").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("activator_biometric_unlock_button").performClick()
+        assertTrue(promptTriggered)
+
+        // Simulate successful device biometric/PIN unlock -> shows Activator console
+        unlocked.value = true
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_screen").assertIsDisplayed()
     }
 }

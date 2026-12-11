@@ -290,7 +290,14 @@ fun AppNavigation() {
                 }
                 composable(Routes.MY_PICKS) {
                     val myPicksViewModel: MyPicksViewModel = viewModel()
-                    MyPicksScreen(viewModel = myPicksViewModel)
+                    MyPicksScreen(
+                        viewModel = myPicksViewModel,
+                        onNavigateToMatches = {
+                            navController.navigate(Routes.MATCHES) {
+                                popUpTo(Routes.MATCHES) { inclusive = true }
+                            }
+                        }
+                    )
                 }
                 composable(Routes.STANDINGS) {
                     val standingsViewModel: StandingsViewModel = viewModel()

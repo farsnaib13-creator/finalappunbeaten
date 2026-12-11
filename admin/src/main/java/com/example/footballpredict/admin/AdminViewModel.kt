@@ -7,6 +7,8 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.admin.archive.DatabaseArchiver
+import com.example.footballpredict.admin.archive.PredictionBackupManager
+import com.example.footballpredict.admin.archive.PredictionBackupSummary
 import com.example.footballpredict.admin.db.*
 import com.example.footballpredict.admin.scoring.PrizeCalculator
 import com.example.footballpredict.admin.scoring.PrizePools
@@ -104,6 +106,16 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private val _publishedFixtures = MutableStateFlow<List<Map<String, Any>>>(emptyList())
     val publishedFixtures: StateFlow<List<Map<String, Any>>> = _publishedFixtures.asStateFlow()
 
+    val currentFixtures: StateFlow<List<AdminFixtureEntity>> = selectedMatchweek
+        .flatMapLatest { mw -> dao.getFixturesForMatchweek(mw) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _availableBackups = MutableStateFlow<List<PredictionBackupSummary>>(emptyList())
+    val availableBackups: StateFlow<List<PredictionBackupSummary>> = _availableBackups.asStateFlow()
+
+    private val _isScanningBackups = MutableStateFlow(false)
+    val isScanningBackups: StateFlow<Boolean> = _isScanningBackups.asStateFlow()
+
     @Volatile
     private var localWriteGeneration = 0L
 
@@ -154,19 +166,77 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         return File(baseDir, "FootballPredict").also { if (!it.exists()) it.mkdirs() }
     }
 
+    fun changeActiveGameNumber(newMatchweek: Int, moveCurrentFixtures: Boolean = false) {
+        viewModelScope.launch {
+            fixtureMutex.withLock {
+                val targetMw = newMatchweek.coerceIn(1, 9999)
+                val currentMw = selectedMatchweek.value
+                if (targetMw == currentMw) return@withLock
+
+                if (moveCurrentFixtures) {
+                    if (AdminSettings.isMatchweekLockedFor(currentMw) || AdminSettings.isMatchweekLockedFor(targetMw)) {
+                        _statusMessage.value = "Cannot move matches into or out of a locked game."
+                        return@withLock
+                    }
+                    val existingPreds = dao.getPredictionsForMatchweek(currentMw).first()
+                    if (existingPreds.isNotEmpty()) {
+                        _statusMessage.value = "Predictions already exist for Game #$currentMw. Clear or switch without moving."
+                        return@withLock
+                    }
+                    val currentFixtures = dao.getFixturesForMatchweekOnce(currentMw)
+                    val targetExisting = dao.getFixturesForMatchweekOnce(targetMw)
+                    val startId = ((targetExisting.maxOfOrNull { it.id } ?: (targetMw * 100))).coerceAtLeast(targetMw * 100)
+                    val movedEntities = currentFixtures.mapIndexed { idx, entity ->
+                        entity.copy(
+                            id = startId + idx + 1,
+                            matchweek = targetMw,
+                            sortOrder = idx
+                        )
+                    }
+                    val gen = System.nanoTime()
+                    localWriteGeneration = gen
+                    AdminSettings.setMatchweek(targetMw)
+                    AdminSettings.setFixturesPosted(false, targetMw)
+                    AdminSettings.bumpBatchId(targetMw)
+                    dao.deleteFixturesForMatchweek(currentMw)
+                    dao.deleteFixturesForMatchweek(targetMw)
+                    if (movedEntities.isNotEmpty()) {
+                        dao.insertFixtures(movedEntities)
+                    }
+                    _publishedFixtures.value = movedEntities.map { it.toFixtureMap() }
+                    if (localWriteGeneration == gen) {
+                        localWriteGeneration = 0L
+                    }
+                    _statusMessage.value = "Updated Game Number to Game #$targetMw (${movedEntities.size} matches)."
+                } else {
+                    AdminSettings.setMatchweek(targetMw)
+                    val loaded = dao.getFixturesForMatchweekOnce(targetMw)
+                    _publishedFixtures.value = loaded.map { it.toFixtureMap() }
+                    _statusMessage.value = "Switched active Game Number to Game #$targetMw."
+                }
+            }
+        }
+    }
+
     fun suggestFixturesFromSchedule() {
         viewModelScope.launch {
             fixtureMutex.withLock {
-                val targetMw = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.getRecommendedNextMatchweek(System.currentTimeMillis())
-                AdminSettings.setMatchweek(targetMw)
-
+                // Strictly preserve the Game Number chosen by Admin instead of resetting to a hardcoded week
+                val targetGameNumber = selectedMatchweek.value.coerceIn(1, 9999)
                 if (isMatchweekLocked.value) {
-                    _statusMessage.value = "Game #$targetMw is locked. Cannot suggest fixtures."
+                    _statusMessage.value = "Game #$targetGameNumber is locked. Cannot suggest fixtures."
                     return@withLock
                 }
-                val scheduled = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.allFixturesByMatchweek[targetMw] ?: emptyList()
+
+                val scheduleByWeek = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.allFixturesByMatchweek
+                val scheduleWeek = if (scheduleByWeek.containsKey(targetGameNumber)) {
+                    targetGameNumber
+                } else {
+                    com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.getRecommendedNextMatchweek(System.currentTimeMillis())
+                }
+                val scheduled = scheduleByWeek[scheduleWeek] ?: emptyList()
                 if (scheduled.isEmpty()) {
-                    _statusMessage.value = "No scheduled Premier League fixtures found for Game #$targetMw."
+                    _statusMessage.value = "No scheduled Premier League fixtures found for Game #$targetGameNumber."
                     return@withLock
                 }
 
@@ -175,8 +245,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
                 val entities = scheduled.mapIndexed { idx, m ->
                     AdminFixtureEntity(
-                        id = targetMw * 100 + idx + 1,
-                        matchweek = targetMw,
+                        id = targetGameNumber * 100 + idx + 1,
+                        matchweek = targetGameNumber,
                         homeTeamId = AdminFixtureEntity.deterministicTeamId("Premier League", m.homeTeam),
                         homeTeamName = m.homeTeam,
                         homeTeamShort = m.homeTeam.take(3).uppercase(),
@@ -191,15 +261,15 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 }
 
-                AdminSettings.setFixturesPosted(false, targetMw)
-                AdminSettings.bumpBatchId(targetMw)
+                AdminSettings.setFixturesPosted(false, targetGameNumber)
+                AdminSettings.bumpBatchId(targetGameNumber)
                 _publishedFixtures.value = entities.map { it.toFixtureMap() }
-                dao.deleteFixturesForMatchweek(targetMw)
+                dao.deleteFixturesForMatchweek(targetGameNumber)
                 dao.insertFixtures(entities)
                 if (localWriteGeneration == gen) {
                     localWriteGeneration = 0L
                 }
-                _statusMessage.value = "Suggested & loaded ${entities.size} GMT+3 fixtures for Game #$targetMw based on system date."
+                _statusMessage.value = "Suggested & loaded ${entities.size} GMT+3 fixtures for Game #$targetGameNumber."
             }
         }
     }
@@ -430,7 +500,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
-                // Archive completed game before clearing active matches; Admin selects next Game Number in Add Match.
+                // Archive & snapshot predictions before clearing active matches; Admin selects next Game Number in Add Match.
+                PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "pre_clear")
                 DatabaseArchiver.archiveGameweekData(getApplication(), mw, dao)
                 dao.deleteFixturesForMatchweek(mw)
                 dao.deleteMatchResultsForMatchweek(mw)
@@ -452,9 +523,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     fun lockMatchweekPermanently() {
         if (isMatchweekLocked.value) return
+        val mw = selectedMatchweek.value
         val now = System.currentTimeMillis()
         AdminSettings.lockPermanently(now)
-        _statusMessage.value = "Game #${selectedMatchweek.value} is now permanently locked!"
+        viewModelScope.launch {
+            PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "locked")
+        }
+        _statusMessage.value = "Game #$mw is now permanently locked!"
     }
 
     fun setFallbackPasscodeAndLock(passcode: String): String? {
@@ -544,6 +619,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 )
                 dao.insertPrediction(adminEntity)
                 exportDataToRootDirectory()
+                PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "self_pick")
 
                 val msg = "Admin prediction placed for '@$username' (Game #$mw)!"
                 _statusMessage.value = msg
@@ -898,8 +974,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     fun importPredictionsFromJsonUri(context: android.content.Context, uri: android.net.Uri) {
         viewModelScope.launch {
             try {
-                val inputStream = context.contentResolver.openInputStream(uri)
-                val jsonString = inputStream?.bufferedReader().use { it?.readText() } ?: return@launch
+                val jsonString = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }
+                if (jsonString.isNullOrBlank()) {
+                    _statusMessage.value = "Could not read selected file or file is empty."
+                    return@launch
+                }
                 processIncomingPredictionPayload(jsonString, isLocked = isMatchweekLocked.value)
             } catch (e: Exception) {
                 e.printStackTrace()
@@ -1038,11 +1119,14 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     suspend fun generateAllPredictionsAnimatedQrBitmaps(): List<Bitmap> {
-        return withContext(Dispatchers.IO) {
+        return withContext(Dispatchers.Default) {
             try {
                 val mw = selectedMatchweek.value
-                val preds = dao.getPredictionsForMatchweek(mw).first()
-                if (preds.isEmpty()) return@withContext emptyList()
+                val preds = withContext(Dispatchers.IO) { dao.getPredictionsForMatchweek(mw).first() }
+                if (preds.isEmpty()) {
+                    _statusMessage.value = "No predictions found for Game #$mw to share."
+                    return@withContext emptyList()
+                }
 
                 if (!isMatchweekLocked.value) {
                     AdminSettings.lockPermanently(System.currentTimeMillis())
@@ -1053,17 +1137,33 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val batchId = AdminSettings.currentBatchId.value
                 val exportedAt = System.currentTimeMillis()
 
-                // Chunk each participant's predictions into small slices (max 2 match scores per QR frame) for sharp scanning
+                // Compact each match pick so every QR frame stays crisp & low-density (max 2 picks/frame, auto-splitting to 1 if long)
                 data class PickSlice(val pred: AdminPredictionEntity, val scores: List<JSONObject>)
                 val slices = mutableListOf<PickSlice>()
                 preds.forEach { p ->
                     val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
-                    val objs = (0 until arr.length()).mapNotNull { arr.optJSONObject(it) }
-                    if (objs.isEmpty()) {
+                    val compactObjs = (0 until arr.length()).mapNotNull { i ->
+                        val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                        JSONObject().apply {
+                            put("fixtureId", obj.optInt("fixtureId", obj.optInt("id", 0)))
+                            val h = obj.optString("home", obj.optString("h", ""))
+                            val a = obj.optString("away", obj.optString("a", ""))
+                            if (h.isNotEmpty()) put("home", h)
+                            if (a.isNotEmpty()) put("away", a)
+                            put("homeScore", obj.optInt("homeScore", obj.optInt("hs", 0)))
+                            put("awayScore", obj.optInt("awayScore", obj.optInt("as", 0)))
+                        }
+                    }
+                    if (compactObjs.isEmpty()) {
                         slices.add(PickSlice(p, emptyList()))
                     } else {
-                        objs.chunked(2).forEach { sub ->
-                            slices.add(PickSlice(p, sub))
+                        compactObjs.chunked(2).forEach { sub ->
+                            val estimatedLen = sub.sumOf { it.toString().length } + p.username.length + p.deviceId.length
+                            if (sub.size > 1 && estimatedLen > 380) {
+                                sub.forEach { single -> slices.add(PickSlice(p, listOf(single))) }
+                            } else {
+                                slices.add(PickSlice(p, sub))
+                            }
                         }
                     }
                 }
@@ -1074,10 +1174,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val entryArr = JSONArray().apply {
                         put(JSONObject().apply {
                             put("username", slice.pred.username)
-                            put("baseUsername", slice.pred.baseUsername)
-                            put("isDuplicateUsername", slice.pred.isDuplicateUsername)
                             put("deviceId", slice.pred.deviceId)
-                            put("matchweek", slice.pred.matchweek)
                             put("predictions", scoresArr)
                         })
                     }
@@ -1093,12 +1190,17 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("allPredictions", entryArr)
                         put("exportedAt", exportedAt)
                     }).toString()
-                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512) ?: return@withContext emptyList()
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
+                    if (bmp == null) {
+                        _statusMessage.value = "QR frame ${idx + 1} failed to encode. Please share via .FNC File or Wi-Fi Direct."
+                        return@withContext emptyList()
+                    }
                     bitmaps.add(bmp)
                 }
                 bitmaps
             } catch (e: Exception) {
                 e.printStackTrace()
+                _statusMessage.value = "Failed to generate All Picks QR: ${e.localizedMessage}"
                 emptyList()
             }
         }
@@ -1179,7 +1281,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val aId = (f["awayTeamId"] as? Int) ?: AdminFixtureEntity.deterministicTeamId(leagueName, aName)
             fixturesJsonArray.put(JSONObject().apply {
                 put("id", f["id"] ?: (matchweek * 100 + index + 1))
-                put("matchweek", f["matchweek"] ?: matchweek)
+                put("matchweek", matchweek)
                 put("homeTeamId", hId)
                 put("homeTeamName", hName)
                 put("homeTeamShort", f["homeTeamShort"] ?: hName.take(3).uppercase())
@@ -1236,7 +1338,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val fixturesJsonArray = JSONArray().apply {
                         put(JSONObject().apply {
                             put("id", f["id"] ?: (matchweek * 100 + idx + 1))
-                            put("matchweek", f["matchweek"] ?: matchweek)
+                            put("matchweek", matchweek)
                             put("homeTeamId", f["homeTeamId"] ?: AdminFixtureEntity.deterministicTeamId(leagueName, hName))
                             put("homeTeamName", hName)
                             put("homeTeamShort", f["homeTeamShort"] ?: hName.take(3).uppercase())
@@ -1315,6 +1417,10 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
         if (insertedCount > 0) {
             exportDataToRootDirectory()
+            val appCtx = getApplication<Application>()
+            viewModelScope.launch(Dispatchers.IO) {
+                PredictionBackupManager.createBackup(appCtx, dao, matchweek, isAutoBackup = true, reasonTag = "received")
+            }
         }
 
         return when {
@@ -1396,16 +1502,25 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         accumulatedAdminPicksFrames.remove(batchKey)
                         val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
                         val displayNames = mutableMapOf<Pair<String, String>, String>()
+                        val fixtureLookup = dao.getFixturesForMatchweekOnce(matchweek).associateBy { it.id }
                         allCombined.forEach { entity ->
                             val k = entity.deviceId to entity.username.lowercase()
                             displayNames.putIfAbsent(k, entity.username)
                             val listForUser = grouped.getOrPut(k) { mutableListOf() }
                             val arrParsed = runCatching { JSONArray(entity.predictionsJson) }.getOrNull() ?: JSONArray()
                             for (idx in 0 until arrParsed.length()) {
-                                val item = arrParsed.optJSONObject(idx) ?: continue
-                                val fid = item.optInt("fixtureId", item.optInt("id", -1))
+                                val rawItem = arrParsed.optJSONObject(idx) ?: continue
+                                val fid = rawItem.optInt("fixtureId", rawItem.optInt("id", -1))
                                 if (fid == -1 || listForUser.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
-                                    listForUser.add(item)
+                                    val fix = fixtureLookup[fid]
+                                    val normalizedItem = JSONObject().apply {
+                                        put("fixtureId", fid)
+                                        put("home", rawItem.optString("home", rawItem.optString("h", fix?.homeTeamName ?: "Home")).ifBlank { fix?.homeTeamName ?: "Home" })
+                                        put("away", rawItem.optString("away", rawItem.optString("a", fix?.awayTeamName ?: "Away")).ifBlank { fix?.awayTeamName ?: "Away" })
+                                        put("homeScore", rawItem.optInt("homeScore", rawItem.optInt("hs", 0)))
+                                        put("awayScore", rawItem.optInt("awayScore", rawItem.optInt("as", 0)))
+                                    }
+                                    listForUser.add(normalizedItem)
                                 }
                             }
                         }
@@ -1704,5 +1819,122 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             e.printStackTrace()
             null
         }
+    }
+
+    fun refreshAvailableBackups() {
+        viewModelScope.launch {
+            _isScanningBackups.value = true
+            try {
+                val mw = selectedMatchweek.value
+                val fixtures = dao.getFixturesForMatchweekOnce(mw)
+                _availableBackups.value = PredictionBackupManager.scanAvailableBackups(
+                    context = getApplication(),
+                    currentFixtures = fixtures,
+                    currentMatchweek = mw
+                )
+            } finally {
+                _isScanningBackups.value = false
+            }
+        }
+    }
+
+    fun createManualPredictionBackup(onDone: (Boolean) -> Unit = {}) {
+        viewModelScope.launch {
+            val mw = selectedMatchweek.value
+            val created = PredictionBackupManager.createBackup(
+                context = getApplication(),
+                dao = dao,
+                matchweek = mw,
+                isAutoBackup = false,
+                reasonTag = "manual"
+            )
+            if (created != null) {
+                _statusMessage.value = "Backup saved for Game #$mw (${created.predictionCount} picks)!"
+                refreshAvailableBackups()
+                onDone(true)
+            } else {
+                _statusMessage.value = "No predictions in Game #$mw to back up yet."
+                onDone(false)
+            }
+        }
+    }
+
+    fun restorePredictionBackup(
+        summary: PredictionBackupSummary,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            predictionsMutex.withLock {
+                val mw = selectedMatchweek.value
+                val liveFixtures = dao.getFixturesForMatchweekOnce(mw)
+                // Save a quick safety snapshot before overwriting if active predictions exist
+                PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "pre_restore")
+                val result = PredictionBackupManager.restoreFromSummary(
+                    context = getApplication(),
+                    summary = summary,
+                    dao = dao,
+                    currentFixtures = liveFixtures,
+                    restoreFixturesIfDifferent = true
+                )
+                _statusMessage.value = result.message
+                if (result.success) {
+                    val refreshedFixtures = dao.getFixturesForMatchweekOnce(result.restoredMatchweek)
+                    _publishedFixtures.value = refreshedFixtures.map { it.toFixtureMap() }
+                    exportDataToRootDirectory()
+                    refreshAvailableBackups()
+                }
+                onComplete(result.success)
+            }
+        }
+    }
+
+    fun importPredictionBackupFromUri(
+        context: android.content.Context,
+        uri: android.net.Uri,
+        onComplete: (Boolean) -> Unit = {}
+    ) {
+        viewModelScope.launch {
+            predictionsMutex.withLock {
+                val mw = selectedMatchweek.value
+                val liveFixtures = dao.getFixturesForMatchweekOnce(mw)
+                val result = PredictionBackupManager.restoreFromUri(
+                    context = context,
+                    uri = uri,
+                    dao = dao,
+                    currentFixtures = liveFixtures,
+                    restoreFixturesIfDifferent = true
+                )
+                _statusMessage.value = result.message
+                if (result.success) {
+                    val refreshedFixtures = dao.getFixturesForMatchweekOnce(result.restoredMatchweek)
+                    _publishedFixtures.value = refreshedFixtures.map { it.toFixtureMap() }
+                    PredictionBackupManager.createBackup(getApplication(), dao, result.restoredMatchweek, isAutoBackup = false, reasonTag = "imported")
+                    exportDataToRootDirectory()
+                    refreshAvailableBackups()
+                }
+                onComplete(result.success)
+            }
+        }
+    }
+
+    fun deletePredictionBackup(summary: PredictionBackupSummary) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) {
+                PredictionBackupManager.deleteBackup(getApplication(), summary)
+            }
+            if (ok) {
+                _statusMessage.value = "Deleted backup '${summary.fileName}'."
+                refreshAvailableBackups()
+            } else {
+                _statusMessage.value = "Unable to delete backup."
+            }
+        }
+    }
+
+    suspend fun getShareableBackupUri(
+        context: android.content.Context,
+        summary: PredictionBackupSummary
+    ): android.net.Uri? = withContext(Dispatchers.IO) {
+        PredictionBackupManager.getShareableUriForBackup(context, summary)
     }
 }

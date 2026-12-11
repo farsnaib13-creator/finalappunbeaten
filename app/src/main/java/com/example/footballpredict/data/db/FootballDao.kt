@@ -73,6 +73,9 @@ interface FootballDao {
     @Query("UPDATE participant_predictions SET isSharedToAdmin = 1 WHERE id IN (:ids)")
     suspend fun markParticipantPredictionsShared(ids: List<Int>)
 
+    @Query("UPDATE participant_predictions SET isSharedToAdmin = 0 WHERE id = :id")
+    suspend fun unmarkParticipantPredictionShared(id: Int)
+
     @Query("UPDATE participant_predictions SET isSharedToAdmin = 1 WHERE matchweek = :matchweek AND deviceId = :deviceId")
     suspend fun markAllDevicePredictionsShared(matchweek: Int, deviceId: String)
 

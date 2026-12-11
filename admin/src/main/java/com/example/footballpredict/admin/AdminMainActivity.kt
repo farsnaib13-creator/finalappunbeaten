@@ -53,6 +53,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Backup
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Block
 import androidx.compose.material.icons.filled.Check
@@ -105,6 +106,7 @@ import com.example.footballpredict.admin.db.AdminPredictionEntity
 import com.example.footballpredict.admin.scoring.PrizeCalculator
 import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
+import com.example.footballpredict.admin.util.AdminBackupRestoreWindow
 import com.example.footballpredict.admin.util.PdfGenerator
 import com.example.footballpredict.admin.util.UsernameUtils
 import com.example.footballpredict.admin.util.WifiDirectTransferHelper
@@ -248,16 +250,28 @@ fun AdminAppContent(
     }
     var showSmsImportDialog by remember { mutableStateOf(false) }
     var wifiStatusText by remember { mutableStateOf("Listening on port ${WifiDirectTransferHelper.DEFAULT_PORT}") }
-    val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
+    var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2500L)
+            val refreshed = WifiDirectTransferHelper.getLocalIpAddress()
+            if (refreshed != localIp) {
+                localIp = refreshed
+            }
+        }
+    }
 
     // Lock confirmation & device credential / passcode verification state
     var showLockConfirmDialog by remember { mutableStateOf(false) }
     var showFallbackPasswordDialog by remember { mutableStateOf(false) }
     var pendingAfterLockAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
-    // Share All Predictions state
+    // Share All Predictions & Backup Window state
+    var isGeneratingAllPicksQr by remember { mutableStateOf(false) }
     var animatedAllPicksQrBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var wifiAllPicksPayload by remember { mutableStateOf<String?>(null) }
+    var showBackupRestoreWindow by remember { mutableStateOf(false) }
 
     val deviceCredentialLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -284,7 +298,9 @@ fun AdminAppContent(
                 port = WifiDirectTransferHelper.DEFAULT_PORT,
                 isAccepting = { !latestReceivingLocked },
                 onServerStarted = { actualPort ->
-                    wifiStatusText = "Wi-Fi Direct Receiver Ready ($localIp:$actualPort)"
+                    val curIp = WifiDirectTransferHelper.getLocalIpAddress()
+                    localIp = curIp
+                    wifiStatusText = "Wi-Fi Direct Receiver Ready ($curIp:$actualPort)"
                 },
                 onDataReceived = { rawPayload ->
                     wifiStatusText = "Received participant picks via Wi-Fi Direct!"
@@ -699,14 +715,20 @@ fun AdminAppContent(
                                                     onClick = {
                                                         val doShareQr = {
                                                             coroutineScope.launch {
-                                                                val bitmaps = viewModel.generateAllPredictionsAnimatedQrBitmaps()
-                                                                if (bitmaps.isNotEmpty()) {
-                                                                    animatedAllPicksQrBitmaps = bitmaps
+                                                                isGeneratingAllPicksQr = true
+                                                                try {
+                                                                    val bitmaps = viewModel.generateAllPredictionsAnimatedQrBitmaps()
+                                                                    if (bitmaps.isNotEmpty()) {
+                                                                        animatedAllPicksQrBitmaps = bitmaps
+                                                                    }
+                                                                } finally {
+                                                                    isGeneratingAllPicksQr = false
                                                                 }
                                                             }
                                                         }
                                                         if (!isMatchweekLocked) startLockFlow { doShareQr() } else doShareQr()
                                                     },
+                                                    enabled = !isGeneratingAllPicksQr,
                                                     modifier = Modifier
                                                         .weight(1f)
                                                         .heightIn(min = 48.dp)
@@ -715,9 +737,15 @@ fun AdminAppContent(
                                                     colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
                                                     contentPadding = PaddingValues(horizontal = 6.dp)
                                                 ) {
-                                                    Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                                                    Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                    if (isGeneratingAllPicksQr) {
+                                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                                        Spacer(modifier = Modifier.width(4.dp))
+                                                        Text("...", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                    } else {
+                                                        Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                    }
                                                 }
 
                                                 Button(
@@ -727,8 +755,10 @@ fun AdminAppContent(
                                                                 val uri = viewModel.generateAllPredictionsExportFile(context)
                                                                 uri?.let {
                                                                     val intent = Intent(Intent.ACTION_SEND).apply {
-                                                                        type = "application/json"
+                                                                        type = "*/*"
                                                                         putExtra(Intent.EXTRA_STREAM, it)
+                                                                        putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${selectedMatchweek}_All_Predictions.fnc")
+                                                                        clipData = android.content.ClipData.newRawUri("All Picks FNC", it)
                                                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                                     }
                                                                     context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
@@ -820,6 +850,25 @@ fun AdminAppContent(
                                                 Spacer(modifier = Modifier.width(3.dp))
                                                 Text("SMS Text", fontSize = 10.sp, color = Color.White, maxLines = 1)
                                             }
+                                        }
+
+                                        OutlinedButton(
+                                            onClick = { showBackupRestoreWindow = true },
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 48.dp)
+                                                .testTag("admin_open_backup_restore_button"),
+                                            shape = RoundedCornerShape(10.dp),
+                                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                        ) {
+                                            Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = "Backup & Restore Predictions",
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 12.sp,
+                                                color = MaterialTheme.colorScheme.primary
+                                            )
                                         }
 
                                         Surface(
@@ -1067,8 +1116,8 @@ fun AdminAppContent(
     }
 
     if (animatedAllPicksQrBitmaps.isNotEmpty()) {
-        var frameIdx by remember { mutableStateOf(0) }
-        var isPlaying by remember { mutableStateOf(true) }
+        var frameIdx by remember(animatedAllPicksQrBitmaps) { mutableStateOf(0) }
+        var isPlaying by remember(animatedAllPicksQrBitmaps) { mutableStateOf(true) }
         LaunchedEffect(isPlaying, animatedAllPicksQrBitmaps) {
             if (isPlaying && animatedAllPicksQrBitmaps.size > 1) {
                 while (true) {
@@ -1217,6 +1266,15 @@ fun AdminAppContent(
                     Text("Close")
                 }
             }
+        )
+    }
+
+    if (showBackupRestoreWindow) {
+        AdminBackupRestoreWindow(
+            viewModel = viewModel,
+            selectedMatchweek = selectedMatchweek,
+            currentPredictionCount = allPredictions.size,
+            onDismiss = { showBackupRestoreWindow = false }
         )
     }
 
@@ -2196,6 +2254,9 @@ fun AdminFixturePublisherTab(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
+            var showGameNumberDialog by remember { mutableStateOf(false) }
+            var isGeneratingFixturesQr by remember { mutableStateOf(false) }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2206,15 +2267,30 @@ fun AdminFixturePublisherTab(
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(10.dp),
-                    modifier = Modifier.testTag("admin_active_gw_badge")
+                    modifier = Modifier
+                        .clickable {
+                            showGameNumberDialog = true
+                        }
+                        .testTag("admin_active_gw_badge")
                 ) {
-                    Text(
-                        text = "Game #$selectedMatchweek",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
-                    )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = "Game #$selectedMatchweek",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Change Game Number",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(12.dp)
+                        )
+                    }
                 }
 
                 Button(
@@ -2855,8 +2931,10 @@ fun AdminFixturePublisherTab(
                                             val uri = viewModel.generateGameweekFixturesJsonFile(context, localOrder)
                                             uri?.let {
                                                 val intent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "application/json"
+                                                    type = "*/*"
                                                     putExtra(Intent.EXTRA_STREAM, it)
+                                                    putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${selectedMatchweek}_Fixtures.fnc")
+                                                    clipData = android.content.ClipData.newRawUri("Fixtures FNC", it)
                                                     addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                 }
                                                 context.startActivity(Intent.createChooser(intent, "Share Matches FNC File via Quick Share"))
@@ -2879,10 +2957,15 @@ fun AdminFixturePublisherTab(
                                 Button(
                                     onClick = {
                                         coroutineScope.launch {
-                                            animatedFixturesBitmaps = viewModel.generateGameweekFixturesAnimatedQrBitmaps(localOrder)
+                                            isGeneratingFixturesQr = true
+                                            try {
+                                                animatedFixturesBitmaps = viewModel.generateGameweekFixturesAnimatedQrBitmaps(localOrder)
+                                            } finally {
+                                                isGeneratingFixturesQr = false
+                                            }
                                         }
                                     },
-                                    enabled = localOrder.isNotEmpty(),
+                                    enabled = localOrder.isNotEmpty() && !isGeneratingFixturesQr,
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -2891,9 +2974,15 @@ fun AdminFixturePublisherTab(
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
                                 ) {
-                                    Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
-                                    Spacer(modifier = Modifier.width(3.dp))
-                                    Text("QR Code", fontSize = 11.sp, maxLines = 1)
+                                    if (isGeneratingFixturesQr) {
+                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("...", fontSize = 11.sp, maxLines = 1)
+                                    } else {
+                                        Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                                        Spacer(modifier = Modifier.width(3.dp))
+                                        Text("QR Code", fontSize = 11.sp, maxLines = 1)
+                                    }
                                 }
 
                                 Button(
@@ -2918,6 +3007,87 @@ fun AdminFixturePublisherTab(
                     }
                 }
             }
+            }
+
+            if (showGameNumberDialog) {
+                var gameNumText by remember(selectedMatchweek) { mutableStateOf(selectedMatchweek.toString()) }
+                val canMoveMatches = localOrder.isNotEmpty() && !isMatchweekLocked && !hasPredictions
+                AlertDialog(
+                    onDismissRequest = { showGameNumberDialog = false },
+                    modifier = Modifier.testTag("admin_game_number_dialog"),
+                    title = { Text("Set Game Number", fontWeight = FontWeight.Bold) },
+                    text = {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                "Enter any Game Number (1–9999). Users will automatically switch to this exact Game Number when you share fixtures or All Picks.",
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val cur = (gameNumText.toIntOrNull() ?: selectedMatchweek).coerceIn(1, 9999)
+                                        gameNumText = (cur - 1).coerceAtLeast(1).toString()
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) { Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
+                                OutlinedTextField(
+                                    value = gameNumText,
+                                    onValueChange = { raw -> gameNumText = raw.filter { it.isDigit() }.take(4) },
+                                    label = { Text("Game #") },
+                                    singleLine = true,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("admin_game_number_input")
+                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        val cur = (gameNumText.toIntOrNull() ?: selectedMatchweek).coerceIn(1, 9999)
+                                        gameNumText = (cur + 1).coerceAtMost(9999).toString()
+                                    },
+                                    modifier = Modifier.size(48.dp),
+                                    contentPadding = PaddingValues(0.dp)
+                                ) { Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp) }
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (canMoveMatches) {
+                                Button(
+                                    onClick = {
+                                        val target = (gameNumText.toIntOrNull() ?: selectedMatchweek).coerceIn(1, 9999)
+                                        viewModel.changeActiveGameNumber(target, moveCurrentFixtures = true)
+                                        showGameNumberDialog = false
+                                    },
+                                    modifier = Modifier.testTag("admin_game_number_move_button")
+                                ) {
+                                    Text("Apply to Matches", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                            Button(
+                                onClick = {
+                                    val target = (gameNumText.toIntOrNull() ?: selectedMatchweek).coerceIn(1, 9999)
+                                    viewModel.changeActiveGameNumber(target, moveCurrentFixtures = false)
+                                    showGameNumberDialog = false
+                                },
+                                modifier = Modifier.testTag("admin_game_number_apply_button")
+                            ) {
+                                Text("Switch", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+                    },
+                    dismissButton = {
+                        TextButton(onClick = { showGameNumberDialog = false }) {
+                            Text("Cancel")
+                        }
+                    }
+                )
             }
         }
     }
@@ -3076,8 +3246,8 @@ fun AdminFixturePublisherTab(
     }
 
     if (animatedFixturesBitmaps.isNotEmpty()) {
-        var currentFrameIndex by remember { mutableStateOf(0) }
-        var isPlaying by remember { mutableStateOf(true) }
+        var currentFrameIndex by remember(animatedFixturesBitmaps) { mutableStateOf(0) }
+        var isPlaying by remember(animatedFixturesBitmaps) { mutableStateOf(true) }
 
         LaunchedEffect(isPlaying, animatedFixturesBitmaps) {
             if (isPlaying && animatedFixturesBitmaps.size > 1) {
@@ -4400,10 +4570,10 @@ fun AdminPredictionCard(pred: AdminPredictionEntity) {
             val arr = JSONArray(pred.predictionsJson)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val home = obj.optString("home", "Home")
-                val away = obj.optString("away", "Away")
-                val hScore = obj.optInt("homeScore", 0)
-                val aScore = obj.optInt("awayScore", 0)
+                val home = obj.optString("home", obj.optString("h", "Home")).ifBlank { "Home" }
+                val away = obj.optString("away", obj.optString("a", "Away")).ifBlank { "Away" }
+                val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
+                val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
                 list.add("$home vs $away" to "$hScore - $aScore")
             }
         } catch (e: Exception) {

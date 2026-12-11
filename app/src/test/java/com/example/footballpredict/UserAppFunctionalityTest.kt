@@ -7,6 +7,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
@@ -47,6 +48,7 @@ import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Rule
@@ -72,6 +74,11 @@ class UserAppFunctionalityTest {
         db = FootballDatabase.getDatabase(app)
         AppSettings.init(app)
         AppSettings.resetForTesting()
+        runCatching {
+            val field = androidx.core.content.FileProvider::class.java.getDeclaredField("sCache")
+            field.isAccessible = true
+            (field.get(null) as? MutableMap<*, *>)?.clear()
+        }
         runBlocking(Dispatchers.IO) {
             db.clearAllTables()
         }
@@ -425,12 +432,18 @@ class UserAppFunctionalityTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("predictions_header_wifi_button").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("predictions_empty_wifi_button").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("predictions_matches_list")
+            .performScrollToNode(hasTestTag("predictions_empty_wifi_button"))
+        composeTestRule.onNodeWithTag("predictions_empty_wifi_button").assertIsDisplayed()
 
         AppSettings.setAdminLocked(true, System.currentTimeMillis(), "mw_11")
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("predictions_matches_list")
+            .performScrollToNode(hasTestTag("predictions_admin_lock_banner"))
         composeTestRule.onNodeWithTag("predictions_admin_lock_banner").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("predictions_lock_button").assertIsNotEnabled()
+        composeTestRule.onNodeWithTag("predictions_matches_list")
+            .performScrollToNode(hasTestTag("predictions_lock_button"))
+        composeTestRule.onNodeWithTag("predictions_lock_button").assertIsDisplayed().assertIsNotEnabled()
     }
 
     @Test
@@ -976,8 +989,11 @@ class UserAppFunctionalityTest {
             }
         }
 
-        // Complete "Shared & Done" -> locks the All Picks matchweek!
+        // Complete "Shared & Done" -> shows Lock All confirmation dialog -> confirming locks the All Picks matchweek!
         composeTestRule.onNodeWithTag("mypicks_mark_shared_done").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_confirm_lock_all_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_confirm_lock_all_button").performClick()
         waitUntil { AppSettings.isAdminLocked.value }
     }
 
@@ -1170,5 +1186,241 @@ class UserAppFunctionalityTest {
         val ranked = entries.mapIndexed { idx, e -> (idx + 1) to e }
         val pdfUri = standingsVm.exportStandingsPdfUri(app, ranked)
         assertNotNull(pdfUri)
+    }
+
+    @Test
+    fun customGameNumber_switchesStrictlyAcrossFixturesAllPicksAndStandingsEvenLowerThanDefault(): Unit = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        val myPicksVm = MyPicksViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+
+        // Lock default Game #11 first
+        AppSettings.setActiveMatchweek(11, "mw_11_old")
+        AppSettings.setAdminLocked(true, System.currentTimeMillis(), "mw_11_old")
+
+        // 1. Admin posts Game #5 (LOWER than 11) -> MUST unlock and switch strictly to Game #5!
+        val game5Fixtures = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+            put("fromAdmin", true)
+            put("matchweek", 5)
+            put("batchId", "mw_5_new")
+            put("fixtures", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", 501); put("matchweek", 5); put("sortOrder", 0)
+                    put("homeTeamName", "Real Madrid"); put("awayTeamName", "Barcelona"); put("league", "La Liga")
+                })
+            })
+        }).toString()
+
+        predictionsVm.updateFixturesFromQr(game5Fixtures)
+        waitUntil { AppSettings.activeMatchweek.value == 5 && !AppSettings.isAdminLocked.value }
+        assertEquals(5, AppSettings.activeMatchweek.value)
+        assertFalse(AppSettings.isAdminLocked.value)
+
+        // 2. Peer picks shared for custom Game #47 -> switches active Game Number to #47 so picks show up immediately!
+        val peerGame47 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_PEER_PICKS_SHARE")
+            put("fromAdmin", false)
+            put("isLocked", false)
+            put("matchweek", 47)
+            put("batchId", "peer_47")
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "PeerUser47")
+                    put("deviceId", "dev-peer-47")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 4701); put("home", "Inter"); put("away", "Milan"); put("homeScore", 2); put("awayScore", 2) })
+                    })
+                })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(peerGame47)
+        waitUntil { AppSettings.activeMatchweek.value == 47 }
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(47).first().any { it.username == "PeerUser47" } } }
+
+        // 3. Standings must strictly reflect active Game Number (not sum Game #11 + Game #47!)
+        db.footballDao().insertLeaderboardEntries(
+            listOf(
+                LeaderboardEntity(matchweek = 11, username = "OldWinner", deviceId = "d-old", points = 99, exactScores = 33, marginScores = 0, outcomeScores = 0),
+                LeaderboardEntity(matchweek = 47, username = "Game47Winner", deviceId = "d-47", points = 6, exactScores = 2, marginScores = 0, outcomeScores = 0)
+            )
+        )
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(47).first().size == 1 }
+        }
+        val activeStandings = db.footballDao().getLeaderboardForMatchweek(standingsVm.activeMatchweek.value).first()
+        assertEquals(1, activeStandings.size)
+        assertEquals("Game47Winner", activeStandings.first().username)
+    }
+
+    @Test
+    fun allPicksQr_honestSingleQrAndMultiFrameAndFncFileRoundtrip(): Unit = runBlocking {
+        val myPicksVm = MyPicksViewModel(app)
+        AppSettings.setActiveMatchweek(25, "mw_25_b1")
+
+        // Insert 6 participants with 6 matches each (>1600 chars total payload)
+        val predsJson = JSONArray().apply {
+            for (m in 1..6) {
+                put(JSONObject().apply {
+                    put("fixtureId", 2500 + m)
+                    put("home", "TeamHome$m")
+                    put("away", "TeamAway$m")
+                    put("homeScore", m % 3)
+                    put("awayScore", (m + 1) % 3)
+                })
+            }
+        }.toString()
+
+        db.footballDao().insertParticipantPredictions(
+            (1..6).map { u ->
+                ParticipantPredictionEntity(
+                    matchweek = 25,
+                    username = "Player$u",
+                    deviceId = myPicksVm.localDeviceId,
+                    predictionsJson = predsJson,
+                    isSharedToAdmin = false
+                )
+            }
+        )
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(25).first().size == 6 }
+        }
+
+        // Generate All Picks QR -> payload > 1600 chars so singleQrBitmap MUST be null (never Frame 1!) and animated frames non-empty
+        myPicksVm.generateAllPicksQrData(shareAllUsers = true)
+        waitUntil(timeoutMs = 8000) { !myPicksVm.isGeneratingQr.value && myPicksVm.animatedQrBitmaps.value.isNotEmpty() }
+        assertNull(myPicksVm.singleQrBitmap.value)
+        assertEquals(18, myPicksVm.animatedQrBitmaps.value.size) // 6 users * (6 matches / 2 per frame)
+
+        // Export .fnc file in lockAll mode -> must NOT silently lock device before explicit confirmation!
+        val uri = myPicksVm.exportAllPicksFileUri(app, shareAllUsers = true)
+        assertNotNull(uri)
+        assertFalse(AppSettings.isAdminLocked.value)
+
+        // Test multi-frame FP_SUB scan inside MyPicksViewModel accumulates all frames instead of overwriting
+        val sub1 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-sub"); put("u", "MultiSubUser"); put("mw", 25)
+            put("batchId", "sub_batch_9"); put("f", 1); put("total", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 2501); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 2); put("awayScore", 1) })
+            })
+        }).toString()
+        val sub2 = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB"); put("d", "dev-sub"); put("u", "MultiSubUser"); put("mw", 25)
+            put("batchId", "sub_batch_9"); put("f", 2); put("total", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 2502); put("home", "Liverpool"); put("away", "Everton"); put("homeScore", 1); put("awayScore", 0) })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(sub1)
+        waitUntil { myPicksVm.scanProgressText.value?.contains("1 of 2") == true }
+        myPicksVm.processAdminSyncQr(sub2)
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.footballDao().getParticipantPredictions(25).first().any { it.username == "MultiSubUser" }
+            }
+        }
+        val importedSub = db.footballDao().getParticipantPredictions(25).first().first { it.username == "MultiSubUser" }
+        assertEquals(2, JSONArray(importedSub.predictionsJson).length())
+    }
+
+    @Test
+    fun sharedAndDoneMistakeRecovery_unlockEditAndReshareBeforeAdminLockBlockedAfterLock(): Unit = runBlocking {
+        val myPicksVm = MyPicksViewModel(app)
+        val predictionsVm = PredictionsViewModel(app)
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(11, "mw_11_rec"))
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(11).first().size == 2 }
+        }
+        db.footballDao().insertParticipantPredictions(
+            listOf(
+                ParticipantPredictionEntity(
+                    matchweek = 11,
+                    username = "MistakeUser",
+                    deviceId = myPicksVm.localDeviceId,
+                    predictionsJson = JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 3); put("awayScore", 0) })
+                    }.toString(),
+                    isSharedToAdmin = true
+                )
+            )
+        )
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().size == 1 }
+        }
+        val savedPick = db.footballDao().getParticipantPredictions(11).first().first()
+
+        var navigatedToMatches = false
+        composeTestRule.setContent {
+            MaterialTheme {
+                MyPicksScreen(
+                    viewModel = myPicksVm,
+                    onNavigateToMatches = { navigatedToMatches = true }
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithTag("mypicks_unlock_shared_button_${savedPick.id}").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // 1. Tap Unlock icon on shared card -> confirm dialog -> unlocks pick!
+        composeTestRule.onNodeWithTag("mypicks_unlock_shared_button_${savedPick.id}").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("mypicks_unlock_confirm_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_unlock_confirm_yes").performClick()
+
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictionById(savedPick.id)?.isSharedToAdmin == false }
+        }
+
+        // 2. Tap Edit button on now-unshared card -> reloads draft & navigates to Matches!
+        composeTestRule.mainClock.advanceTimeBy(5000L)
+        composeTestRule.waitForIdle()
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithTag("mypicks_edit_button_${savedPick.id}").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("mypicks_edit_button_${savedPick.id}").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        waitUntil { navigatedToMatches }
+        assertEquals("MistakeUser", AppSettings.pendingEditUsername.value)
+        predictionsVm.consumePendingEditUsername()
+        assertEquals("MistakeUser", predictionsVm.predictorIdentity.value)
+        assertNull(AppSettings.pendingEditUsername.value)
+        assertNull(db.footballDao().getParticipantPredictionById(savedPick.id))
+        val restoredFixture = db.footballDao().getFixturesForMatchweek(11).first().firstOrNull { it.fixtureId == 1101 }
+        assertNotNull(restoredFixture)
+        assertEquals(3, restoredFixture!!.predictedHomeScore)
+        assertEquals(0, restoredFixture.predictedAwayScore)
+
+        // 3. Re-insert & lock by Admin -> unmarkPredictionShared MUST be strictly refused!
+        db.footballDao().insertParticipantPredictions(
+            listOf(savedPick.copy(id = 0, isSharedToAdmin = true))
+        )
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().isNotEmpty() } }
+        val lockedPickId = db.footballDao().getParticipantPredictions(11).first().first().id
+        AppSettings.setAdminLocked(true, System.currentTimeMillis(), "mw_11_rec")
+
+        myPicksVm.unmarkPredictionShared(lockedPickId)
+        waitUntil { myPicksVm.scanMessage.value?.contains("permanently locked", ignoreCase = true) == true }
+        assertTrue(db.footballDao().getParticipantPredictionById(lockedPickId)!!.isSharedToAdmin)
+    }
+
+    @Test
+    fun settingsHowItWorks_showsWifiDirectStep4AndFullTimeCanceledStep5() {
+        composeTestRule.setContent {
+            MaterialTheme {
+                com.example.footballpredict.ui.settings.SettingsScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Step 4 (Wi-Fi Direct) and Step 5 (Full-Time & Canceled Match Rules) exist
+        composeTestRule.onNodeWithText("How Wi-Fi Direct Offline Sharing Works").assertExists()
+        composeTestRule.onNodeWithText("Full-Time (90 Mins) & Canceled Match Rules").assertExists()
+        // Replaced/removed cards must not exist
+        composeTestRule.onNodeWithText("Unlimited Game Numbers (Multi-League)").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Exact 1224 Ranking & Nakfa Prize Division").assertDoesNotExist()
+        composeTestRule.onNodeWithText("When Each Screen Updates").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Real-World Scenarios").assertDoesNotExist()
     }
 }

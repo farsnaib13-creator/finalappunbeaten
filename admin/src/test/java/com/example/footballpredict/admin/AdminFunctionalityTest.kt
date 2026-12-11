@@ -1215,5 +1215,112 @@ class AdminFunctionalityTest {
                 viewModel.fifthPrize.value == "100"
         }
     }
+
+    @Test
+    fun customGameNumber_preservedBySuggestAndChangeGameNumberAndAllPicksQrRoundtrip(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+
+        // 1. Admin switches to custom Game #75 and taps Suggest -> MUST keep Game #75 (never reset to 11!)
+        viewModel.changeActiveGameNumber(75, moveCurrentFixtures = false)
+        waitUntil { viewModel.selectedMatchweek.value == 75 }
+
+        viewModel.suggestFixturesFromSchedule()
+        waitUntil { viewModel.publishedFixtures.value.isNotEmpty() }
+        assertEquals(75, viewModel.selectedMatchweek.value)
+
+        val fixturesPayload = viewModel.generateGameweekFixturesJsonPayload(viewModel.publishedFixtures.value)
+        assertEquals(75, fixturesPayload.getInt("matchweek"))
+        assertEquals(75, fixturesPayload.getJSONArray("fixtures").getJSONObject(0).getInt("matchweek"))
+
+        // 2. Move current fixtures to Game #3 (lower than default 11) -> renumbers fixtures cleanly to Game #3
+        viewModel.changeActiveGameNumber(3, moveCurrentFixtures = true)
+        waitUntil { viewModel.selectedMatchweek.value == 3 && viewModel.publishedFixtures.value.isNotEmpty() }
+        val movedPayload = viewModel.generateGameweekFixturesJsonPayload(viewModel.publishedFixtures.value)
+        assertEquals(3, movedPayload.getInt("matchweek"))
+
+        // 3. Place predictions for 2 users on Game #3 and generate All Picks Animated QR bitmaps
+        val firstTwoIds = viewModel.publishedFixtures.value.take(3).map { it["id"] as Int }
+        val scoreMap = firstTwoIds.associateWith { 2 to 1 }
+        val p1 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("UserAlpha", scoreMap) { ok, _ -> p1.complete(ok) }
+        waitUntil { p1.isCompleted }
+        val p2 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("UserBeta", scoreMap) { ok, _ -> p2.complete(ok) }
+        waitUntil { p2.isCompleted }
+
+        val qrFrames = viewModel.generateAllPredictionsAnimatedQrBitmaps()
+        assertTrue("Expected crisp animated QR frames for Game #3 All Picks", qrFrames.size >= 4)
+        assertTrue(viewModel.isMatchweekLocked.value)
+    }
+
+    @Test
+    fun adminBackupRestore_findsMatchingFixtureBackupRecoversLostPredictionsAndOpensDedicatedWindow(): Unit = runBlocking {
+        // Clear any pre-existing backup files from prior tests
+        java.io.File(app.filesDir, "prediction_backups").deleteRecursively()
+        app.getExternalFilesDir("Backups")?.deleteRecursively()
+
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(14)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Liverpool", "28 Nov 2026", "15:00", targetMatchweek = 14)
+        viewModel.addMatchFixture("LaLiga", "Real Madrid", "Atletico Madrid", "28 Nov 2026", "20:00", targetMatchweek = 14)
+        waitUntil { viewModel.publishedFixtures.value.size == 2 }
+        val fixtures = viewModel.publishedFixtures.value
+        val f1 = fixtures[0]["id"] as Int
+        val f2 = fixtures[1]["id"] as Int
+
+        // Receive 2 predictions (triggers automatic backup + create explicit manual backup)
+        val p1 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("Daniel", mapOf(f1 to (2 to 1), f2 to (1 to 1))) { ok, _ -> p1.complete(ok) }
+        waitUntil { p1.isCompleted }
+        val p2 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("Hanna", mapOf(f1 to (0 to 0), f2 to (3 to 2))) { ok, _ -> p2.complete(ok) }
+        waitUntil { p2.isCompleted }
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(14).first().size == 2 } }
+
+        viewModel.createManualPredictionBackup()
+        waitUntil { viewModel.availableBackups.value.any { it.matchesCurrentFixtures && it.predictionCount == 2 } }
+
+        // Simulate data loss: wipe all predictions for Game #14!
+        db.adminDao().deletePredictionsForMatchweek(14)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(14).first().isEmpty() } }
+
+        // Open Preds tab -> tap Backup & Restore button -> verify dedicated window finds matching backup & restores on click
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = true,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Preds (0)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_open_backup_restore_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_backup_restore_window").assertIsDisplayed()
+
+        waitUntil { viewModel.availableBackups.value.any { it.matchesCurrentFixtures && it.predictionCount == 2 } }
+        val targetBackup = viewModel.availableBackups.value.first { it.matchesCurrentFixtures && it.predictionCount == 2 }
+        composeTestRule.waitForIdle()
+
+        // Scroll to the matching backup card and tap Restore -> confirm modal -> restores all 2 predictions!
+        composeTestRule.onNodeWithTag("admin_backup_list")
+            .performScrollToNode(hasTestTag("admin_backup_item_${targetBackup.fileName}"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_backup_restore_btn_${targetBackup.fileName}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_restore_confirm_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_restore_confirm_yes").performScrollTo().performClick()
+
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(14).first().size == 2 }
+        }
+        val recoveredNames = db.adminDao().getPredictionsForMatchweek(14).first().map { it.username }
+        assertTrue(recoveredNames.contains("Daniel"))
+        assertTrue(recoveredNames.contains("Hanna"))
+    }
 }
+
 

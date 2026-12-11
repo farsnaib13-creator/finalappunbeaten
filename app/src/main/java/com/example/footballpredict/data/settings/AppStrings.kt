@@ -107,6 +107,8 @@ object AppStrings {
         "guide_prize_division_desc" to "Leaderboard tie-breakers order players by: (1) Total Points, (2) Exact Scores (3 pts), (3) Goal Margin (2 pts), (4) Outcome (1 pt). Equal players share the same rank using 1224 competition ranking (skipping the next rank) across the Top Five prize slots (1st–5th).\nExample — Pool: 1st = 1,000, 2nd = 500, 3rd = 250, 4th = 150, 5th = 100 Nfk:\n• Suppose Alice & Bob tie for 1st (20 pts, 3 Ex, 1 Mg, 2 Out): both get Rank #1 -> 1,000 ÷ 2 = 500 Nfk each (2nd rank is skipped because the next rank is #3).\n• Next players get Rank #3 -> 250 Nfk, Rank #4 -> 150 Nfk, Rank #5 -> 100 Nfk.\n• If 2 players tie for 4th, both get Rank #4 -> 150 ÷ 2 = 75 Nfk each (Rank #5 is skipped and Rank #6 gets 0 Nfk).",
         "guide_scenarios_title" to "Real-World Scenarios",
         "guide_scenarios_desc" to "• Scenario A (Game #120 Mixed Ticket): Admin picks 6 matches from LaLiga + Champions League under Game #120. Users scan the QR and the top bar switches directly to Game #120.\n• Scenario B (Shared Phone / Multiple Players): Two friends enter separate unique usernames on one device; both lock picks into All Picks before the Admin locks the game.\n• Scenario C (Postponed / Canceled Match): Marking a match 'CANCELED (0 PTS)' awards 0 points to all predictors so nobody gains or loses unfair points.\n• Scenario D (Admin Fixture Edit): If Admin edits/reorders fixtures after receiving early picks, those outdated picks are cleared after warning so everyone predicts on the exact updated match list.",
+        "guide_fulltime_canceled_title" to "Full-Time (90 Mins) & Canceled Match Rules",
+        "guide_fulltime_canceled_desc" to "• Full-Time Rule: Points are calculated strictly from the official 90-minute Full-Time score (including added stoppage time). Extra time and penalty shootouts do not count, and pending matches are skipped until finished.\n• Canceled / Postponed Match: If a match is canceled, postponed, or abandoned and marked 'CANCELED (0 PTS)', every player automatically receives 0 points for that fixture (even for a 0–0 prediction) so the standings remain fair for everyone.",
 
         // Predictions Screen
         "unbeaten_game_header" to "UNBEATEN • Game #{0}",
@@ -286,7 +288,20 @@ object AppStrings {
         "wifi_listening_ip_port" to "Listening on {0}:{1}...",
         "wifi_ready_listening" to "Wi-Fi Direct ready ({0}) — Listening on port {1}",
         "wifi_data_received_ok" to "Data received successfully!",
-        "wifi_your_receiver_ip" to "Your Receiver IP Address"
+        "wifi_your_receiver_ip" to "Your Receiver IP Address",
+        "wifi_preparing_payload" to "Preparing transfer data...",
+        "undo" to "Undo",
+        "unlock_shared" to "Unlock",
+        "reshare_pick" to "Re-share",
+        "edit_pick" to "Edit",
+        "mistake_edit_picks" to "Mistake? Edit Picks",
+        "unlock_shared_title" to "Undo Shared Status?",
+        "unlock_shared_body" to "Unlock '@{0}' so you can edit, delete, or re-share it?\n\nOnly do this if Admin has not received this prediction yet, or notify Admin that you are sending a corrected pick.",
+        "confirm_lock_all_title" to "Lock Game #{0} Permanently?",
+        "confirm_lock_all_body" to "Confirming will permanently lock Game #{0} on this device. You will not be able to add, edit, or delete picks until Admin posts the next game.\n\nOnly tap Lock Now after you have shared All Picks!",
+        "confirm_lock_now" to "Yes, Lock Now",
+        "single_qr_too_large" to "Too many predictions for a Single QR code. Use Animated QR, File (.fnc), or Wi-Fi Direct.",
+        "generating_qr" to "Generating QR..."
     )
 
     private val arabicStrings = mapOf(
@@ -364,6 +379,8 @@ object AppStrings {
         "guide_prize_division_desc" to "يتم كسر التعادل حسب: (1) مجموع النقاط، (2) النتائج الدقيقة (3 نقاط)، (3) فارق الأهداف (نقطتان)، (4) النتيجة الصحيحة (نقطة). المتعادلون يأخذون نفس المركز ويُتخطى المركز التالي (نظام 1224) ضمن جوائز المراكز الخمسة الأولى (من الأول إلى الخامس).\nمثال — مجموع الجوائز: 1=1,000، 2=500، 3=250، 4=150، 5=100 نقفة:\n• إذا تعادل لاعبان في المركز #1: يأخذ كلاهما المركز #1 ← 1,000 ÷ 2 = 500 نقفة لكل منهما (يُتخطى #2).\n• اللاعبون التالون يأخذون المركز #3 ← 250، #4 ← 150، #5 ← 100 نقفة.\n• وإذا تعادل لاعبان في المركز #4، يأخذ كل منهما 150 ÷ 2 = 75 نقفة (يُتخطى #5 ويحصل #6 على 0 نقفة).",
         "guide_scenarios_title" to "سيناريوهات واقعية للاستخدام",
         "guide_scenarios_desc" to "• سيناريو أ (جولة #120 متعددة الدوريات): ينشر المسؤول 6 مباريات من الليغا ودوري الأبطال برقم #120؛ يمسح اللاعبون الرمز ويتحول التطبيق تلقائياً إلى جولة #120.\n• سيناريو ب (هاتف مشترك لأكثر من لاعب): يسجل صديقان اسمي مستخدم فريدين على نفس الهاتف ويقفلان توقعاتهما في 'كل التوقعات' قبل قفل المسؤول.\n• سيناريو ج (مباراة مؤجلة أو ملغاة): وضع المباراة كـ 'ملغاة (0 نقاط)' يمنح الجميع 0 نقطة بعدالة تامة.\n• سيناريو د (تعديل المباريات من المسؤول): إذا عدّل المسؤول المباريات أو رتبها بعد استلام توقعات مبكرة، تُحذف التوقعات القديمة بعد التحذير ليتوقع الجميع القائمة الصحيحة.",
+        "guide_fulltime_canceled_title" to "قواعد الوقت الأصلي (90 دقيقة) والمباراة الملغاة",
+        "guide_fulltime_canceled_desc" to "• قاعدة الوقت الأصلي: تُحتسب النقاط حصرياً حسب نتيجة نهاية الـ 90 دقيقة (شاملة الوقت بدل الضائع). لا يُحتسب الوقت الإضافي أو ركلات الترجيح، ويتم تخطي المباريات المعلقة حتى انتهائها.\n• المباراة الملغاة أو المؤجلة: إذا أُلغيت مباراة أو أُجّلت ووُضعت كـ 'ملغاة (0 نقاط)'، يحصل جميع اللاعبين على 0 نقطة تلقائياً (حتى لمن توقع 0–0) لضمان العدالة للجميع.",
 
         // Predictions Screen
         "unbeaten_game_header" to "UNBEATEN • جولة #{0}",
@@ -543,7 +560,20 @@ object AppStrings {
         "wifi_listening_ip_port" to "جارٍ الاستماع على {0}:{1}...",
         "wifi_ready_listening" to "Wi-Fi Direct جاهز ({0}) — الاستماع على المنفذ {1}",
         "wifi_data_received_ok" to "تم استلام البيانات بنجاح!",
-        "wifi_your_receiver_ip" to "عنوان IP الخاص بجهاز الاستقبال"
+        "wifi_your_receiver_ip" to "عنوان IP الخاص بجهاز الاستقبال",
+        "wifi_preparing_payload" to "جارٍ تجهيز بيانات النقل...",
+        "undo" to "تراجع",
+        "unlock_shared" to "فتح القفل",
+        "reshare_pick" to "إعادة مشاركة",
+        "edit_pick" to "تعديل",
+        "mistake_edit_picks" to "خطأ؟ عدّل التوقعات",
+        "unlock_shared_title" to "إلغاء حالة المشاركة؟",
+        "unlock_shared_body" to "هل تريد فتح قفل '@{0}' لتعديله أو حذفه أو إعادة مشاركته؟\n\nافعل ذلك فقط إذا لم يستلمه المسؤول بعد، أو أبلغ المسؤول بأنك سترسل توقعاً معدلاً.",
+        "confirm_lock_all_title" to "قفل جولة #{0} نهائياً؟",
+        "confirm_lock_all_body" to "التأكيد سيقفل جولة #{0} نهائياً على هذا الجهاز. لن تتمكن من إضافة أو تعديل أو حذف التوقعات حتى ينشر المسؤول الجولة التالية.\n\nاضغط قفل الآن فقط بعد مشاركة كل التوقعات!",
+        "confirm_lock_now" to "نعم، اقفل الآن",
+        "single_qr_too_large" to "التوقعات كبيرة جداً لرمز QR واحد. استخدم QR المتحرك أو ملف (.fnc) أو Wi-Fi Direct.",
+        "generating_qr" to "جارٍ إنشاء QR..."
     )
 
     private val tigrinyaStrings = mapOf(
@@ -621,6 +651,8 @@ object AppStrings {
         "guide_prize_division_desc" to "ማዕረ ነጥቢ እንተተረኺቡ ቅደም ተኸተል ብ: (1) ጠቕላላ ነጥቢ፣ (2) ልክዕ ውጽኢት (3 ነጥቢ)፣ (3) ፍልልይ ሸቶ (2 ነጥቢ)፣ (4) ሓፈሻዊ ውጽኢት (1 ነጥቢ) ይፍለ። ማዕረ ዝኾኑ ሓደ ደረጃ ይወስዱ እሞ ዝስዕብ ደረጃ ይዝለል (1224) ን 1ይ–5ይ ሽልማት።\nኣብነት — ሽልማት: 1ይ=1,000፣ 2ይ=500፣ 3ይ=250፣ 4ይ=150፣ 5ይ=100 Nfk:\n• ኣሊስን ቦብን ን 1ይ ማዕረ እንተወጺኦም: ክልቲኦም #1 ይኾኑ → 1,000 ÷ 2 = 500 Nfk ነፍሲ ወከፎም (#2 ይዝለል)።\n• ዝስዕቡ ተጻወትቲ #3 → 250፣ #4 → 150፣ #5 → 100 Nfk ይወስዱ።\n• ክልተ ን #4 ማዕረ እንተኾይኖም፣ ክልቲኦም 150 ÷ 2 = 75 Nfk ይካፈሉ (#5 ይዝለል፣ #6 0 Nfk)።",
         "guide_scenarios_title" to "ግብራዊ ኣብነታት (Scenarios)",
         "guide_scenarios_desc" to "• ኣብነት ሀ (ብዙሕ ሊግ ቁጽሪ ጸወታ #120): Admin ካብ LaLiga እና Champions League 6 ጸወታታት ብ Game #120 የውጽእ፤ ተጠቀምቲ QR ምስ ስካኑ እቲ ኣፕ ብቐጥታ ናብ Game #120 ይቕየር።\n• ኣብነት ለ (ሓባራዊ ስልኪ): ክልተ መሓዙት ኣብ ሓንቲ ስልኪ ዝተፈላለየ ስም ተጠቒሞም Admin ከይቆለፎ ናብ All Picks ከእትዉ ይኽእሉ።\n• ኣብነት ሐ (ዝተሰረዘ ጸወታ): ዝተሰረዘ ጸወታ 'CANCELED (0 PTS)' ምስ ተባህለ ንኹሎም 0 ነጥቢ ይህብ።\n• ኣብነት መ (Admin ጸወታ እንተቐየረ): ድሕሪ መጀመርታ ትንበያ Admin ጸወታ እንተቐየረ፣ ናይ ቀደም ትንበያታት ድሕሪ መጠንቀቕታ ይድምሰሱ እሞ ኩሉ ኣብቲ ሓድሽ ዝርዝር ይትንቢ።",
+        "guide_fulltime_canceled_title" to "ሕጊ ሙሉእ ግዜ (90 ደቒቕ) እና ዝተሰረዘ ጸወታ",
+        "guide_fulltime_canceled_desc" to "• ሕጊ ሙሉእ ግዜ (Full-Time): ነጥቢ ዝሕሰብ ብወግዓዊ ውጽኢት 90 ደቒቕ (ተወሳኺ ደቒቕ ሓዊሱ) ጥራይ እዩ። ተወሳኺ ግዜ (Extra Time) ወይ ፍጹም ቅጻዕ (Penalties) ኣይሕሰብን፤ ዘይተወድኡ ጸወታታት ድማ ክሳብ ዝውድኡ ይዝለሉ።\n• ዝተሰረዘ ወይ ዝተናውሐ ጸወታ: ሓደ ጸወታ ተሰሪዙ ወይ ተናዊሑ 'CANCELED (0 PTS)' እንተተባሂሉ፣ ንኹሎም ተጻወትቲ (0–0 ዝተንበዩ ከይተረፉ) ብፍትሓዊ መንገዲ 0 ነጥቢ ይወሃቦም።",
 
         // Predictions Screen
         "unbeaten_game_header" to "UNBEATEN • ጸወታ #{0}",
@@ -800,6 +832,19 @@ object AppStrings {
         "wifi_listening_ip_port" to "ኣብ {0}:{1} ይጽበ ኣሎ...",
         "wifi_ready_listening" to "Wi-Fi Direct ድሉው ({0}) — ኣብ ፖርት {1} ይጽበ ኣሎ",
         "wifi_data_received_ok" to "ዳታ ብዓወት ተቐቢሉ!",
-        "wifi_your_receiver_ip" to "ናይ ተቐባሊ IP ኣድራሻኻ"
+        "wifi_your_receiver_ip" to "ናይ ተቐባሊ IP ኣድራሻኻ",
+        "wifi_preparing_payload" to "ዳታ ምትሕልላፍ ይዳሎ ኣሎ...",
+        "undo" to "ምለስ",
+        "unlock_shared" to "ክፈት",
+        "reshare_pick" to "ዳግማይ ኣካፍል",
+        "edit_pick" to "ኣስተኻኽል",
+        "mistake_edit_picks" to "ጌጋ? ትንበያ ኣስተኻኽል",
+        "unlock_shared_title" to "ኩነታት ምክፋል ይመለስ?",
+        "unlock_shared_body" to "ን '@{0}' ክተስተኻኽሎ፣ ክትድምስሶ ወይ ዳግማይ ክተካፍሎ ይከፈት?\n\nAdmin ገና እንተዘይተቐቢልዎ ጥራይ ግበሮ፣ ወይ ዝተስተኻኸለ ትንበያ ትልእኽ ከምዘለኻ ን Admin ሓብሮ።",
+        "confirm_lock_all_title" to "ጸወታ #{0} ንሓዋሩ ይዓጾ?",
+        "confirm_lock_all_body" to "ምርግጋጽ ንጸወታ #{0} ኣብዚ ስልኪ ንሓዋሩ ይዓጽዎ። Admin ቀጻሊ ጸወታ ክሳብ ዝልእኽ ትንበያ ምውሳኽ፣ ምስትኽኻል ወይ ምድምሳስ ኣይከኣልን።\n\nኩሉ ትንበያ ምስ ኣካፈልካ ጥራይ ሕጂ ዕጾ ጠውቕ!",
+        "confirm_lock_now" to "እወ፣ ሕጂ ዕጾ",
+        "single_qr_too_large" to "ንሓደ QR ኮድ ብዙሕ ትንበያ እዩ። ተንቀሳቓሲ QR፣ ፋይል (.fnc) ወይ Wi-Fi Direct ተጠቐም።",
+        "generating_qr" to "QR ይዳሎ ኣሎ..."
     )
 }

@@ -127,6 +127,8 @@ fun PredictionsScreen(
     val submissionQrBitmap by viewModel.submissionQrBitmap.collectAsState()
     val animatedQrBitmaps by viewModel.animatedQrBitmaps.collectAsState()
     val singleQrBitmap by viewModel.singleQrBitmap.collectAsState()
+    val isGeneratingQr by viewModel.isGeneratingQr.collectAsState()
+    val showSubmissionModal by viewModel.showSubmissionModal.collectAsState()
     val isAdminLocked by viewModel.isAdminLocked.collectAsState()
     val adminLockedAt by viewModel.adminLockedAt.collectAsState()
     val lastSubmissionPayloadJson by viewModel.lastSubmissionPayloadJson.collectAsState()
@@ -134,6 +136,12 @@ fun PredictionsScreen(
     val lastLockedUsername by viewModel.lastLockedUsername.collectAsState()
 
     var usernameInput by remember { mutableStateOf(predictorIdentity) }
+    val pendingEditUsername by com.example.footballpredict.data.settings.AppSettings.pendingEditUsername.collectAsState()
+    LaunchedEffect(pendingEditUsername) {
+        if (!pendingEditUsername.isNullOrBlank()) {
+            viewModel.consumePendingEditUsername()
+        }
+    }
     LaunchedEffect(predictorIdentity) {
         if (usernameInput != predictorIdentity) {
             usernameInput = predictorIdentity
@@ -166,6 +174,7 @@ fun PredictionsScreen(
     val coroutineScope = rememberCoroutineScope()
     val copiedPayloadMsg = AppStrings.get("copied_payload_msg")
     val lockFirstCopyMsg = AppStrings.get("lock_first_copy_msg")
+    val undoLabel = AppStrings.get("undo")
 
     LaunchedEffect(predictionError) {
         predictionError?.let {
@@ -174,20 +183,216 @@ fun PredictionsScreen(
         }
     }
 
-    LaunchedEffect(submissionQrBitmap) {
-        if (submissionQrBitmap != null) {
+    LaunchedEffect(showSubmissionModal, submissionQrBitmap) {
+        if (showSubmissionModal || submissionQrBitmap != null) {
             showTransferModal = true
         }
     }
 
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
-        bottomBar = {
-            Surface(
-                tonalElevation = 8.dp,
-                shadowElevation = 8.dp,
-                color = MaterialTheme.colorScheme.surface
-            ) {
+        snackbarHost = { SnackbarHost(snackbarHostState) }
+    ) { innerPadding ->
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .testTag("predictions_matches_list"),
+            contentPadding = PaddingValues(bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            item(key = "header") {
+                GameweekHeader(
+                    matchweek = selectedMatchweek,
+                    onImportFileClick = { filePickerLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onScanQrClick = { viewModel.resetScanCompletion(); showMatchesScanner = true },
+                    onWifiDirectClick = { showWifiReceiveDialog = true }
+                )
+            }
+
+            if (isAdminLocked) {
+                item(key = "admin_lock_banner") {
+                    val lockTimeText = remember(adminLockedAt) {
+                        adminLockedAt?.let {
+                            SimpleDateFormat("MMM dd, yyyy • HH:mm:ss", Locale.getDefault()).format(Date(it))
+                        }
+                    }
+                    Surface(
+                        color = MaterialTheme.colorScheme.errorContainer,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("predictions_admin_lock_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
+                            Column {
+                                val lockBannerDesc = AppStrings.get("admin_lock_banner_desc")
+                                val lockAtLine = lockTimeText?.let { "\n" + AppStrings.format("locked_at_prefix", it) }.orEmpty()
+                                Text(
+                                    text = AppStrings.format("admin_lock_banner_title", selectedMatchweek),
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                                Text(
+                                    text = lockBannerDesc + lockAtLine,
+                                    fontSize = 10.sp,
+                                    color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Compact Predictor Identity Card
+            item(key = "predictor_identity") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                AppStrings.get("predictor_identity"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(
+                                enabled = !isInputLocked,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                onClick = {
+                                    if (!isInputLocked) {
+                                        val randomNum = (100..999).random()
+                                        val generatedName = "UBmanager$randomNum"
+                                        usernameInput = generatedName
+                                        viewModel.updatePredictorIdentity(generatedName)
+                                    }
+                                }
+                            ) {
+                                Text(AppStrings.get("quick_demo_fill"), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                            }
+                        }
+
+                        OutlinedTextField(
+                            value = usernameInput,
+                            onValueChange = {
+                                if (!isInputLocked) {
+                                    val clamped = UsernameUtils.limitInput(it)
+                                    usernameInput = clamped
+                                    viewModel.updatePredictorIdentity(clamped)
+                                }
+                            },
+                            enabled = !isInputLocked,
+                            label = { Text(AppStrings.get("username_label"), fontSize = 12.sp) },
+                            supportingText = {
+                                Text(
+                                    text = AppStrings.format(
+                                        "username_max_chars_counter",
+                                        UsernameUtils.characterCount(usernameInput),
+                                        UsernameUtils.MAX_USERNAME_CHARS
+                                    ),
+                                    fontSize = 10.sp
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("predictions_username_input"),
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                    }
+                }
+            }
+
+            if (fixtures.isEmpty()) {
+                item(key = "empty_matches") {
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp),
+                        shape = RoundedCornerShape(20.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(20.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(44.dp), tint = MaterialTheme.colorScheme.primary)
+                            Text(
+                                text = AppStrings.get("no_matches_loaded_title"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 17.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = AppStrings.get("no_matches_loaded_desc"),
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                                textAlign = TextAlign.Center
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Button(
+                                onClick = { viewModel.resetScanCompletion(); showMatchesScanner = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(AppStrings.get("scan_matches_qr_admin"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                            Button(
+                                onClick = { showWifiReceiveDialog = true },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(min = 48.dp)
+                                    .testTag("predictions_empty_wifi_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White)
+                            ) {
+                                Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("receive_wifi_direct_caps"), modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(AppStrings.get("receive_wifi_direct_caps"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                }
+            } else {
+                items(fixtures, key = { it.fixtureId }) { fixture ->
+                    Box(modifier = Modifier.padding(horizontal = 12.dp)) {
+                        FixturePredictionCard(
+                            fixture = fixture,
+                            isLocked = isInputLocked,
+                            onSubmit = { home, away ->
+                                viewModel.submitPrediction(fixture, home, away)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // Lock & Generate QR button inside the LazyColumn so fixtures get maximum screen space
+            item(key = "lock_and_generate_action") {
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -200,217 +405,36 @@ fun PredictionsScreen(
                                 viewModel.lockAndSavePredictions()
                             }
                         },
-                        enabled = !isInputLocked,
+                        enabled = !isInputLocked && !isGeneratingQr,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(48.dp)
+                            .heightIn(min = 52.dp)
                             .testTag("predictions_lock_button"),
-                        shape = RoundedCornerShape(12.dp),
+                        shape = RoundedCornerShape(14.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = Color.White
                         )
                     ) {
-                        Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isAdminLocked) AppStrings.get("locked_by_admin") else AppStrings.get("lock_generate_qr"),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp,
-                            color = Color.White
-                        )
-                    }
-                }
-            }
-        },
-        snackbarHost = { SnackbarHost(snackbarHostState) }
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            GameweekHeader(
-                matchweek = selectedMatchweek,
-                onImportFileClick = { filePickerLauncher.launch(arrayOf("application/json", "*/*")) },
-                onScanQrClick = { viewModel.resetScanCompletion(); showMatchesScanner = true },
-                onWifiDirectClick = { showWifiReceiveDialog = true }
-            )
-
-            if (isAdminLocked) {
-                val lockTimeText = remember(adminLockedAt) {
-                    adminLockedAt?.let {
-                        SimpleDateFormat("MMM dd, yyyy • HH:mm:ss", Locale.getDefault()).format(Date(it))
-                    }
-                }
-                Surface(
-                    color = MaterialTheme.colorScheme.errorContainer,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("predictions_admin_lock_banner")
-                ) {
-                    Row(
-                        modifier = Modifier.padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(Icons.Default.Lock, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer)
-                        Column {
-                            val lockBannerDesc = AppStrings.get("admin_lock_banner_desc")
-                            val lockAtLine = lockTimeText?.let { "\n" + AppStrings.format("locked_at_prefix", it) }.orEmpty()
+                        if (isGeneratingQr) {
+                            CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = AppStrings.format("admin_lock_banner_title", selectedMatchweek),
-                                fontSize = 11.sp,
+                                text = AppStrings.get("generating_qr"),
                                 fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                fontSize = 14.sp,
+                                color = Color.White
                             )
+                        } else {
+                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(18.dp), tint = Color.White)
+                            Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = lockBannerDesc + lockAtLine,
-                                fontSize = 10.sp,
-                                color = MaterialTheme.colorScheme.onErrorContainer
+                                text = if (isAdminLocked) AppStrings.get("locked_by_admin") else AppStrings.get("lock_generate_qr"),
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = Color.White
                             )
                         }
-                    }
-                }
-            }
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                // Predictor Identity Card
-                item {
-                    Card(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(16.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    AppStrings.get("predictor_identity"),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                                TextButton(
-                                    enabled = !isInputLocked,
-                                    onClick = {
-                                        if (!isInputLocked) {
-                                            val randomNum = (100..999).random()
-                                            val generatedName = "UBmanager$randomNum"
-                                            usernameInput = generatedName
-                                            viewModel.updatePredictorIdentity(generatedName)
-                                        }
-                                    }
-                                ) {
-                                    Text(AppStrings.get("quick_demo_fill"), fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                                }
-                            }
-
-                            OutlinedTextField(
-                                value = usernameInput,
-                                onValueChange = {
-                                    if (!isInputLocked) {
-                                        val clamped = UsernameUtils.limitInput(it)
-                                        usernameInput = clamped
-                                        viewModel.updatePredictorIdentity(clamped)
-                                    }
-                                },
-                                enabled = !isInputLocked,
-                                label = { Text(AppStrings.get("username_label")) },
-                                supportingText = {
-                                    Text(
-                                        text = AppStrings.format(
-                                            "username_max_chars_counter",
-                                            UsernameUtils.characterCount(usernameInput),
-                                            UsernameUtils.MAX_USERNAME_CHARS
-                                        ),
-                                        fontSize = 11.sp
-                                    )
-                                },
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .testTag("predictions_username_input"),
-                                singleLine = true,
-                                shape = RoundedCornerShape(12.dp)
-                            )
-                        }
-                    }
-                }
-
-                if (fixtures.isEmpty()) {
-                    item {
-                        Card(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(24.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(48.dp), tint = MaterialTheme.colorScheme.primary)
-                                Text(
-                                    text = AppStrings.get("no_matches_loaded_title"),
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 18.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                                Text(
-                                    text = AppStrings.get("no_matches_loaded_desc"),
-                                    fontSize = 12.sp,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                                    textAlign = TextAlign.Center
-                                )
-                                Spacer(modifier = Modifier.height(4.dp))
-                                Button(
-                                    onClick = { viewModel.resetScanCompletion(); showMatchesScanner = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp),
-                                    shape = RoundedCornerShape(12.dp)
-                                ) {
-                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(AppStrings.get("scan_matches_qr_admin"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                                Button(
-                                    onClick = { showWifiReceiveDialog = true },
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 48.dp)
-                                        .testTag("predictions_empty_wifi_button"),
-                                    shape = RoundedCornerShape(12.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White)
-                                ) {
-                                    Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("receive_wifi_direct_caps"), modifier = Modifier.size(16.dp))
-                                    Spacer(modifier = Modifier.width(6.dp))
-                                    Text(AppStrings.get("receive_wifi_direct_caps"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    items(fixtures, key = { it.fixtureId }) { fixture ->
-                        FixturePredictionCard(
-                            fixture = fixture,
-                            isLocked = isInputLocked,
-                            onSubmit = { home, away ->
-                                viewModel.submitPrediction(fixture, home, away)
-                            }
-                        )
                     }
                 }
             }
@@ -489,21 +513,39 @@ fun PredictionsScreen(
         )
     }
 
-    if (showTransferModal && submissionQrBitmap != null) {
+    if (showTransferModal && (isGeneratingQr || showSubmissionModal || submissionQrBitmap != null || animatedQrBitmaps.isNotEmpty() || !lastSubmissionPayloadJson.isNullOrBlank())) {
+        val modalUser = lastLockedUsername ?: usernameInput
         PredictionTransferModal(
-            username = lastLockedUsername ?: usernameInput,
+            username = modalUser,
             animatedBitmaps = animatedQrBitmaps,
             singleBitmap = singleQrBitmap,
+            isLoadingQr = isGeneratingQr,
             payloadJson = lastSubmissionPayloadJson,
             smsText = lastSubmissionSmsText,
             onDismiss = {
                 showTransferModal = false
                 viewModel.dismissQrDialog()
             },
+            onEditPicks = if (!isAdminLocked) {
+                {
+                    showTransferModal = false
+                    viewModel.reopenLastSubmissionForEditing()
+                }
+            } else null,
             onMarkSharedAndDone = {
                 viewModel.markLastSubmissionSharedToAdmin()
                 showTransferModal = false
                 viewModel.dismissQrDialog()
+                coroutineScope.launch {
+                    val result = snackbarHostState.showSnackbar(
+                        message = "Marked '@$modalUser' as shared.",
+                        actionLabel = undoLabel,
+                        duration = SnackbarDuration.Long
+                    )
+                    if (result == SnackbarResult.ActionPerformed) {
+                        viewModel.unmarkLastSubmissionShared()
+                    }
+                }
             },
             onWifiTransferSuccess = {
                 viewModel.markLastSubmissionSharedToAdmin()
@@ -518,8 +560,10 @@ fun PredictionsScreen(
                 val uri = viewModel.exportPredictionFileUri(context)
                 uri?.let {
                     val intent = Intent(Intent.ACTION_SEND).apply {
-                        type = "application/json"
+                        type = "*/*"
                         putExtra(Intent.EXTRA_STREAM, it)
+                        putExtra(Intent.EXTRA_SUBJECT, "Prediction_${modalUser}_Game${selectedMatchweek}.fnc")
+                        clipData = ClipData.newRawUri("Prediction FNC", it)
                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                     }
                     context.startActivity(Intent.createChooser(intent, "Share Prediction FNC File"))
@@ -661,14 +705,14 @@ fun FixturePredictionCard(
 
     Card(
         modifier = Modifier.fillMaxWidth(),
-        elevation = CardDefaults.cardElevation(defaultElevation = 6.dp),
-        shape = RoundedCornerShape(20.dp),
+        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp),
+                .padding(horizontal = 14.dp, vertical = 12.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             Row(
@@ -697,7 +741,7 @@ fun FixturePredictionCard(
                 )
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -708,8 +752,8 @@ fun FixturePredictionCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
                 ) {
-                    TeamLogo(teamName = fixture.homeTeamName, league = fixture.league, modifier = Modifier.size(40.dp))
-                    Spacer(modifier = Modifier.height(4.dp))
+                    TeamLogo(teamName = fixture.homeTeamName, league = fixture.league, modifier = Modifier.size(36.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = fixture.homeTeamName,
                         fontWeight = FontWeight.Bold,
@@ -721,7 +765,7 @@ fun FixturePredictionCard(
                     )
                     Text(
                         text = fixture.homeTeamShort,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -756,8 +800,8 @@ fun FixturePredictionCard(
                     horizontalAlignment = Alignment.CenterHorizontally,
                     modifier = Modifier.weight(1f)
                 ) {
-                    TeamLogo(teamName = fixture.awayTeamName, league = fixture.league, modifier = Modifier.size(40.dp))
-                    Spacer(modifier = Modifier.height(4.dp))
+                    TeamLogo(teamName = fixture.awayTeamName, league = fixture.league, modifier = Modifier.size(36.dp))
+                    Spacer(modifier = Modifier.height(3.dp))
                     Text(
                         text = fixture.awayTeamName,
                         fontWeight = FontWeight.Bold,
@@ -769,13 +813,13 @@ fun FixturePredictionCard(
                     )
                     Text(
                         text = fixture.awayTeamShort,
-                        fontSize = 11.sp,
+                        fontSize = 10.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
             if (!isSet) {
                 Button(
@@ -805,7 +849,9 @@ fun FixturePredictionCard(
                         }
                     },
                     enabled = !isLocked,
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
                 ) {
@@ -857,9 +903,11 @@ fun PredictionTransferModal(
     username: String,
     animatedBitmaps: List<Bitmap>,
     singleBitmap: Bitmap?,
+    isLoadingQr: Boolean = false,
     payloadJson: String? = null,
     smsText: String = "",
     onDismiss: () -> Unit,
+    onEditPicks: (() -> Unit)? = null,
     onMarkSharedAndDone: () -> Unit = onDismiss,
     onWifiTransferSuccess: () -> Unit = {},
     onSendSms: () -> Unit = {},
@@ -868,7 +916,7 @@ fun PredictionTransferModal(
     onCopyData: () -> Unit
 ) {
     var selectedTab by remember { mutableStateOf(0) }
-    var currentFrameIndex by remember { mutableStateOf(0) }
+    var currentFrameIndex by remember(animatedBitmaps) { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
 
     LaunchedEffect(isPlaying, animatedBitmaps, selectedTab) {
@@ -1127,13 +1175,33 @@ fun PredictionTransferModal(
                                 else -> singleBitmap
                             }
 
-                            displayBmp?.let {
-                                Image(
-                                    bitmap = it.asImageBitmap(),
-                                    contentDescription = "QR Code",
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } ?: Text(AppStrings.get("generating"), color = Color.Black)
+                            when {
+                                isLoadingQr -> {
+                                    Column(
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        CircularProgressIndicator(color = Color(0xFF0284C7))
+                                        Text(AppStrings.get("generating_qr"), color = Color.Black, fontSize = 12.sp)
+                                    }
+                                }
+                                displayBmp != null -> {
+                                    Image(
+                                        bitmap = displayBmp.asImageBitmap(),
+                                        contentDescription = "QR Code",
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                else -> {
+                                    Text(
+                                        text = AppStrings.get("single_qr_too_large"),
+                                        color = Color(0xFF334155),
+                                        fontSize = 12.sp,
+                                        textAlign = TextAlign.Center,
+                                        modifier = Modifier.padding(12.dp)
+                                    )
+                                }
+                            }
                         }
                     }
 
@@ -1207,6 +1275,21 @@ fun PredictionTransferModal(
                             Spacer(modifier = Modifier.width(4.dp))
                             Text(AppStrings.get("share_file"), fontSize = 11.sp)
                         }
+                    }
+                }
+
+                if (onEditPicks != null) {
+                    OutlinedButton(
+                        onClick = onEditPicks,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("predictions_edit_mistake_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color(0xFFF59E0B))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(AppStrings.get("mistake_edit_picks"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color(0xFFF59E0B))
                     }
                 }
 

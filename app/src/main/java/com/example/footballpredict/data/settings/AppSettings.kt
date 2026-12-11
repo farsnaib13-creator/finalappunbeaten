@@ -52,6 +52,19 @@ object AppSettings {
     private val _currentBatchId = MutableStateFlow<String?>(null)
     val currentBatchId: StateFlow<String?> = _currentBatchId
 
+    private val _pendingEditUsername = MutableStateFlow<String?>(null)
+    val pendingEditUsername: StateFlow<String?> = _pendingEditUsername
+
+    fun setPendingEditUsername(username: String?) {
+        _pendingEditUsername.value = username
+    }
+
+    fun consumePendingEditUsername(): String? {
+        val current = _pendingEditUsername.value
+        _pendingEditUsername.value = null
+        return current
+    }
+
     fun init(context: Context) {
         val ctx = context.applicationContext
         if (appContext != null) return
@@ -114,6 +127,7 @@ object AppSettings {
         _adminLockedAt.value = null
         _lockedBatchId.value = null
         _currentBatchId.value = null
+        _pendingEditUsername.value = null
         appContext?.let { ctx ->
             scope.launch {
                 runCatching { ctx.appSettingsDataStore.edit { it.clear() } }

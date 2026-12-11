@@ -36,13 +36,20 @@ fun AdminWifiDirectSendDialog(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
+    var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
     var targetIp by remember { mutableStateOf("192.168.49.1") }
     var isSending by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Tap a discovered participant device or enter their Receiver IP.") }
     var sendSuccess by remember { mutableStateOf(false) }
     var p2pPeers by remember { mutableStateOf<List<WifiDirectDevicePeer>>(emptyList()) }
     var scanTrigger by remember { mutableStateOf(0) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            kotlinx.coroutines.delay(2000L)
+            localIp = WifiDirectTransferHelper.getLocalIpAddress()
+        }
+    }
 
     val nsdPeers by WifiDirectTransferHelper.discoverNsdPeers(context).collectAsState(initial = emptyList())
 

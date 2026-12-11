@@ -30,16 +30,33 @@ object ActivatorCrypto {
         return KeyFactory.getInstance("EC").generatePrivate(spec)
     }
 
-    fun parseRegistrationPayload(raw: String): String? {
+    data class ParsedRegistration(
+        val deviceId: String,
+        val deviceName: String?
+    )
+
+    fun parseRegistrationInfo(raw: String): ParsedRegistration? {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
         if (trimmed.startsWith(ACT_PREFIX, ignoreCase = true)) return null
-        val deviceId = if (trimmed.startsWith(REG_PREFIX, ignoreCase = true)) {
+        val body = if (trimmed.startsWith(REG_PREFIX, ignoreCase = true)) {
             trimmed.substringAfter(":").trim()
         } else {
             trimmed
         }
-        return deviceId.takeIf { it.isNotEmpty() }
+        if (body.isEmpty()) return null
+        val pipeIdx = body.indexOf('|')
+        return if (pipeIdx >= 0) {
+            val id = body.substring(0, pipeIdx).trim()
+            val name = body.substring(pipeIdx + 1).trim().takeIf { it.isNotEmpty() }
+            id.takeIf { it.isNotEmpty() }?.let { ParsedRegistration(it, name) }
+        } else {
+            ParsedRegistration(body, null)
+        }
+    }
+
+    fun parseRegistrationPayload(raw: String): String? {
+        return parseRegistrationInfo(raw)?.deviceId
     }
 
     fun generateActivationKey(deviceId: String): String {

@@ -1,0 +1,743 @@
+package com.example.footballpredict.admin.archive
+
+import android.content.ContentUris
+import android.content.ContentValues
+import android.content.Context
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
+import androidx.core.content.FileProvider
+import com.example.footballpredict.admin.db.AdminDao
+import com.example.footballpredict.admin.db.AdminFixtureEntity
+import com.example.footballpredict.admin.db.AdminMatchResultEntity
+import com.example.footballpredict.admin.db.AdminPredictionEntity
+import com.example.footballpredict.admin.db.AdminSettings
+import com.example.footballpredict.admin.util.FncFileCodec
+import com.example.footballpredict.admin.util.PayloadSigner
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+data class PredictionBackupSummary(
+    val id: String,
+    val fileName: String,
+    val filePath: String? = null,
+    val contentUri: String? = null,
+    val sourceLabel: String,
+    val matchweek: Int,
+    val fixturesFingerprint: String,
+    val fixtureCount: Int,
+    val fixturePreview: String,
+    val predictionCount: Int,
+    val participantPreview: String,
+    val backupTimestamp: Long,
+    val isLocked: Boolean,
+    val isAutoBackup: Boolean,
+    val matchesCurrentFixtures: Boolean
+)
+
+data class RestoreBackupResult(
+    val success: Boolean,
+    val message: String,
+    val restoredPredictionsCount: Int = 0,
+    val restoredFixturesCount: Int = 0,
+    val restoredMatchweek: Int = 0
+)
+
+object PredictionBackupManager {
+
+    private const val BACKUP_TYPE = "FP_ADMIN_PREDICTION_BACKUP"
+    private const val DOCUMENTS_SUBDIR = "UnbeatenAdminBackups"
+    private const val MAX_AUTO_BACKUPS_PER_FINGERPRINT = 8
+
+    @Volatile
+    private var lastAutoBackupKey: String? = null
+
+    @Volatile
+    private var lastAutoBackupAt: Long = 0L
+
+    fun computeFixturesFingerprint(fixtures: List<AdminFixtureEntity>): String {
+        if (fixtures.isEmpty()) return "NO_FIXTURES"
+        val normalized = fixtures
+            .map { "${it.homeTeamName.trim().lowercase(Locale.ROOT)}|${it.awayTeamName.trim().lowercase(Locale.ROOT)}" }
+            .sorted()
+            .joinToString(";")
+        val digest = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    private fun computeFixturesFingerprintFromJson(fixturesArr: JSONArray): String {
+        if (fixturesArr.length() == 0) return "NO_FIXTURES"
+        val pairs = mutableListOf<String>()
+        for (i in 0 until fixturesArr.length()) {
+            val f = fixturesArr.optJSONObject(i) ?: continue
+            val h = f.optString("homeTeamName", f.optString("home", "")).trim().lowercase(Locale.ROOT)
+            val a = f.optString("awayTeamName", f.optString("away", "")).trim().lowercase(Locale.ROOT)
+            if (h.isNotEmpty() || a.isNotEmpty()) {
+                pairs.add("$h|$a")
+            }
+        }
+        if (pairs.isEmpty()) return "NO_FIXTURES"
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(pairs.sorted().joinToString(";").toByteArray(Charsets.UTF_8))
+        return digest.joinToString("") { "%02x".format(it) }.take(24)
+    }
+
+    private fun internalBackupDir(context: Context): File {
+        return File(context.filesDir, "prediction_backups").apply { if (!exists()) mkdirs() }
+    }
+
+    private fun externalAppBackupDir(context: Context): File? {
+        val base = context.getExternalFilesDir("Backups") ?: return null
+        return File(base, "Predictions").apply { if (!exists()) mkdirs() }
+    }
+
+    suspend fun createBackup(
+        context: Context,
+        dao: AdminDao,
+        matchweek: Int,
+        isAutoBackup: Boolean = false,
+        reasonTag: String = if (isAutoBackup) "auto" else "manual"
+    ): PredictionBackupSummary? = withContext(Dispatchers.IO) {
+        try {
+            val fixtures = dao.getFixturesForMatchweekOnce(matchweek)
+            val predictions = dao.getPredictionsForMatchweek(matchweek).first()
+            if (predictions.isEmpty()) return@withContext null
+
+            val results = dao.getMatchResultsForMatchweek(matchweek).first()
+            val fingerprint = computeFixturesFingerprint(fixtures)
+            val now = System.currentTimeMillis()
+
+            if (isAutoBackup) {
+                val dedupKey = "$matchweek|$fingerprint|${predictions.size}|${AdminSettings.isMatchweekLockedFor(matchweek)}"
+                if (dedupKey == lastAutoBackupKey && (now - lastAutoBackupAt) < 2500L) {
+                    return@withContext null
+                }
+                lastAutoBackupKey = dedupKey
+                lastAutoBackupAt = now
+            }
+
+            val fixturesArr = JSONArray()
+            fixtures.sortedWith(compareBy<AdminFixtureEntity> { it.sortOrder }.thenBy { it.id }).forEach { f ->
+                fixturesArr.put(JSONObject().apply {
+                    put("id", f.id)
+                    put("matchweek", f.matchweek)
+                    put("homeTeamId", f.homeTeamId)
+                    put("homeTeamName", f.homeTeamName)
+                    put("homeTeamShort", f.homeTeamShort)
+                    put("awayTeamId", f.awayTeamId)
+                    put("awayTeamName", f.awayTeamName)
+                    put("awayTeamShort", f.awayTeamShort)
+                    put("kickoffTimestamp", f.kickoffTimestamp)
+                    put("date", f.date)
+                    put("time", f.time)
+                    put("league", f.league)
+                    put("sortOrder", f.sortOrder)
+                })
+            }
+
+            val predsArr = JSONArray()
+            predictions.forEach { p ->
+                predsArr.put(JSONObject().apply {
+                    put("deviceId", p.deviceId)
+                    put("username", p.username)
+                    put("baseUsername", p.baseUsername)
+                    put("matchweek", p.matchweek)
+                    put("predictionsJson", p.predictionsJson)
+                    put("submittedAtTimestamp", p.submittedAtTimestamp)
+                    put("isDuplicateUsername", p.isDuplicateUsername)
+                })
+            }
+
+            val resultsArr = JSONArray()
+            results.forEach { r ->
+                resultsArr.put(JSONObject().apply {
+                    put("fixtureId", r.fixtureId)
+                    put("matchweek", r.matchweek)
+                    put("homeScore", r.homeScore)
+                    put("awayScore", r.awayScore)
+                    put("isCanceled", r.isCanceled)
+                    put("isPending", r.isPending)
+                })
+            }
+
+            val isLocked = AdminSettings.isMatchweekLockedFor(matchweek)
+            val lockedAt = if (AdminSettings.selectedMatchweek.value == matchweek) {
+                AdminSettings.lockedAtTimestamp.value ?: 0L
+            } else 0L
+
+            val payload = PayloadSigner.signAdminPayload(JSONObject().apply {
+                put("type", BACKUP_TYPE)
+                put("version", 1)
+                put("fromAdmin", true)
+                put("matchweek", matchweek)
+                put("fixturesFingerprint", fingerprint)
+                put("backupTimestamp", now)
+                put("isAutoBackup", isAutoBackup)
+                put("reason", reasonTag)
+                put("isLocked", isLocked)
+                put("lockedAt", lockedAt)
+                put("isFixturesPosted", AdminSettings.isFixturesPosted.value)
+                put("batchId", AdminSettings.currentBatchId.value)
+                put("prizes", JSONObject().apply {
+                    put("first", AdminSettings.firstPrize.value)
+                    put("second", AdminSettings.secondPrize.value)
+                    put("third", AdminSettings.thirdPrize.value)
+                    put("fourth", AdminSettings.fourthPrize.value)
+                    put("fifth", AdminSettings.fifthPrize.value)
+                })
+                put("fixtures", fixturesArr)
+                put("predictions", predsArr)
+                put("results", resultsArr)
+            })
+
+            val timePart = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
+            val prefix = if (isAutoBackup) "Auto" else "Manual"
+            val fileName = "${prefix}_Game${matchweek}_${fingerprint.take(8)}_${predictions.size}p_${timePart}.fnc"
+
+            val internalFile = File(internalBackupDir(context), fileName)
+            FncFileCodec.writeFncFile(internalFile, payload)
+            pruneOldAutoBackups(internalBackupDir(context), fingerprint)
+
+            externalAppBackupDir(context)?.let { extDir ->
+                runCatching {
+                    val extFile = File(extDir, fileName)
+                    FncFileCodec.writeFncFile(extFile, payload)
+                    pruneOldAutoBackups(extDir, fingerprint)
+                }
+            }
+
+            // Mirror to shared Documents/UnbeatenAdminBackups (API 29+ zero-permission) so backups survive uninstall/reinstall
+            runCatching {
+                writeBackupToSharedDocuments(context, fileName, payload, isAutoBackup, matchweek, fingerprint)
+            }
+
+            parseSummaryFromJson(
+                json = payload,
+                id = internalFile.absolutePath,
+                fileName = fileName,
+                filePath = internalFile.absolutePath,
+                contentUri = null,
+                sourceLabel = if (isAutoBackup) "Auto Snapshot" else "Manual Backup",
+                currentFingerprint = fingerprint,
+                currentMatchweek = matchweek
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    private fun pruneOldAutoBackups(dir: File, fingerprint: String) {
+        val autoFiles = dir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith("Auto_") && it.name.contains(fingerprint.take(8)) }
+            ?.sortedByDescending { it.lastModified() }
+            ?: return
+        if (autoFiles.size > MAX_AUTO_BACKUPS_PER_FINGERPRINT) {
+            autoFiles.drop(MAX_AUTO_BACKUPS_PER_FINGERPRINT).forEach { runCatching { it.delete() } }
+        }
+    }
+
+    private fun writeBackupToSharedDocuments(
+        context: Context,
+        fileName: String,
+        payload: JSONObject,
+        isAutoBackup: Boolean,
+        matchweek: Int,
+        fingerprint: String
+    ) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
+        val resolver = context.contentResolver
+        val relPath = "${Environment.DIRECTORY_DOCUMENTS}/$DOCUMENTS_SUBDIR/"
+        val targetName = if (isAutoBackup) {
+            "Latest_Game${matchweek}_${fingerprint.take(8)}.fnc"
+        } else {
+            fileName
+        }
+
+        // Remove previous Latest auto file for same game/fingerprint to keep Documents clean
+        if (isAutoBackup) {
+            runCatching {
+                resolver.delete(
+                    MediaStore.Files.getContentUri("external"),
+                    "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND ${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?",
+                    arrayOf(targetName, "%$DOCUMENTS_SUBDIR%")
+                )
+            }
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, targetName)
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+        }
+        val uri = resolver.insert(MediaStore.Files.getContentUri("external"), values) ?: return
+        val encoded = Base64.encodeToString(payload.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        resolver.openOutputStream(uri)?.use { os ->
+            os.write(encoded.toByteArray(Charsets.UTF_8))
+        }
+    }
+
+    suspend fun scanAvailableBackups(
+        context: Context,
+        currentFixtures: List<AdminFixtureEntity>,
+        currentMatchweek: Int
+    ): List<PredictionBackupSummary> = withContext(Dispatchers.IO) {
+        val currentFp = computeFixturesFingerprint(currentFixtures)
+        val found = mutableListOf<PredictionBackupSummary>()
+        val seenDedupKeys = mutableSetOf<String>()
+
+        fun addIfUnique(summary: PredictionBackupSummary?) {
+            if (summary == null) return
+            val dedup = "${summary.matchweek}|${summary.fixturesFingerprint}|${summary.predictionCount}|${summary.backupTimestamp / 1000L}"
+            if (seenDedupKeys.add(dedup)) {
+                found.add(summary)
+            }
+        }
+
+        // 1. Internal app backup directory
+        internalBackupDir(context).listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".fnc") || it.name.endsWith(".json")) }
+            ?.sortedByDescending { it.lastModified() }
+            ?.forEach { file ->
+                runCatching {
+                    val json = FncFileCodec.readFncFile(file)
+                    val summary = parseSummaryFromJson(
+                        json = json,
+                        id = file.absolutePath,
+                        fileName = file.name,
+                        filePath = file.absolutePath,
+                        contentUri = null,
+                        sourceLabel = if (json.optBoolean("isAutoBackup", false)) "Auto Snapshot" else "Saved Backup",
+                        currentFingerprint = currentFp,
+                        currentMatchweek = currentMatchweek
+                    )
+                    addIfUnique(summary)
+                }
+            }
+
+        // 2. App external backup directory
+        externalAppBackupDir(context)?.listFiles()
+            ?.filter { it.isFile && (it.name.endsWith(".fnc") || it.name.endsWith(".json")) }
+            ?.sortedByDescending { it.lastModified() }
+            ?.forEach { file ->
+                runCatching {
+                    val json = FncFileCodec.readFncFile(file)
+                    val summary = parseSummaryFromJson(
+                        json = json,
+                        id = file.absolutePath,
+                        fileName = file.name,
+                        filePath = file.absolutePath,
+                        contentUri = null,
+                        sourceLabel = "Device Backup",
+                        currentFingerprint = currentFp,
+                        currentMatchweek = currentMatchweek
+                    )
+                    addIfUnique(summary)
+                }
+            }
+
+        // 3. Shared Documents/UnbeatenAdminBackups (survives app reinstalls on Android 10+)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            runCatching {
+                val projection = arrayOf(
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.RELATIVE_PATH
+                )
+                val selection = "${MediaStore.MediaColumns.RELATIVE_PATH} LIKE ?"
+                val args = arrayOf("%$DOCUMENTS_SUBDIR%")
+                context.contentResolver.query(
+                    MediaStore.Files.getContentUri("external"),
+                    projection,
+                    selection,
+                    args,
+                    "${MediaStore.MediaColumns.DATE_MODIFIED} DESC"
+                )?.use { cursor ->
+                    val idIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns._ID)
+                    val nameIdx = cursor.getColumnIndexOrThrow(MediaStore.MediaColumns.DISPLAY_NAME)
+                    while (cursor.moveToNext()) {
+                        val rowId = cursor.getLong(idIdx)
+                        val name = cursor.getString(nameIdx) ?: continue
+                        if (!name.endsWith(".fnc") && !name.endsWith(".json")) continue
+                        val uri = ContentUris.withAppendedId(MediaStore.Files.getContentUri("external"), rowId)
+                        runCatching {
+                            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                            if (!raw.isNullOrBlank()) {
+                                val json = FncFileCodec.decodeFncString(raw)
+                                val summary = parseSummaryFromJson(
+                                    json = json,
+                                    id = uri.toString(),
+                                    fileName = name,
+                                    filePath = null,
+                                    contentUri = uri.toString(),
+                                    sourceLabel = "Documents Backup",
+                                    currentFingerprint = currentFp,
+                                    currentMatchweek = currentMatchweek
+                                )
+                                addIfUnique(summary)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        found.sortedWith(
+            compareByDescending<PredictionBackupSummary> { it.matchesCurrentFixtures }
+                .thenByDescending { it.backupTimestamp }
+        )
+    }
+
+    private fun parseSummaryFromJson(
+        json: JSONObject,
+        id: String,
+        fileName: String,
+        filePath: String?,
+        contentUri: String?,
+        sourceLabel: String,
+        currentFingerprint: String,
+        currentMatchweek: Int
+    ): PredictionBackupSummary? {
+        val type = json.optString("type", "")
+        if (type != BACKUP_TYPE && type != "FP_ALL_PICKS_EXPORT") return null
+
+        val mw = json.optInt("matchweek", currentMatchweek)
+        val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
+        val predsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
+        if (predsArr.length() == 0) return null
+
+        val fp = json.optString("fixturesFingerprint", "").ifBlank {
+            computeFixturesFingerprintFromJson(fixturesArr)
+        }
+        val ts = json.optLong("backupTimestamp", json.optLong("exportedAt", System.currentTimeMillis()))
+
+        val fixtureLabels = mutableListOf<String>()
+        for (i in 0 until fixturesArr.length()) {
+            val f = fixturesArr.optJSONObject(i) ?: continue
+            val hs = f.optString("homeTeamShort", f.optString("homeTeamName", "").take(3)).uppercase(Locale.ROOT)
+            val ashort = f.optString("awayTeamShort", f.optString("awayTeamName", "").take(3)).uppercase(Locale.ROOT)
+            if (hs.isNotBlank() && ashort.isNotBlank()) fixtureLabels.add("$hs-$ashort")
+        }
+        val fixturePreview = when {
+            fixtureLabels.isEmpty() -> "Game #$mw predictions"
+            fixtureLabels.size <= 3 -> fixtureLabels.joinToString(" • ")
+            else -> fixtureLabels.take(3).joinToString(" • ") + " (+${fixtureLabels.size - 3} more)"
+        }
+
+        val usernames = mutableListOf<String>()
+        for (i in 0 until predsArr.length()) {
+            val p = predsArr.optJSONObject(i) ?: continue
+            val u = p.optString("username", "").trim()
+            if (u.isNotEmpty()) usernames.add(u)
+        }
+        val participantPreview = when {
+            usernames.isEmpty() -> "No names"
+            usernames.size <= 4 -> usernames.joinToString(", ")
+            else -> usernames.take(4).joinToString(", ") + " (+${usernames.size - 4} more)"
+        }
+
+        val matchesCurrent = when {
+            currentFingerprint != "NO_FIXTURES" && fp != "NO_FIXTURES" -> fp == currentFingerprint
+            else -> mw == currentMatchweek
+        }
+
+        return PredictionBackupSummary(
+            id = id,
+            fileName = fileName,
+            filePath = filePath,
+            contentUri = contentUri,
+            sourceLabel = sourceLabel,
+            matchweek = mw,
+            fixturesFingerprint = fp,
+            fixtureCount = fixturesArr.length(),
+            fixturePreview = fixturePreview,
+            predictionCount = predsArr.length(),
+            participantPreview = participantPreview,
+            backupTimestamp = ts,
+            isLocked = json.optBoolean("isLocked", false),
+            isAutoBackup = json.optBoolean("isAutoBackup", false),
+            matchesCurrentFixtures = matchesCurrent
+        )
+    }
+
+    suspend fun restoreFromSummary(
+        context: Context,
+        summary: PredictionBackupSummary,
+        dao: AdminDao,
+        currentFixtures: List<AdminFixtureEntity>,
+        restoreFixturesIfDifferent: Boolean = true
+    ): RestoreBackupResult = withContext(Dispatchers.IO) {
+        try {
+            val json = when {
+                summary.filePath != null -> {
+                    val f = File(summary.filePath)
+                    if (!f.exists()) return@withContext RestoreBackupResult(false, "Backup file no longer exists.")
+                    FncFileCodec.readFncFile(f)
+                }
+                summary.contentUri != null -> {
+                    val raw = context.contentResolver.openInputStream(Uri.parse(summary.contentUri))
+                        ?.bufferedReader()?.use { it.readText() }
+                        ?: return@withContext RestoreBackupResult(false, "Unable to read Documents backup.")
+                    FncFileCodec.decodeFncString(raw)
+                }
+                else -> return@withContext RestoreBackupResult(false, "Invalid backup source.")
+            }
+            restoreFromJsonObject(json, dao, currentFixtures, restoreFixturesIfDifferent)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            RestoreBackupResult(false, "Failed to restore backup: ${e.message}")
+        }
+    }
+
+    suspend fun restoreFromUri(
+        context: Context,
+        uri: Uri,
+        dao: AdminDao,
+        currentFixtures: List<AdminFixtureEntity>,
+        restoreFixturesIfDifferent: Boolean = true
+    ): RestoreBackupResult = withContext(Dispatchers.IO) {
+        try {
+            val raw = context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+            if (raw.isNullOrBlank()) {
+                return@withContext RestoreBackupResult(false, "Selected backup file is empty or unreadable.")
+            }
+            val json = FncFileCodec.decodeFncString(raw)
+            restoreFromJsonObject(json, dao, currentFixtures, restoreFixturesIfDifferent)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            RestoreBackupResult(false, "Invalid backup file: ${e.message}")
+        }
+    }
+
+    suspend fun restoreFromJsonObject(
+        json: JSONObject,
+        dao: AdminDao,
+        currentFixtures: List<AdminFixtureEntity>,
+        restoreFixturesIfDifferent: Boolean = true
+    ): RestoreBackupResult = withContext(Dispatchers.IO) {
+        try {
+            val type = json.optString("type", "")
+            if (type != BACKUP_TYPE && type != "FP_ALL_PICKS_EXPORT") {
+                return@withContext RestoreBackupResult(false, "File is not a valid Admin prediction backup or All Picks file.")
+            }
+
+            if (json.has(PayloadSigner.SIGNATURE_FIELD) && !PayloadSigner.verifyAdminPayload(json)) {
+                return@withContext RestoreBackupResult(false, "Backup signature verification failed (file may be tampered).")
+            }
+
+            val backupMw = json.optInt("matchweek", AdminSettings.selectedMatchweek.value).coerceAtLeast(1)
+            val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
+            val predsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
+            val resultsArr = json.optJSONArray("results") ?: JSONArray()
+
+            if (predsArr.length() == 0) {
+                return@withContext RestoreBackupResult(false, "Backup contains no predictions to restore.")
+            }
+
+            val backupFixtures = mutableListOf<AdminFixtureEntity>()
+            for (i in 0 until fixturesArr.length()) {
+                val f = fixturesArr.optJSONObject(i) ?: continue
+                backupFixtures.add(
+                    AdminFixtureEntity(
+                        id = f.optInt("id", backupMw * 100 + i + 1),
+                        matchweek = f.optInt("matchweek", backupMw),
+                        homeTeamId = f.optInt("homeTeamId", 1000 + i * 2),
+                        homeTeamName = f.optString("homeTeamName", "Home"),
+                        homeTeamShort = f.optString("homeTeamShort", "HOM"),
+                        awayTeamId = f.optInt("awayTeamId", 1001 + i * 2),
+                        awayTeamName = f.optString("awayTeamName", "Away"),
+                        awayTeamShort = f.optString("awayTeamShort", "AWY"),
+                        kickoffTimestamp = f.optLong("kickoffTimestamp", System.currentTimeMillis() + 86_400_000L),
+                        date = f.optString("date", ""),
+                        time = f.optString("time", "15:00"),
+                        league = f.optString("league", "Premier League"),
+                        sortOrder = f.optInt("sortOrder", i)
+                    )
+                )
+            }
+
+            val currentFp = computeFixturesFingerprint(currentFixtures)
+            val backupFp = json.optString("fixturesFingerprint", "").ifBlank {
+                computeFixturesFingerprint(backupFixtures)
+            }
+            val matchesLiveFixtures = currentFixtures.isNotEmpty() && backupFp != "NO_FIXTURES" && currentFp == backupFp
+
+            val targetMw = if (matchesLiveFixtures) AdminSettings.selectedMatchweek.value else backupMw
+            var restoredFixturesCount = 0
+
+            val activeFixtureList: List<AdminFixtureEntity> = if (matchesLiveFixtures) {
+                currentFixtures
+            } else if (backupFixtures.isNotEmpty() && restoreFixturesIfDifferent) {
+                dao.deleteFixturesForMatchweek(targetMw)
+                dao.insertFixtures(backupFixtures.map { it.copy(matchweek = targetMw) })
+                restoredFixturesCount = backupFixtures.size
+                if (AdminSettings.selectedMatchweek.value != targetMw) {
+                    AdminSettings.setMatchweek(targetMw)
+                }
+                backupFixtures.map { it.copy(matchweek = targetMw) }
+            } else {
+                if (AdminSettings.selectedMatchweek.value != targetMw) {
+                    AdminSettings.setMatchweek(targetMw)
+                }
+                dao.getFixturesForMatchweekOnce(targetMw)
+            }
+
+            // Map normalized team pair -> live fixture ID for seamless cross-install score remapping
+            val liveFixtureByPair = activeFixtureList.associateBy {
+                "${it.homeTeamName.trim().lowercase(Locale.ROOT)}|${it.awayTeamName.trim().lowercase(Locale.ROOT)}"
+            }
+            val backupFixtureById = backupFixtures.associateBy { it.id }
+
+            // Replace predictions for targetMw cleanly with backed-up predictions
+            dao.deletePredictionsForMatchweek(targetMw)
+            var restoredCount = 0
+            for (i in 0 until predsArr.length()) {
+                val pObj = predsArr.optJSONObject(i) ?: continue
+                val username = pObj.optString("username", "").trim()
+                if (username.isEmpty()) continue
+                val deviceId = pObj.optString("deviceId", "restored_dev_$i").ifBlank { "restored_dev_$i" }
+                val baseUsername = pObj.optString("baseUsername", username.substringBefore(" (").trim()).ifBlank { username }
+                val isDup = pObj.optBoolean("isDuplicateUsername", false)
+                val submittedAt = pObj.optLong("submittedAtTimestamp", System.currentTimeMillis())
+
+                val rawPredsArr: JSONArray = when {
+                    pObj.has("predictionsJson") -> runCatching { JSONArray(pObj.getString("predictionsJson")) }.getOrElse { JSONArray() }
+                    pObj.has("predictions") -> pObj.optJSONArray("predictions") ?: JSONArray()
+                    else -> JSONArray()
+                }
+
+                val remappedArr = JSONArray()
+                for (j in 0 until rawPredsArr.length()) {
+                    val m = rawPredsArr.optJSONObject(j) ?: continue
+                    val oldFid = m.optInt("fixtureId", m.optInt("id", -1))
+                    val home = m.optString("home", m.optString("h", backupFixtureById[oldFid]?.homeTeamName ?: "")).trim()
+                    val away = m.optString("away", m.optString("a", backupFixtureById[oldFid]?.awayTeamName ?: "")).trim()
+                    val pairKey = "${home.lowercase(Locale.ROOT)}|${away.lowercase(Locale.ROOT)}"
+                    val liveMatch = liveFixtureByPair[pairKey]
+                    val resolvedFid = liveMatch?.id ?: oldFid
+                    remappedArr.put(JSONObject().apply {
+                        put("fixtureId", resolvedFid)
+                        put("home", liveMatch?.homeTeamName ?: home)
+                        put("away", liveMatch?.awayTeamName ?: away)
+                        put("homeScore", m.optInt("homeScore", m.optInt("hs", 0)))
+                        put("awayScore", m.optInt("awayScore", m.optInt("as", 0)))
+                    })
+                }
+
+                dao.insertPrediction(
+                    AdminPredictionEntity(
+                        deviceId = deviceId,
+                        username = username,
+                        matchweek = targetMw,
+                        predictionsJson = remappedArr.toString(),
+                        submittedAtTimestamp = submittedAt,
+                        baseUsername = baseUsername,
+                        isDuplicateUsername = isDup
+                    )
+                )
+                restoredCount++
+            }
+
+            // Restore match results if present and none exist yet (or fixtures were restored)
+            if (resultsArr.length() > 0 && (restoredFixturesCount > 0 || dao.getMatchResultsForMatchweek(targetMw).first().isEmpty())) {
+                val restoredResults = mutableListOf<AdminMatchResultEntity>()
+                for (i in 0 until resultsArr.length()) {
+                    val r = resultsArr.optJSONObject(i) ?: continue
+                    val oldFid = r.optInt("fixtureId", -1)
+                    if (oldFid <= 0) continue
+                    val bkFix = backupFixtureById[oldFid]
+                    val mappedFid = if (bkFix != null) {
+                        liveFixtureByPair["${bkFix.homeTeamName.trim().lowercase(Locale.ROOT)}|${bkFix.awayTeamName.trim().lowercase(Locale.ROOT)}"]?.id ?: oldFid
+                    } else oldFid
+                    restoredResults.add(
+                        AdminMatchResultEntity(
+                            fixtureId = mappedFid,
+                            matchweek = targetMw,
+                            homeScore = r.optInt("homeScore", 0),
+                            awayScore = r.optInt("awayScore", 0),
+                            isCanceled = r.optBoolean("isCanceled", false),
+                            isPending = r.optBoolean("isPending", true)
+                        )
+                    )
+                }
+                if (restoredResults.isNotEmpty()) {
+                    dao.insertMatchResults(restoredResults)
+                }
+            }
+
+            // Restore prizes if present
+            json.optJSONObject("prizes")?.let { pr ->
+                val p1 = pr.optString("first", "")
+                val p2 = pr.optString("second", "")
+                val p3 = pr.optString("third", "")
+                val p4 = pr.optString("fourth", "")
+                val p5 = pr.optString("fifth", "")
+                if (listOf(p1, p2, p3, p4, p5).any { it.isNotBlank() }) {
+                    AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw)
+                }
+            }
+
+            if (json.optBoolean("isFixturesPosted", false)) {
+                AdminSettings.setFixturesPosted(true, targetMw)
+            }
+
+            val fixtureNote = if (restoredFixturesCount > 0) " and $restoredFixturesCount fixtures" else ""
+            RestoreBackupResult(
+                success = true,
+                message = "Restored $restoredCount predictions$fixtureNote for Game #$targetMw!",
+                restoredPredictionsCount = restoredCount,
+                restoredFixturesCount = restoredFixturesCount,
+                restoredMatchweek = targetMw
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+            RestoreBackupResult(false, "Restore error: ${e.message}")
+        }
+    }
+
+    fun deleteBackup(context: Context, summary: PredictionBackupSummary): Boolean {
+        return try {
+            when {
+                summary.filePath != null -> File(summary.filePath).delete()
+                summary.contentUri != null -> context.contentResolver.delete(Uri.parse(summary.contentUri), null, null) > 0
+                else -> false
+            }
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    fun getShareableUriForBackup(context: Context, summary: PredictionBackupSummary): Uri? {
+        return try {
+            when {
+                summary.filePath != null -> {
+                    val src = File(summary.filePath)
+                    if (!src.exists()) return null
+                    val cacheCopy = File(context.cacheDir, src.name)
+                    src.copyTo(cacheCopy, overwrite = true)
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheCopy)
+                }
+                summary.contentUri != null -> {
+                    val raw = context.contentResolver.openInputStream(Uri.parse(summary.contentUri))?.readBytes() ?: return null
+                    val cacheCopy = File(context.cacheDir, summary.fileName)
+                    cacheCopy.writeBytes(raw)
+                    FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", cacheCopy)
+                }
+                else -> null
+            }
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+}

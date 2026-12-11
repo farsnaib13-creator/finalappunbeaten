@@ -25,7 +25,7 @@ abstract class AdminDatabase : RoomDatabase() {
                     AdminDatabase::class.java,
                     "admin_football_predict_db"
                 )
-                .fallbackToDestructiveMigration(true)
+                .fallbackToDestructiveMigrationOnDowngrade(true)
                 .build()
                 INSTANCE = instance
                 instance

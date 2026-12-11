@@ -94,9 +94,16 @@ fun WifiDirectSendPanel(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
+    var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
     var targetIp by remember(defaultTargetIp) { mutableStateOf(defaultTargetIp) }
     var isSending by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(2000L)
+            localIp = WifiDirectTransferHelper.getLocalIpAddress()
+        }
+    }
 
     val initialStatusMsg = AppStrings.get("wifi_send_initial_status")
     val permDeclinedMsg = AppStrings.get("wifi_perm_declined")
@@ -268,7 +275,7 @@ fun WifiDirectSendPanel(
                     }
                 }
             },
-            enabled = !isSending,
+            enabled = !isSending && !payloadJson.isNullOrBlank(),
             modifier = Modifier
                 .fillMaxWidth()
                 .heightIn(min = 48.dp)
@@ -280,6 +287,10 @@ fun WifiDirectSendPanel(
                 CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(AppStrings.get("wifi_sending"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+            } else if (payloadJson.isNullOrBlank()) {
+                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
+                Spacer(modifier = Modifier.width(8.dp))
+                Text(AppStrings.get("wifi_preparing_payload"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
             } else {
                 Icon(Icons.Default.Send, contentDescription = AppStrings.get("wifi_send_btn"), modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
@@ -298,7 +309,7 @@ fun WifiDirectReceiveDialog(
     onDataReceived: (String) -> Unit
 ) {
     val context = LocalContext.current
-    val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
+    var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
     val resolvedTitle = title.ifBlank { AppStrings.get("receive_via_wifi") }
     val resolvedSubtitle = subtitle.ifBlank { AppStrings.get("receive_picks_wifi_subtitle") }
     val listeningInit = AppStrings.format("wifi_listening_ip_port", localIp, WifiDirectTransferHelper.DEFAULT_PORT)
@@ -308,6 +319,16 @@ fun WifiDirectReceiveDialog(
     var serverStatus by remember(listeningInit) { mutableStateOf(listeningInit) }
     var receivedOk by remember { mutableStateOf(false) }
     var pendingPayload by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(receivedOk) {
+        while (!receivedOk) {
+            delay(2000L)
+            val refreshed = WifiDirectTransferHelper.getLocalIpAddress()
+            if (refreshed != localIp) {
+                localIp = refreshed
+            }
+        }
+    }
 
     LaunchedEffect(pendingPayload) {
         val raw = pendingPayload ?: return@LaunchedEffect
@@ -392,9 +413,15 @@ fun WifiDirectReceiveDialog(
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.testTag("wifi_receiver_ip_text")
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             if (receivedOk) {
                                 Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF00C853), modifier = Modifier.size(16.dp))
+                            } else {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(14.dp),
+                                    strokeWidth = 2.dp,
+                                    color = Color(0xFF38BDF8)
+                                )
                             }
                             Text(
                                 text = serverStatus,

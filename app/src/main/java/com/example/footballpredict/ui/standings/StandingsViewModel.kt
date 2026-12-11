@@ -54,7 +54,8 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
     val standings: StateFlow<List<TeamEntity>> = dao.getStandings()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val participantLeaderboard: StateFlow<List<LeaderboardEntity>> = dao.getOverallLeaderboard()
+    val participantLeaderboard: StateFlow<List<LeaderboardEntity>> = activeMatchweek
+        .flatMapLatest { mw -> dao.getLeaderboardForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val participantPredictions: StateFlow<List<ParticipantPredictionEntity>> = activeMatchweek

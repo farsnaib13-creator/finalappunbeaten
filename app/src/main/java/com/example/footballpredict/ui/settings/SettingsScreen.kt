@@ -339,32 +339,14 @@ fun SettingsScreen() {
 
                         RuleCard(
                             stepNumber = "4",
-                            title = AppStrings.get("guide_game_number_title"),
-                            description = AppStrings.get("guide_game_number_desc")
-                        )
-
-                        RuleCard(
-                            stepNumber = "5",
-                            title = AppStrings.get("guide_screen_updates_title"),
-                            description = AppStrings.get("guide_screen_updates_desc")
-                        )
-
-                        RuleCard(
-                            stepNumber = "6",
                             title = AppStrings.get("guide_wifi_direct_title"),
                             description = AppStrings.get("guide_wifi_direct_desc")
                         )
 
                         RuleCard(
-                            stepNumber = "7",
-                            title = AppStrings.get("guide_prize_division_title"),
-                            description = AppStrings.get("guide_prize_division_desc")
-                        )
-
-                        RuleCard(
-                            stepNumber = "8",
-                            title = AppStrings.get("guide_scenarios_title"),
-                            description = AppStrings.get("guide_scenarios_desc")
+                            stepNumber = "5",
+                            title = AppStrings.get("guide_fulltime_canceled_title"),
+                            description = AppStrings.get("guide_fulltime_canceled_desc")
                         )
                     }
                 }

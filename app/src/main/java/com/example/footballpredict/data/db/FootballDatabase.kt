@@ -25,7 +25,7 @@ abstract class FootballDatabase : RoomDatabase() {
                     FootballDatabase::class.java,
                     "football_predict_db"
                 )
-                .fallbackToDestructiveMigration(true)
+                .fallbackToDestructiveMigrationOnDowngrade(true)
                 .build()
                 INSTANCE = instance
                 instance
