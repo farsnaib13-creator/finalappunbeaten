@@ -8,7 +8,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "com.aistudio.footballpredict.activator.kxmpzq"
+        applicationId = "com.unbeaten.footballpredict.activator"
         minSdk = 24
         targetSdk = 37
         versionCode = 3

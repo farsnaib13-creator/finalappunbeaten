@@ -348,7 +348,9 @@ object PredictionBackupManager {
 
         // 2b. Legacy auto-saved admin_predictions.fnc from older Admin versions (external & internal app files)
         listOfNotNull(
+            context.getExternalFilesDir(null)?.let { File(it, "FootballPredict/admin_predictions.fnc") },
             context.getExternalFilesDir(null)?.let { File(it, "admin_predictions.fnc") },
+            File(context.filesDir, "FootballPredict/admin_predictions.fnc"),
             File(context.filesDir, "admin_predictions.fnc")
         ).filter { it.exists() && it.isFile }.forEach { legacyFile ->
             runCatching {
