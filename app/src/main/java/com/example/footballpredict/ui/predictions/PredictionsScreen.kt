@@ -46,6 +46,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -1148,12 +1149,12 @@ fun PredictionTransferModal(
 
                     Surface(
                         color = Color.White,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.size(240.dp)
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.size(264.dp)
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize().padding(12.dp)
+                            modifier = Modifier.fillMaxSize().padding(10.dp)
                         ) {
                             val displayBmp = when (selectedTab) {
                                 0 -> if (animatedBitmaps.isNotEmpty()) animatedBitmaps[currentFrameIndex % animatedBitmaps.size] else singleBitmap
@@ -1174,6 +1175,7 @@ fun PredictionTransferModal(
                                     Image(
                                         bitmap = displayBmp.asImageBitmap(),
                                         contentDescription = "QR Code",
+                                        filterQuality = FilterQuality.None,
                                         modifier = Modifier.fillMaxSize()
                                     )
                                 }

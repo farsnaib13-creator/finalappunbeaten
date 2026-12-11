@@ -85,6 +85,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
@@ -1145,19 +1146,20 @@ fun AdminAppContent(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Users scanning this QR receive all ${allPredictions.size} predictions (max 2 picks per frame for crisp clarity) and are locked until the next game.",
+                        "Users scanning this QR receive all ${allPredictions.size} predictions (1 match pick per frame for crisp clarity) and are locked until the next game.",
                         fontSize = 11.sp,
                         textAlign = TextAlign.Center
                     )
                     Surface(
                         color = Color.White,
                         shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.size(240.dp)
+                        modifier = Modifier.size(264.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(10.dp)) {
                             Image(
                                 bitmap = animatedAllPicksQrBitmaps[frameIdx % animatedAllPicksQrBitmaps.size].asImageBitmap(),
                                 contentDescription = "All Predictions QR Frame",
+                                filterQuality = FilterQuality.None,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -1410,10 +1412,11 @@ fun AdminAppContent(
                     Image(
                         bitmap = bmp.asImageBitmap(),
                         contentDescription = "Game Sync QR Code",
+                        filterQuality = FilterQuality.None,
                         modifier = Modifier
-                            .size(240.dp)
-                            .background(Color.White)
-                            .padding(8.dp)
+                            .size(264.dp)
+                            .background(Color.White, RoundedCornerShape(16.dp))
+                            .padding(10.dp)
                     )
                 }
             },
@@ -3476,13 +3479,14 @@ fun AdminFixturePublisherTab(
                     Text("1 match per QR frame for maximum scan clarity! Scan in the User App to load fixtures.", fontSize = 11.sp, textAlign = TextAlign.Center)
                     Surface(
                         color = Color.White,
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.size(240.dp)
+                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.size(264.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(8.dp)) {
+                        Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize().padding(10.dp)) {
                             Image(
                                 bitmap = animatedFixturesBitmaps[currentFrameIndex % animatedFixturesBitmaps.size].asImageBitmap(),
                                 contentDescription = "Fixtures QR Frame",
+                                filterQuality = FilterQuality.None,
                                 modifier = Modifier.fillMaxSize()
                             )
                         }

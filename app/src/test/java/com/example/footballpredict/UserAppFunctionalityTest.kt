@@ -1332,7 +1332,8 @@ class UserAppFunctionalityTest {
         myPicksVm.generateAllPicksQrData(shareAllUsers = true)
         waitUntil(timeoutMs = 8000) { !myPicksVm.isGeneratingQr.value && myPicksVm.animatedQrBitmaps.value.isNotEmpty() }
         assertNull(myPicksVm.singleQrBitmap.value)
-        assertEquals(18, myPicksVm.animatedQrBitmaps.value.size) // 6 users * (6 matches / 2 per frame)
+        assertEquals(36, myPicksVm.animatedQrBitmaps.value.size) // 6 users * 6 matches (strictly 1 ultra-compact pick per frame)
+        assertTrue(myPicksVm.animatedQrBitmaps.value.all { it.width == it.height && it.width >= 512 })
 
         // Export .fnc file in lockAll mode -> must NOT silently lock device before explicit confirmation!
         val uri = myPicksVm.exportAllPicksFileUri(app, shareAllUsers = true)

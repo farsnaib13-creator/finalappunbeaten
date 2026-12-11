@@ -8,42 +8,45 @@ import com.google.zxing.qrcode.QRCodeWriter
 import com.google.zxing.qrcode.decoder.ErrorCorrectionLevel
 
 /**
- * Generates crisp QR code [Bitmap]s without per-pixel scaling loops.
- * Encoding with width=0, height=0 produces the minimal 1-px-per-module [BitMatrix],
- * fills a single IntArray with [Bitmap.setPixels], and scales with nearest-neighbor.
+ * Generates razor-sharp QR code [Bitmap]s with proper white quiet zones and exact
+ * integer module scaling so every black/white module has identical pixel dimensions.
  */
 object QrBitmapHelper {
     fun createQrBitmap(
         content: String,
-        sizePx: Int = 512,
+        sizePx: Int = 768,
         errorCorrectionLevel: ErrorCorrectionLevel = ErrorCorrectionLevel.L
     ): Bitmap? {
         if (content.isBlank()) return null
         return runCatching {
             val hints = mapOf(
-                EncodeHintType.MARGIN to 1,
+                EncodeHintType.MARGIN to 2,
                 EncodeHintType.CHARACTER_SET to "UTF-8",
                 EncodeHintType.ERROR_CORRECTION to errorCorrectionLevel
             )
             val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, 0, 0, hints)
             val mw = matrix.width
             val mh = matrix.height
-            val pixels = IntArray(mw * mh)
+            val scale = maxOf(1, sizePx / maxOf(mw, mh))
+            val outW = mw * scale
+            val outH = mh * scale
+            val pixels = IntArray(outW * outH)
             for (y in 0 until mh) {
-                val offset = y * mw
                 for (x in 0 until mw) {
-                    pixels[offset + x] = if (matrix[x, y]) Color.BLACK else Color.WHITE
+                    val color = if (matrix[x, y]) Color.BLACK else Color.WHITE
+                    val baseY = y * scale
+                    val baseX = x * scale
+                    for (dy in 0 until scale) {
+                        val rowOffset = (baseY + dy) * outW + baseX
+                        for (dx in 0 until scale) {
+                            pixels[rowOffset + dx] = color
+                        }
+                    }
                 }
             }
-            val raw = Bitmap.createBitmap(mw, mh, Bitmap.Config.RGB_565)
-            raw.setPixels(pixels, 0, mw, 0, 0, mw, mh)
-            if (mw >= sizePx) {
-                raw
-            } else {
-                val scaled = Bitmap.createScaledBitmap(raw, sizePx, sizePx, false)
-                if (scaled !== raw) raw.recycle()
-                scaled
-            }
+            val bmp = Bitmap.createBitmap(outW, outH, Bitmap.Config.RGB_565)
+            bmp.setPixels(pixels, 0, outW, 0, 0, outW, outH)
+            bmp
         }.getOrNull()
     }
 }

@@ -263,17 +263,30 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             _isGeneratingQr.value = true
             _showSubmissionModal.value = true
 
-            val subBatchId = "sub_${deviceId.take(6)}_${System.currentTimeMillis()}"
-            val monotonicTs = timeManager.getCurrentMonotonicTime()
-            val predItems = (0 until predictionsArray.length()).map { predictionsArray.getJSONObject(it) }
+            val subBatchId = "s_${deviceId.take(4)}_${System.currentTimeMillis() % 100000}"
+            val predItems = (0 until predictionsArray.length()).map { i ->
+                val obj = predictionsArray.getJSONObject(i)
+                val fid = obj.optInt("id", obj.optInt("fixtureId", 0))
+                JSONObject().apply {
+                    put("id", fid)
+                    if (fid <= 0) {
+                        val h = obj.optString("h", obj.optString("home", ""))
+                        val a = obj.optString("a", obj.optString("away", ""))
+                        if (h.isNotEmpty()) put("h", h)
+                        if (a.isNotEmpty()) put("a", a)
+                    }
+                    put("hs", obj.optInt("hs", obj.optInt("homeScore", 0)))
+                    put("as", obj.optInt("as", obj.optInt("awayScore", 0)))
+                }
+            }
             try {
                 val (singleBmp, frameBitmaps) = withContext(Dispatchers.Default) {
-                    val single = if (fullPayload.length <= 1600) {
-                        QrBitmapHelper.createQrBitmap(fullPayload, 512)
+                    val single = if (fullPayload.length <= 450) {
+                        QrBitmapHelper.createQrBitmap(fullPayload, 768)
                     } else {
                         null
                     }
-                    // Strictly 1 match prediction per animated QR frame for crisp low-density scanning
+                    // Strictly 1 ultra-compact match prediction per animated QR frame for crisp low-density scanning
                     val frames = mutableListOf<Bitmap>()
                     val chunks = predItems.chunked(1)
                     for ((idx, chunk) in chunks.withIndex()) {
@@ -286,10 +299,9 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                             put("batchId", subBatchId)
                             put("f", idx + 1)
                             put("total", chunks.size)
-                            put("ts", monotonicTs)
                             put("p", chunkArr)
                         }).toString()
-                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
+                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
                         if (bmp == null) {
                             frames.clear()
                             break

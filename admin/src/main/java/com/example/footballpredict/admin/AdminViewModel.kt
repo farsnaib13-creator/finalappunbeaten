@@ -1242,36 +1242,33 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 AdminSettings.markAllPicksShared()
 
                 val lockedAt = AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis()
-                val batchId = AdminSettings.currentBatchId.value
-                val exportedAt = System.currentTimeMillis()
+                val batchId = AdminSettings.currentBatchId.value.take(14)
 
-                // Compact each match pick so every QR frame stays crisp & low-density (max 2 picks/frame, auto-splitting to 1 if long)
+                // Strictly 1 ultra-compact match pick per QR frame (id, hs, as) so every QR frame has large, crystal-clear squares
                 data class PickSlice(val pred: AdminPredictionEntity, val scores: List<JSONObject>)
                 val slices = mutableListOf<PickSlice>()
                 preds.forEach { p ->
                     val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
                     val compactObjs = (0 until arr.length()).mapNotNull { i ->
                         val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                        val fid = obj.optInt("fixtureId", obj.optInt("id", 0))
                         JSONObject().apply {
-                            put("fixtureId", obj.optInt("fixtureId", obj.optInt("id", 0)))
-                            val h = obj.optString("home", obj.optString("h", ""))
-                            val a = obj.optString("away", obj.optString("a", ""))
-                            if (h.isNotEmpty()) put("home", h)
-                            if (a.isNotEmpty()) put("away", a)
-                            put("homeScore", obj.optInt("homeScore", obj.optInt("hs", 0)))
-                            put("awayScore", obj.optInt("awayScore", obj.optInt("as", 0)))
+                            put("id", fid)
+                            if (fid <= 0) {
+                                val h = obj.optString("home", obj.optString("h", ""))
+                                val a = obj.optString("away", obj.optString("a", ""))
+                                if (h.isNotEmpty()) put("h", h)
+                                if (a.isNotEmpty()) put("a", a)
+                            }
+                            put("hs", obj.optInt("homeScore", obj.optInt("hs", 0)))
+                            put("as", obj.optInt("awayScore", obj.optInt("as", 0)))
                         }
                     }
                     if (compactObjs.isEmpty()) {
                         slices.add(PickSlice(p, emptyList()))
                     } else {
-                        compactObjs.chunked(2).forEach { sub ->
-                            val estimatedLen = sub.sumOf { it.toString().length } + p.username.length + p.deviceId.length
-                            if (sub.size > 1 && estimatedLen > 380) {
-                                sub.forEach { single -> slices.add(PickSlice(p, listOf(single))) }
-                            } else {
-                                slices.add(PickSlice(p, sub))
-                            }
+                        compactObjs.forEach { singleScore ->
+                            slices.add(PickSlice(p, listOf(singleScore)))
                         }
                     }
                 }
@@ -1292,13 +1289,12 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("isLocked", true)
                         put("lockedAt", lockedAt)
                         put("batchId", batchId)
-                        put("matchweek", mw)
+                        put("mw", mw)
                         put("f", idx + 1)
                         put("total", slices.size)
                         put("allPredictions", entryArr)
-                        put("exportedAt", exportedAt)
                     }).toString()
-                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
                     if (bmp == null) {
                         _statusMessage.value = "QR frame ${idx + 1} failed to encode. Please share via .FNC File or Wi-Fi Direct."
                         return@withContext emptyList()
