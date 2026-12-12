@@ -70,6 +70,7 @@ import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Schedule
@@ -703,21 +704,64 @@ fun AdminAppContent(
                                             }
                                         }
 
-                                        if (allPredictions.isNotEmpty()) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                                            Text(
-                                                text = "Share All Predictions (Locks Admin & Recipients)",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
+                                        if (!isMatchweekLocked) {
                                             Row(
                                                 modifier = Modifier.fillMaxWidth(),
                                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                                             ) {
                                                 Button(
                                                     onClick = {
-                                                        val doShareQr = {
+                                                        viewModel.resetScanCompletion()
+                                                        showAdminScanner = true
+                                                    },
+                                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_scan_qr_button"),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    Text("Scan QR", fontSize = 10.sp, maxLines = 1)
+                                                }
+
+                                                Button(
+                                                    onClick = { adminFilePicker.launch(arrayOf("application/json", "*/*")) },
+                                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                                ) {
+                                                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    Text("File", fontSize = 10.sp, maxLines = 1)
+                                                }
+
+                                                Button(
+                                                    onClick = { showSmsImportDialog = true },
+                                                    modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_sms_import_button"),
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                                                ) {
+                                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                    Spacer(modifier = Modifier.width(3.dp))
+                                                    Text("SMS Text", fontSize = 10.sp, color = Color.White, maxLines = 1)
+                                                }
+                                            }
+                                        }
+
+                                        if (allPredictions.isNotEmpty()) {
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+
+                                            if (isMatchweekLocked) {
+                                                Text(
+                                                    text = "Share All Predictions (Game #$selectedMatchweek Locked)",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 12.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Button(
+                                                        onClick = {
                                                             coroutineScope.launch {
                                                                 isGeneratingAllPicksQr = true
                                                                 try {
@@ -729,32 +773,29 @@ fun AdminAppContent(
                                                                     isGeneratingAllPicksQr = false
                                                                 }
                                                             }
+                                                        },
+                                                        enabled = !isGeneratingAllPicksQr,
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("admin_share_all_qr_button"),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
+                                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                                    ) {
+                                                        if (isGeneratingAllPicksQr) {
+                                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                                            Spacer(modifier = Modifier.width(4.dp))
+                                                            Text("...", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                        } else {
+                                                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                            Spacer(modifier = Modifier.width(3.dp))
+                                                            Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
                                                         }
-                                                        if (!isMatchweekLocked) startLockFlow { doShareQr() } else doShareQr()
-                                                    },
-                                                    enabled = !isGeneratingAllPicksQr,
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("admin_share_all_qr_button"),
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
-                                                    contentPadding = PaddingValues(horizontal = 6.dp)
-                                                ) {
-                                                    if (isGeneratingAllPicksQr) {
-                                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
-                                                        Spacer(modifier = Modifier.width(4.dp))
-                                                        Text("...", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
-                                                    } else {
-                                                        Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                                                        Spacer(modifier = Modifier.width(3.dp))
-                                                        Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
                                                     }
-                                                }
 
-                                                Button(
-                                                    onClick = {
-                                                        val doShareFile = {
+                                                    Button(
+                                                        onClick = {
                                                             coroutineScope.launch {
                                                                 val uri = viewModel.generateAllPredictionsExportFile(context)
                                                                 uri?.let {
@@ -765,94 +806,115 @@ fun AdminAppContent(
                                                                         clipData = android.content.ClipData.newRawUri("All Picks FNC", it)
                                                                         addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                                                     }
-                                                                    context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
+                                                                    runCatching {
+                                                                        context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
+                                                                    }
                                                                 }
                                                             }
-                                                        }
-                                                        if (!isMatchweekLocked) startLockFlow { doShareFile() } else doShareFile()
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("admin_share_all_file_button"),
-                                                    shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
-                                                    contentPadding = PaddingValues(horizontal = 6.dp)
-                                                ) {
-                                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                                                    Spacer(modifier = Modifier.width(3.dp))
-                                                    Text(".FNC", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
-                                                }
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("admin_share_all_file_button"),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text(".FNC", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                    }
 
-                                                Button(
-                                                    onClick = {
-                                                        val doShareWifi = {
+                                                    Button(
+                                                        onClick = {
                                                             coroutineScope.launch {
                                                                 val payload = viewModel.generateAllPredictionsExportPayloadJson()
                                                                 if (payload != null) {
                                                                     wifiAllPicksPayload = payload
                                                                 }
                                                             }
-                                                        }
-                                                        if (!isMatchweekLocked) startLockFlow { doShareWifi() } else doShareWifi()
-                                                    },
-                                                    modifier = Modifier
-                                                        .weight(1f)
-                                                        .heightIn(min = 48.dp)
-                                                        .testTag("admin_share_all_wifi_button"),
+                                                        },
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .heightIn(min = 48.dp)
+                                                            .testTag("admin_share_all_wifi_button"),
+                                                        shape = RoundedCornerShape(10.dp),
+                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                                        contentPadding = PaddingValues(horizontal = 6.dp)
+                                                    ) {
+                                                        Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                        Spacer(modifier = Modifier.width(3.dp))
+                                                        Text("Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                    }
+                                                }
+                                            } else {
+                                                Surface(
+                                                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
                                                     shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
-                                                    contentPadding = PaddingValues(horizontal = 6.dp)
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("admin_share_locked_hint")
                                                 ) {
-                                                    Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                                                    Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Default.Lock,
+                                                            contentDescription = null,
+                                                            modifier = Modifier.size(14.dp),
+                                                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        Text(
+                                                            text = "Lock Game #$selectedMatchweek above to reveal Share QR, .FNC File, and Wi-Fi.",
+                                                            fontSize = 11.sp,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Button(
+                                            var isExportingPredictionsPdf by remember { mutableStateOf(false) }
+                                            OutlinedButton(
                                                 onClick = {
-                                                    if (!isMatchweekLocked) {
-                                                        viewModel.resetScanCompletion()
-                                                        showAdminScanner = true
+                                                    coroutineScope.launch {
+                                                        isExportingPredictionsPdf = true
+                                                        try {
+                                                            val uri = viewModel.generatePredictionsMatrixPdf(context)
+                                                            uri?.let {
+                                                                val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                    type = "application/pdf"
+                                                                    putExtra(Intent.EXTRA_STREAM, it)
+                                                                    putExtra(Intent.EXTRA_SUBJECT, "Game_${selectedMatchweek}_Predictions.pdf")
+                                                                    clipData = android.content.ClipData.newRawUri("Predictions PDF", it)
+                                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                                }
+                                                                runCatching {
+                                                                    context.startActivity(Intent.createChooser(intent, "Export Predictions Table PDF"))
+                                                                }
+                                                            }
+                                                        } finally {
+                                                            isExportingPredictionsPdf = false
+                                                        }
                                                     }
                                                 },
-                                                enabled = !isMatchweekLocked,
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_scan_qr_button"),
+                                                enabled = !isExportingPredictionsPdf,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_export_predictions_pdf_button"),
                                                 shape = RoundedCornerShape(10.dp)
                                             ) {
-                                                Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                Spacer(modifier = Modifier.width(3.dp))
-                                                Text("Scan QR", fontSize = 10.sp, maxLines = 1)
-                                            }
-
-                                            Button(
-                                                onClick = { if (!isMatchweekLocked) adminFilePicker.launch(arrayOf("application/json", "*/*")) },
-                                                enabled = !isMatchweekLocked,
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp),
-                                                shape = RoundedCornerShape(10.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                                            ) {
-                                                Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
-                                                Spacer(modifier = Modifier.width(3.dp))
-                                                Text("File", fontSize = 10.sp, maxLines = 1)
-                                            }
-
-                                            Button(
-                                                onClick = { if (!isMatchweekLocked) showSmsImportDialog = true },
-                                                enabled = !isMatchweekLocked,
-                                                modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_sms_import_button"),
-                                                shape = RoundedCornerShape(10.dp),
-                                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
-                                            ) {
-                                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
-                                                Spacer(modifier = Modifier.width(3.dp))
-                                                Text("SMS Text", fontSize = 10.sp, color = Color.White, maxLines = 1)
+                                                if (isExportingPredictionsPdf) {
+                                                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Generating Predictions PDF...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                } else {
+                                                    Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+                                                    Spacer(modifier = Modifier.width(6.dp))
+                                                    Text("Export Predictions PDF Table", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                }
                                             }
                                         }
 
@@ -2331,6 +2393,7 @@ fun AdminFixturePublisherTab(
     var showClearConfirmDialog by remember { mutableStateOf(false) }
     var standingsPdfWarningText by remember { mutableStateOf<String?>(null) }
     var showRearrangeDeletePredsDialog by remember { mutableStateOf(false) }
+    var showSuggestWarningDialog by remember { mutableStateOf(false) }
     var pendingReorderList by remember { mutableStateOf<List<Map<String, Any>>?>(null) }
     var animatedFixturesBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var wifiFixturesPayload by remember { mutableStateOf<String?>(null) }
@@ -2528,7 +2591,13 @@ fun AdminFixturePublisherTab(
                 }
 
                 OutlinedButton(
-                    onClick = { viewModel.suggestFixturesFromSchedule() },
+                    onClick = {
+                        if (hasPredictions || localOrder.isNotEmpty()) {
+                            showSuggestWarningDialog = true
+                        } else {
+                            viewModel.suggestFixturesFromSchedule(clearExistingPredictions = false)
+                        }
+                    },
                     enabled = !isEditBlocked,
                     modifier = Modifier
                         .weight(0.85f)
@@ -2686,23 +2755,21 @@ fun AdminFixturePublisherTab(
                             }
                         }
                     }
-                } else if (hasPredictions) {
-                    item(key = "header_predictions_notice") {
+                } else if (isFixturesPosted && localOrder.isNotEmpty()) {
+                    item(key = "header_posted_notice") {
                         Surface(
                             color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
                             shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_fixtures_posted_notice")
                         ) {
                             Text(
-                                text = if (isFixturesPosted) {
-                                    "Matches posted. Tap 'Edit' at the bottom of the list to adjust & re-share before All Picks locks."
-                                } else {
-                                    "Draft/Edit Mode: Drag 'MOVE' handles to reorder matches, then tap 'Post Matches'."
-                                },
+                                text = "Matches posted for Game #$selectedMatchweek. Tap 'Edit' at the bottom of the list to make changes.",
                                 fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
                             )
                         }
                     }
@@ -2739,7 +2806,13 @@ fun AdminFixturePublisherTab(
                                 )
                                 Spacer(modifier = Modifier.height(8.dp))
                                 Button(
-                                    onClick = { viewModel.suggestFixturesFromSchedule() },
+                                    onClick = {
+                                        if (hasPredictions) {
+                                            showSuggestWarningDialog = true
+                                        } else {
+                                            viewModel.suggestFixturesFromSchedule(clearExistingPredictions = false)
+                                        }
+                                    },
                                     enabled = !isEditBlocked,
                                     shape = RoundedCornerShape(8.dp),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -2753,33 +2826,6 @@ fun AdminFixturePublisherTab(
                         }
                     }
                 } else {
-                    item(key = "warning_banner") {
-                        Surface(
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("admin_fixtures_warning_banner")
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(Icons.Default.DragIndicator, contentDescription = null, tint = MaterialTheme.colorScheme.onErrorContainer, modifier = Modifier.size(16.dp))
-                                Text(
-                                    text = if (isFixturesPosted) {
-                                        "Tap 'Edit' at the bottom of the list to unlock drag-reordering & editing."
-                                    } else {
-                                        "Drag 'MOVE' handles up/down to reorder cards, then tap 'Post Matches' below."
-                                    },
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
-                    }
 
                     itemsIndexed(localOrder, key = { idx, f -> (f["id"] as? Int) ?: idx }) { index, fixture ->
                         val fixtureId = (fixture["id"] as? Int) ?: (selectedMatchweek * 100 + index + 1)
@@ -3401,6 +3447,59 @@ fun AdminFixturePublisherTab(
                         localOrder = fixturesList
                     },
                     modifier = Modifier.testTag("admin_rearrange_cancel_button")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    if (showSuggestWarningDialog) {
+        AlertDialog(
+            onDismissRequest = { showSuggestWarningDialog = false },
+            modifier = Modifier.testTag("admin_suggest_warning_dialog"),
+            title = {
+                Text(
+                    text = if (hasPredictions) {
+                        "Replace Fixtures & Delete Predictions?"
+                    } else {
+                        "Replace Current Fixtures?"
+                    },
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = if (hasPredictions) {
+                        "Suggesting new matches will replace the current fixtures for Game #$selectedMatchweek and DELETE all $predCountForWeek existing prediction(s) so picks do not mismatch the new matches.\n\nA backup will be saved automatically first. Continue?"
+                    } else {
+                        "Suggesting new matches will replace your ${localOrder.size} current fixture(s) for Game #$selectedMatchweek with suggested Premier League fixtures.\n\nContinue?"
+                    },
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showSuggestWarningDialog = false
+                        viewModel.suggestFixturesFromSchedule(clearExistingPredictions = true)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (hasPredictions) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                    ),
+                    modifier = Modifier.testTag("admin_suggest_confirm_button")
+                ) {
+                    Text(
+                        text = if (hasPredictions) "Delete Predictions & Suggest" else "Replace Fixtures",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White
+                    )
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showSuggestWarningDialog = false },
+                    modifier = Modifier.testTag("admin_suggest_cancel_button")
                 ) {
                     Text("Cancel")
                 }
@@ -4748,53 +4847,130 @@ fun AdminSelfPredictTab(
                 val current = scoreMap[fId] ?: (0 to 0)
 
                 Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_predict_match_card_$fId"),
+                    shape = RoundedCornerShape(18.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                     elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            TeamLogo(teamName = home, league = league, modifier = Modifier.size(34.dp))
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(home, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        }
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "Match #${idx + 1}",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                )
+                            }
+                            Text(
+                                text = league,
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                TeamLogo(teamName = home, league = league, modifier = Modifier.size(48.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = home,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+
+                            Surface(
+                                color = MaterialTheme.colorScheme.surfaceVariant,
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = "VS",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                TeamLogo(teamName = away, league = league, modifier = Modifier.size(48.dp))
+                                Spacer(modifier = Modifier.height(6.dp))
+                                Text(
+                                    text = away,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    lineHeight = 16.sp,
+                                    textAlign = TextAlign.Center,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
                         ) {
                             ScoreEntryStepper(
                                 value = current.first,
                                 enabled = !isMatchweekLocked,
+                                tagPrefix = "admin_predict_home_$fId",
                                 onValueChange = { newH ->
                                     scoreMap = scoreMap.toMutableMap().apply { put(fId, newH to current.second) }
                                 }
                             )
-                            Text(":", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+                            Text(
+                                text = ":",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 20.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 10.dp)
+                            )
                             ScoreEntryStepper(
                                 value = current.second,
                                 enabled = !isMatchweekLocked,
+                                tagPrefix = "admin_predict_away_$fId",
                                 onValueChange = { newA ->
                                     scoreMap = scoreMap.toMutableMap().apply { put(fId, current.first to newA) }
                                 }
                             )
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            TeamLogo(teamName = away, league = league, modifier = Modifier.size(34.dp))
-                            Spacer(modifier = Modifier.height(4.dp))
-                            Text(away, fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }

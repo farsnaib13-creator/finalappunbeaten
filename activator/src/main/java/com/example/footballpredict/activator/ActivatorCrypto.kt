@@ -39,19 +39,60 @@ object ActivatorCrypto {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return null
         if (trimmed.startsWith(ACT_PREFIX, ignoreCase = true)) return null
-        val body = if (trimmed.startsWith(REG_PREFIX, ignoreCase = true)) {
-            trimmed.substringAfter(":").trim()
-        } else {
-            trimmed
+
+        // Check for embedded FP_ADMIN_REG:... token anywhere inside pasted text (e.g. from SMS/WhatsApp)
+        val regIdx = trimmed.indexOf(REG_PREFIX, ignoreCase = true)
+        if (regIdx >= 0) {
+            val afterPrefix = trimmed.substring(regIdx + REG_PREFIX.length)
+                .lineSequence()
+                .firstOrNull()
+                ?.trim()
+                .orEmpty()
+            if (afterPrefix.isNotEmpty()) {
+                val pipeIdx = afterPrefix.indexOf('|')
+                return if (pipeIdx >= 0) {
+                    val id = afterPrefix.substring(0, pipeIdx).trim()
+                    val name = afterPrefix.substring(pipeIdx + 1).trim().takeIf { it.isNotEmpty() }
+                    id.takeIf { it.isNotEmpty() }?.let { ParsedRegistration(it, name) }
+                } else {
+                    ParsedRegistration(afterPrefix, null)
+                }
+            }
         }
-        if (body.isEmpty()) return null
-        val pipeIdx = body.indexOf('|')
+
+        // Handle multi-line or labeled copy-paste like "Device: Pixel 9\nSerial ID: abc123"
+        val lines = trimmed.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        var labeledId: String? = null
+        var labeledName: String? = null
+        lines.forEach { line ->
+            when {
+                line.startsWith("Serial ID:", ignoreCase = true) -> {
+                    labeledId = line.substringAfter(":").trim().takeIf { it.isNotEmpty() }
+                }
+                line.startsWith("ID:", ignoreCase = true) -> {
+                    labeledId = line.substringAfter(":").trim().takeIf { it.isNotEmpty() }
+                }
+                line.startsWith("Device:", ignoreCase = true) -> {
+                    labeledName = line.substringAfter(":").trim().takeIf { it.isNotEmpty() }
+                }
+                line.startsWith("Device Name:", ignoreCase = true) -> {
+                    labeledName = line.substringAfter(":").trim().takeIf { it.isNotEmpty() }
+                }
+            }
+        }
+        if (labeledId != null) {
+            return ParsedRegistration(labeledId, labeledName)
+        }
+
+        val singleLine = lines.firstOrNull().orEmpty()
+        if (singleLine.isEmpty()) return null
+        val pipeIdx = singleLine.indexOf('|')
         return if (pipeIdx >= 0) {
-            val id = body.substring(0, pipeIdx).trim()
-            val name = body.substring(pipeIdx + 1).trim().takeIf { it.isNotEmpty() }
+            val id = singleLine.substring(0, pipeIdx).trim()
+            val name = singleLine.substring(pipeIdx + 1).trim().takeIf { it.isNotEmpty() }
             id.takeIf { it.isNotEmpty() }?.let { ParsedRegistration(it, name) }
         } else {
-            ParsedRegistration(body, null)
+            ParsedRegistration(singleLine, labeledName)
         }
     }
 

@@ -9,9 +9,11 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -1678,5 +1680,220 @@ class AdminFunctionalityTest {
             app.deleteDatabase(dbName)
         }
     }
+
+    @Test
+    fun adminPredictTab_displaysSpaciousMatchCardsWithReadableTeamNamesAndSteppers() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(21)
+        viewModel.addMatchFixture(
+            "Premier League",
+            "Wolverhampton Wanderers",
+            "Brighton & Hove Albion",
+            "21 Nov 2026",
+            "15:00"
+        )
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(21).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(21).first().first().id }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminSelfPredictTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 21,
+                    isMatchweekLocked = false,
+                    lockedAtTimestamp = null
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_predict_match_card_$fId").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Wolverhampton Wanderers").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Brighton & Hove Albion").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_predict_home_${fId}_plus").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_home_${fId}_value").assertTextEquals("1")
+    }
+
+    @Test
+    fun adminFixturesTab_removesDragWarningBannerAndWarnsBeforeSuggestDeletesPredictions() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(22)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(22).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(22).first().first().id }
+
+        val placed = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("TesterOne", mapOf(fId to (2 to 0))) { ok, _ -> placed.complete(ok) }
+        waitUntil { placed.isCompleted }
+
+        val predsFlow = viewModel.allPredictions
+        val resultsFlow = viewModel.currentMatchResults
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                val preds by predsFlow.collectAsState()
+                val res by resultsFlow.collectAsState()
+                AdminFixturePublisherTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 22,
+                    allPredictions = preds,
+                    matchResults = res
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.size == 1 }
+        composeTestRule.waitForIdle()
+
+        // Drag/move warning banner must be completely gone
+        composeTestRule.onNodeWithTag("admin_fixtures_warning_banner").assertDoesNotExist()
+
+        // When posted, only ONE posted notice should appear (no duplicate Edit notice)
+        viewModel.setFixturesPosted(true)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_fixtures_posted_notice").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_fixtures_warning_banner").assertDoesNotExist()
+        assertEquals(
+            1,
+            composeTestRule.onAllNodesWithText("Tap 'Edit'", substring = true).fetchSemanticsNodes().size
+        )
+
+        // Switch back to edit mode and tap Suggest -> must show warning dialog before deleting predictions
+        viewModel.setFixturesPosted(false)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_suggest_matches_button").performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_suggest_warning_dialog").assertIsDisplayed()
+        // Predictions are STILL intact until Admin confirms
+        assertEquals(1, runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(22).first().size })
+
+        // Confirming clears stale predictions and loads suggested fixtures
+        composeTestRule.onNodeWithTag("admin_suggest_confirm_button").performClick()
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(22).first().isEmpty() &&
+                    db.adminDao().getFixturesForMatchweek(22).first().size >= 5
+            }
+        }
+        assertEquals(0, runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(22).first().size })
+    }
+
+    @Test
+    fun adminPredictionsPdf_generatesLandscapeMatrixWithUsersOnRowsAndMatchesOnColumns() = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(23)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        viewModel.addMatchFixture("Premier League", "Liverpool", "Everton", "21 Nov 2026", "17:30")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(23).first().size == 2 } }
+        val fixtures = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(23).first() }
+        val f1 = fixtures[0].id
+        val f2 = fixtures[1].id
+
+        val p1 = CompletableDeferred<Boolean>()
+        val p2 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("Alice", mapOf(f1 to (2 to 1), f2 to (3 to 0))) { ok, _ -> p1.complete(ok) }
+        viewModel.placeAdminPrediction("Bob", mapOf(f1 to (1 to 1), f2 to (2 to 2))) { ok, _ -> p2.complete(ok) }
+        waitUntil { p1.isCompleted && p2.isCompleted }
+
+        val resDone = CompletableDeferred<Boolean>()
+        viewModel.saveResultsAndCalculateStandings(
+            listOf(
+                AdminMatchResultEntity(fixtureId = f1, matchweek = 23, homeScore = 2, awayScore = 1, isPending = false),
+                AdminMatchResultEntity(fixtureId = f2, matchweek = 23, homeScore = 1, awayScore = 0, isPending = false)
+            )
+        ) { resDone.complete(true) }
+        waitUntil { resDone.isCompleted }
+
+        val uri = viewModel.generatePredictionsMatrixPdf(app)
+        assertNotNull("Expected a valid Predictions PDF URI", uri)
+        val pdfFile = java.io.File(app.cacheDir, "Game_23_Predictions.pdf")
+        assertTrue("Predictions PDF file should exist", pdfFile.exists())
+        assertTrue("Predictions PDF file should be non-empty", pdfFile.length() > 100L)
+        val header = pdfFile.inputStream().use { ins ->
+            val buf = ByteArray(5)
+            ins.read(buf)
+            String(buf, Charsets.US_ASCII)
+        }
+        assertEquals("%PDF-", header)
+    }
+
+    @Test
+    fun adminPredictionsTab_hidesShareButtonsBeforeLockAndShowsAfterLock() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(24)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(24).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(24).first().first().id }
+
+        val placed = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("LockCheckUser", mapOf(fId to (2 to 1))) { ok, _ -> placed.complete(ok) }
+        waitUntil { placed.isCompleted }
+
+        // Launch full AdminAppContent and navigate to Predictions tab (index 4)
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithText("Preds", substring = true).performClick()
+        composeTestRule.waitForIdle()
+
+        // Before locking: QR, .FNC, and Wi-Fi share buttons MUST NOT exist; Export PDF and lock hint MUST exist
+        composeTestRule.onNodeWithTag("admin_share_all_qr_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_share_all_file_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_share_all_wifi_button").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_share_locked_hint").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_export_predictions_pdf_button").assertIsDisplayed()
+
+        // Lock the matchweek
+        viewModel.lockMatchweekPermanently()
+        waitUntil { viewModel.isMatchweekLocked.value }
+        composeTestRule.waitForIdle()
+
+        // After locking: QR, .FNC, and Wi-Fi share buttons MUST appear along with Export PDF
+        composeTestRule.onNodeWithTag("admin_share_locked_hint").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_share_all_qr_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_share_all_file_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_share_all_wifi_button").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_received_preds_list").performTouchInput {
+            swipeUp(startY = bottom * 0.7f, endY = bottom * 0.4f)
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_export_predictions_pdf_button").assertIsDisplayed()
+    }
+
+    @Test
+    fun adminActivationScreen_copySerialCopiesRegistrationPayloadWithDeviceName() {
+        val mgr = AdminActivationManager(app)
+        val expectedId = mgr.getDeviceId()
+        val expectedName = mgr.getDeviceDisplayName()
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminActivationScreen(
+                    activationManager = mgr,
+                    onActivated = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_copy_serial_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        val clipboard = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val copied = clipboard.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
+        assertEquals("FP_ADMIN_REG:$expectedId|$expectedName", copied)
+    }
 }
+
+
 

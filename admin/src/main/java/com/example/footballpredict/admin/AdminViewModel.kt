@@ -225,7 +225,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun suggestFixturesFromSchedule() {
+    fun suggestFixturesFromSchedule(clearExistingPredictions: Boolean = false) {
         viewModelScope.launch {
             fixtureMutex.withLock {
                 // Strictly preserve the Game Number chosen by Admin instead of resetting to a hardcoded week
@@ -245,6 +245,23 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 if (scheduled.isEmpty()) {
                     _statusMessage.value = "No scheduled Premier League fixtures found for Game #$targetGameNumber."
                     return@withLock
+                }
+
+                val existingPredsCount = dao.getPredictionsForMatchweek(targetGameNumber).first().size
+                if (clearExistingPredictions && existingPredsCount > 0) {
+                    runCatching {
+                        PredictionBackupManager.createBackup(
+                            getApplication(),
+                            dao,
+                            targetGameNumber,
+                            isAutoBackup = true,
+                            reasonTag = "pre_suggest"
+                        )
+                    }
+                    dao.deletePredictionsForMatchweek(targetGameNumber)
+                    dao.deleteMatchResultsForMatchweek(targetGameNumber)
+                    AdminSettings.setStandingsCalculated(false, targetGameNumber)
+                    AdminSettings.setStandingsPdfSaved(false, targetGameNumber)
                 }
 
                 val gen = System.nanoTime()
@@ -276,9 +293,41 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 if (localWriteGeneration == gen) {
                     localWriteGeneration = 0L
                 }
-                _statusMessage.value = "Suggested & loaded ${entities.size} GMT+3 fixtures for Game #$targetGameNumber."
+                _statusMessage.value = if (clearExistingPredictions && existingPredsCount > 0) {
+                    "Backed up & cleared $existingPredsCount prediction(s), and loaded ${entities.size} suggested fixtures for Game #$targetGameNumber."
+                } else {
+                    "Suggested & loaded ${entities.size} GMT+3 fixtures for Game #$targetGameNumber."
+                }
             }
         }
+    }
+
+    suspend fun generatePredictionsMatrixPdf(context: android.content.Context): android.net.Uri? {
+        val mw = selectedMatchweek.value
+        val fixtures = _publishedFixtures.value
+        val preds = dao.getPredictionsForMatchweek(mw).first()
+        if (preds.isEmpty()) {
+            _statusMessage.value = "No predictions to export for Game #$mw."
+            return null
+        }
+        val results = dao.getMatchResultsForMatchweek(mw).first()
+        val locked = isMatchweekLocked.value
+        val uri = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            com.example.footballpredict.admin.util.PdfGenerator.generatePredictionsMatrixPdf(
+                context = context,
+                matchweek = mw,
+                fixtures = fixtures,
+                predictions = preds,
+                results = results,
+                isLocked = locked
+            )
+        }
+        if (uri != null) {
+            _statusMessage.value = "Exported Game #$mw predictions table PDF (${preds.size} users)."
+        } else {
+            _statusMessage.value = "Failed to generate Predictions PDF for Game #$mw."
+        }
+        return uri
     }
 
     fun setFixturesPosted(posted: Boolean) {

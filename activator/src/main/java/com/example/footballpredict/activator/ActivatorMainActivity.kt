@@ -43,6 +43,7 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Devices
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Fingerprint
@@ -693,6 +694,7 @@ fun ActivatorScreen(
     var selectedTab by remember { mutableStateOf(0) } // 0: Provision, 1: Activated Devices
     var serialInput by remember { mutableStateOf("") }
     var deviceNameInput by remember { mutableStateOf("") }
+    var isDeviceNameUserEdited by remember { mutableStateOf(false) }
     var generatedKey by remember { mutableStateOf<String?>(null) }
     var generatedPayload by remember { mutableStateOf<String?>(null) }
     var generatedForDeviceName by remember { mutableStateOf<String?>(null) }
@@ -711,7 +713,24 @@ fun ActivatorScreen(
         }
     }
 
-    fun issueActivationFor(rawInput: String, overrideName: String? = null) {
+    fun onSerialInputChanged(newVal: String) {
+        serialInput = newVal
+        val parsed = ActivatorCrypto.parseRegistrationInfo(newVal)
+        val embeddedName = parsed?.deviceName?.trim()?.takeIf { it.isNotEmpty() }
+        if (embeddedName != null) {
+            deviceNameInput = embeddedName
+            isDeviceNameUserEdited = false
+        } else if (parsed != null && !isDeviceNameUserEdited) {
+            val matchedExisting = historyRecords.firstOrNull {
+                it.deviceId.equals(parsed.deviceId, ignoreCase = true)
+            }?.deviceName
+            deviceNameInput = matchedExisting ?: ""
+        } else if (newVal.isBlank() && !isDeviceNameUserEdited) {
+            deviceNameInput = ""
+        }
+    }
+
+    fun issueActivationFor(rawInput: String, overrideName: String? = null, explicitOverride: Boolean = false) {
         val parsed = ActivatorCrypto.parseRegistrationInfo(rawInput)
         if (parsed == null) {
             feedbackMessage = "Scan a valid Admin Registration QR (FP_ADMIN_REG:...) or enter an Admin Serial ID."
@@ -719,14 +738,20 @@ fun ActivatorScreen(
         }
         val parsedId = parsed.deviceId
         val existingName = historyRecords.firstOrNull { it.deviceId.equals(parsedId, ignoreCase = true) }?.deviceName
-        val resolvedName = (overrideName?.trim()?.takeIf { it.isNotEmpty() }
+        val userEnteredName = if (explicitOverride || isDeviceNameUserEdited) {
+            overrideName?.trim()?.takeIf { it.isNotEmpty() }
+        } else {
+            null
+        }
+        val resolvedName = (userEnteredName
             ?: parsed.deviceName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: deviceNameInput.trim().takeIf { it.isNotEmpty() }
+            ?: overrideName?.trim()?.takeIf { it.isNotEmpty() }
             ?: existingName
             ?: "Admin Device (${parsedId.takeLast(4).uppercase()})")
 
         serialInput = parsedId
         deviceNameInput = resolvedName
+        isDeviceNameUserEdited = false
         val key = ActivatorCrypto.generateActivationKey(parsedId)
         val payload = "${ActivatorCrypto.ACT_PREFIX}$key"
         generatedKey = key
@@ -950,8 +975,27 @@ fun ActivatorScreen(
 
                         OutlinedTextField(
                             value = serialInput,
-                            onValueChange = { serialInput = it },
+                            onValueChange = { onSerialInputChanged(it) },
                             label = { Text("Admin Device Serial ID (or FP_ADMIN_REG:...)") },
+                            trailingIcon = {
+                                IconButton(
+                                    onClick = {
+                                        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                        val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim()
+                                        if (!clipText.isNullOrBlank()) {
+                                            onSerialInputChanged(clipText)
+                                            feedbackMessage = "Pasted registration info from clipboard."
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("activator_paste_serial_button")
+                                ) {
+                                    Icon(
+                                        Icons.Default.ContentPaste,
+                                        contentDescription = "Paste Serial ID",
+                                        tint = VaultCyan
+                                    )
+                                }
+                            },
                             singleLine = true,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -961,8 +1005,20 @@ fun ActivatorScreen(
 
                         OutlinedTextField(
                             value = deviceNameInput,
-                            onValueChange = { deviceNameInput = it },
-                            label = { Text("Device Name (auto-filled from QR or enter custom)") },
+                            onValueChange = {
+                                deviceNameInput = it
+                                isDeviceNameUserEdited = it.isNotBlank()
+                            },
+                            label = { Text("Device Name (auto-filled from QR/Copy or enter custom)") },
+                            supportingText = {
+                                if (serialInput.isNotBlank() && deviceNameInput.isBlank()) {
+                                    Text(
+                                        text = "Tip: Paste from Admin's 'Copy Serial ID & Device Name' to auto-fill, or type a name here.",
+                                        fontSize = 11.sp,
+                                        color = VaultCyan
+                                    )
+                                }
+                            },
                             leadingIcon = { Icon(Icons.Default.PhoneAndroid, contentDescription = null, tint = VaultCyan) },
                             singleLine = true,
                             modifier = Modifier
@@ -992,6 +1048,7 @@ fun ActivatorScreen(
                                 onClick = {
                                     serialInput = ""
                                     deviceNameInput = ""
+                                    isDeviceNameUserEdited = false
                                     generatedKey = null
                                     generatedPayload = null
                                     generatedForDeviceName = null
@@ -1178,7 +1235,7 @@ fun ActivatorScreen(
                             historyRecords.take(3).forEach { rec ->
                                 ActivatedDeviceRowCard(
                                     rec = rec,
-                                    onReShowQr = { issueActivationFor(rec.deviceId, rec.deviceName) },
+                                    onReShowQr = { issueActivationFor(rec.deviceId, rec.deviceName, explicitOverride = true) },
                                     onRenameClick = { renameTarget = rec }
                                 )
                             }
@@ -1271,7 +1328,7 @@ fun ActivatorScreen(
                             filteredDevices.forEach { rec ->
                                 ActivatedDeviceRowCard(
                                     rec = rec,
-                                    onReShowQr = { issueActivationFor(rec.deviceId, rec.deviceName) },
+                                    onReShowQr = { issueActivationFor(rec.deviceId, rec.deviceName, explicitOverride = true) },
                                     onRenameClick = { renameTarget = rec }
                                 )
                             }

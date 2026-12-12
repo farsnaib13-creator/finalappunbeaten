@@ -5,6 +5,7 @@ import android.content.Context
 import android.util.Base64
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -226,4 +227,53 @@ class ActivatorFunctionalityTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("activator_screen").assertIsDisplayed()
     }
+
+    @Test
+    fun activatorCryptoAndUi_autoFillsDeviceNameOnPasteAndManualEntryWithoutStaleLeak() {
+        // Multi-line labeled text copied from screen
+        val parsedLabeled = ActivatorCrypto.parseRegistrationInfo("Device: Samsung Galaxy A54\nSerial ID: ABC998877")
+        assertNotNull(parsedLabeled)
+        assertEquals("ABC998877", parsedLabeled!!.deviceId)
+        assertEquals("Samsung Galaxy A54", parsedLabeled.deviceName)
+
+        // Embedded token inside WhatsApp message
+        val parsedMsg = ActivatorCrypto.parseRegistrationInfo("Please activate me:\nFP_ADMIN_REG:DEV5544|Xiaomi Redmi 13")
+        assertNotNull(parsedMsg)
+        assertEquals("DEV5544", parsedMsg!!.deviceId)
+        assertEquals("Xiaomi Redmi 13", parsedMsg.deviceName)
+
+        // UI paste button auto-fills BOTH Serial ID and Device Name
+        val clipboard = app.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText("Reg", "FP_ADMIN_REG:DEV_ONE_11|OnePlus 12")
+        )
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                ActivatorScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("activator_paste_serial_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_device_name_input").performScrollTo().assertTextContains("OnePlus 12")
+
+        composeTestRule.onNodeWithTag("activator_generate_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_result_device_name").performScrollTo().assertTextEquals("OnePlus 12")
+
+        // Paste a SECOND device without pressing Clear -> must update Device Name to the new device (not keep OnePlus 12!)
+        clipboard.setPrimaryClip(
+            android.content.ClipData.newPlainText("Reg2", "FP_ADMIN_REG:DEV_TWO_22|Samsung S24 Ultra")
+        )
+        composeTestRule.onNodeWithTag("activator_paste_serial_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_device_name_input").performScrollTo().assertTextContains("Samsung S24 Ultra")
+
+        composeTestRule.onNodeWithTag("activator_generate_button").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("activator_result_device_name").performScrollTo().assertTextEquals("Samsung S24 Ultra")
+    }
 }
+

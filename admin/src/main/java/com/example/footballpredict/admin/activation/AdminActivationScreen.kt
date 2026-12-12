@@ -2,6 +2,9 @@ package com.example.footballpredict.admin.activation
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -17,8 +20,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.*
@@ -29,6 +35,7 @@ import androidx.compose.ui.graphics.Color as ComposeColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -39,6 +46,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.footballpredict.admin.util.QrBitmapHelper
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.delay
 import java.util.concurrent.Executors
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -47,15 +55,24 @@ fun AdminActivationScreen(
     activationManager: AdminActivationManager,
     onActivated: () -> Unit
 ) {
+    val context = LocalContext.current
     val deviceId = remember { activationManager.getDeviceId() }
     val deviceName = remember { activationManager.getDeviceDisplayName() }
+    val registrationPayload = remember(deviceId, deviceName) { "FP_ADMIN_REG:$deviceId|$deviceName" }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var isScanning by remember { mutableStateOf(false) }
     var manualKeyInput by remember { mutableStateOf("") }
+    var copiedSerialFeedback by remember { mutableStateOf(false) }
 
-    val regQrBitmap = remember(deviceId, deviceName) {
-        val payload = "FP_ADMIN_REG:$deviceId|$deviceName"
-        QrBitmapHelper.createQrBitmap(payload, 512)
+    LaunchedEffect(copiedSerialFeedback) {
+        if (copiedSerialFeedback) {
+            delay(2500L)
+            copiedSerialFeedback = false
+        }
+    }
+
+    val regQrBitmap = remember(registrationPayload) {
+        QrBitmapHelper.createQrBitmap(registrationPayload, 512)
     }
 
     Scaffold(
@@ -97,7 +114,7 @@ fun AdminActivationScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        "1. Scan this QR code with the Unbeaten Activator app.\n2. Scan back the Activation Key QR (stays activated across restarts).",
+                        "1. Scan this QR code (or copy the Serial ID) into the Unbeaten Activator app.\n2. Scan back or paste the Activation Key (stays activated across restarts).",
                         fontSize = 12.sp,
                         textAlign = TextAlign.Center,
                         color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
@@ -116,21 +133,70 @@ fun AdminActivationScreen(
                 )
             }
 
-            Text(
-                "Device: $deviceName",
-                fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
-                color = MaterialTheme.colorScheme.onBackground,
-                modifier = Modifier.testTag("admin_reg_device_name_text")
-            )
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    SelectionContainer {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                "Device: $deviceName",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("admin_reg_device_name_text")
+                            )
 
-            Text(
-                "Serial ID: $deviceId",
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.testTag("admin_reg_serial_text")
-            )
+                            Text(
+                                "Serial ID: $deviceId",
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = FontFamily.Monospace,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                                modifier = Modifier.testTag("admin_reg_serial_text")
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = {
+                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                            clipboard.setPrimaryClip(ClipData.newPlainText("Admin Registration Serial ID", registrationPayload))
+                            copiedSerialFeedback = true
+                        },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("admin_copy_serial_button"),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (copiedSerialFeedback) Icons.Default.Check else Icons.Default.ContentCopy,
+                            contentDescription = "Copy Serial ID",
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(
+                            text = if (copiedSerialFeedback) "Copied Serial ID & Device Name!" else "Copy Serial ID & Device Name",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            }
 
             errorMessage?.let {
                 Text(
