@@ -1893,6 +1893,70 @@ class AdminFunctionalityTest {
         val copied = clipboard.primaryClip?.getItemAt(0)?.coerceToText(app)?.toString()
         assertEquals("FP_ADMIN_REG:$expectedId|$expectedName", copied)
     }
+
+    @Test
+    fun adminFixturesTab_dragAndQuickMoveButtonsPersistOrderStably() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(25)
+        viewModel.updatePublishedFixtures(
+            listOf(
+                mapOf("id" to 2501, "matchweek" to 25, "homeTeamName" to "Arsenal", "awayTeamName" to "Chelsea", "league" to "Premier League", "date" to "29 Nov 2026", "time" to "15:00"),
+                mapOf("id" to 2502, "matchweek" to 25, "homeTeamName" to "Liverpool", "awayTeamName" to "Everton", "league" to "Premier League", "date" to "29 Nov 2026", "time" to "17:30"),
+                mapOf("id" to 2503, "matchweek" to 25, "homeTeamName" to "Man City", "awayTeamName" to "Spurs", "league" to "Premier League", "date" to "29 Nov 2026", "time" to "20:00")
+            )
+        )
+        waitUntil { viewModel.publishedFixtures.value.size == 3 }
+
+        composeTestRule.setContent {
+            val preds by viewModel.allPredictions.collectAsState()
+            val results by viewModel.currentMatchResults.collectAsState()
+            MaterialTheme {
+                AdminFixturePublisherTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 25,
+                    allPredictions = preds,
+                    matchResults = results
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. One-tap Move Down on first fixture (2501) -> [2502, 2501, 2503]
+        composeTestRule.onNodeWithTag("fixture_move_down_2501").assertIsDisplayed().performClick()
+        waitUntil(timeoutMs = 5000) {
+            viewModel.publishedFixtures.value.map { it["id"] as Int } == listOf(2502, 2501, 2503) &&
+                runBlocking(Dispatchers.IO) {
+                    db.adminDao().getFixturesForMatchweekOnce(25).map { it.id }
+                } == listOf(2502, 2501, 2503)
+        }
+
+        // 2. One-tap Move Up on second fixture (2501) -> back to [2501, 2502, 2503]
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fixture_move_up_2501").assertIsDisplayed().performClick()
+        waitUntil(timeoutMs = 5000) {
+            viewModel.publishedFixtures.value.map { it["id"] as Int } == listOf(2501, 2502, 2503) &&
+                runBlocking(Dispatchers.IO) {
+                    db.adminDao().getFixturesForMatchweekOnce(25).map { it.id }
+                } == listOf(2501, 2502, 2503)
+        }
+
+        // 3. Drag first fixture (2501) downward via handle -> must move off index 0 and persist atomically
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("fixture_drag_handle_2501").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("fixture_drag_handle_2501").performTouchInput {
+            swipeDown(startY = centerY, endY = centerY + 520f, durationMillis = 450)
+        }
+        waitUntil(timeoutMs = 5000) {
+            val vmIds = viewModel.publishedFixtures.value.map { it["id"] as Int }
+            vmIds.firstOrNull() != 2501 &&
+                runBlocking(Dispatchers.IO) {
+                    db.adminDao().getFixturesForMatchweekOnce(25).map { it.id }
+                } == vmIds
+        }
+        val draggedIds = viewModel.publishedFixtures.value.map { it["id"] as Int }
+        assertNotEquals(listOf(2501, 2502, 2503), draggedIds)
+        assertTrue(draggedIds.containsAll(listOf(2501, 2502, 2503)))
+    }
 }
 
 

@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -59,6 +60,14 @@ interface AdminDao {
 
     @Query("DELETE FROM admin_fixtures WHERE matchweek = :matchweek")
     suspend fun deleteFixturesForMatchweek(matchweek: Int)
+
+    @Transaction
+    suspend fun replaceFixturesForMatchweek(matchweek: Int, fixtures: List<AdminFixtureEntity>) {
+        deleteFixturesForMatchweek(matchweek)
+        if (fixtures.isNotEmpty()) {
+            insertFixtures(fixtures)
+        }
+    }
 
     @Query("DELETE FROM admin_match_results WHERE matchweek = :matchweek")
     suspend fun deleteMatchResultsForMatchweek(matchweek: Int)

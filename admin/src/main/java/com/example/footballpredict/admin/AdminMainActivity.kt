@@ -88,7 +88,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
@@ -2418,7 +2420,8 @@ fun AdminFixturePublisherTab(
     // Fixtures remain editable until Admin posts them or All Picks permanently locks the week
     val isEditBlocked = isMatchweekLocked || isFixturesPosted
 
-    // Drag-to-reorder state (using stationary container coordinates & live MutableState so swaps never go stale)
+    // Drag-to-reorder state (immediate handle capture, scroll-anchored swaps, layout-settle guard against jitter)
+    val haptic = LocalHapticFeedback.current
     val listState = rememberLazyListState()
     var containerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
     val handleCoordsByFixtureId = remember { mutableStateMapOf<Int, LayoutCoordinates>() }
@@ -2428,58 +2431,121 @@ fun AdminFixturePublisherTab(
     var draggedPointerYInList by remember { mutableStateOf<Float?>(null) }
     var dragStartPointerYInList by remember { mutableStateOf(0f) }
     var dragAnchorInItem by remember { mutableStateOf(24f) }
+    var lastSmoothTranslationY by remember { mutableStateOf(0f) }
+    var lastOffscreenSwapMs by remember { mutableStateOf(0L) }
+    var pendingCommittedIds by remember { mutableStateOf<List<Any?>?>(null) }
     val latestFixtures by rememberUpdatedState(fixturesList)
     val latestHasPredictions by rememberUpdatedState(hasPredictions)
     val latestEditBlocked by rememberUpdatedState(isEditBlocked)
+    val latestMatchweekLocked by rememberUpdatedState(isMatchweekLocked)
+    val latestFixturesPosted by rememberUpdatedState(isFixturesPosted)
+
+    fun commitReorderedList(committed: List<Map<String, Any>>) {
+        val orderChanged = committed.map { it["id"] } != latestFixtures.map { it["id"] }
+        if (!orderChanged) return
+        if (latestHasPredictions) {
+            pendingReorderList = committed
+            showRearrangeDeletePredsDialog = true
+        } else {
+            pendingCommittedIds = committed.map { it["id"] }
+            localOrderState.value = committed
+            viewModel.updatePublishedFixtures(committed)
+        }
+    }
+
+    fun moveFixtureStep(fixtureId: Int, delta: Int) {
+        if (latestEditBlocked || draggedFixtureId != null) return
+        val order = localOrderState.value
+        val currentIdx = order.indexOfFirst { (it["id"] as? Int) == fixtureId }
+        val targetIdx = currentIdx + delta
+        if (currentIdx < 0 || targetIdx !in order.indices) return
+        val firstIdx = listState.firstVisibleItemIndex
+        val firstOff = listState.firstVisibleItemScrollOffset
+        val mutable = order.toMutableList()
+        val moved = mutable.removeAt(currentIdx)
+        mutable.add(targetIdx, moved)
+        localOrderState.value = mutable
+        if (currentIdx == 0 || targetIdx == 0 || firstIdx == 0) {
+            listState.requestScrollToItem(firstIdx, firstOff)
+        }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+        commitReorderedList(mutable)
+    }
+
+    fun swapOrderIndices(fromIdx: Int, toIdx: Int) {
+        val order = localOrderState.value
+        if (fromIdx !in order.indices || toIdx !in order.indices || fromIdx == toIdx) return
+        val firstIdx = listState.firstVisibleItemIndex
+        val firstOff = listState.firstVisibleItemScrollOffset
+        val mutable = order.toMutableList()
+        val moved = mutable.removeAt(fromIdx)
+        mutable.add(toIdx, moved)
+        localOrderState.value = mutable
+        // Pin viewport anchor so LazyColumn never teleports when swapping the top visible item
+        if (fromIdx == 0 || toIdx == 0 || firstIdx == 0) {
+            listState.requestScrollToItem(firstIdx, firstOff)
+        }
+        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+    }
 
     fun trySwapAtPointer(pointerY: Float, activeId: Int) {
         val order = localOrderState.value
         val currentIdx = order.indexOfFirst { (it["id"] as? Int) == activeId }
         if (currentIdx < 0) return
-        val desiredTopY = pointerY - dragAnchorInItem
+        val headerCount = if (latestMatchweekLocked || (latestFixturesPosted && order.isNotEmpty())) 1 else 0
+        val expectedLazyIndex = headerCount + currentIdx
         val layoutItems = listState.layoutInfo.visibleItemsInfo
         val currentInfo = layoutItems.firstOrNull { it.key == activeId }
+
         if (currentInfo != null) {
+            // Wait until Compose completes layout for the previous swap before evaluating the next swap (eliminates ping-pong jitter)
+            if (currentInfo.index != expectedLazyIndex) return
+
+            val desiredTopY = pointerY - dragAnchorInItem
             val desiredCenterY = desiredTopY + currentInfo.size * 0.5f
             val nextId = order.getOrNull(currentIdx + 1)?.get("id") as? Int
             val prevId = order.getOrNull(currentIdx - 1)?.get("id") as? Int
             val nextInfo = layoutItems.firstOrNull { it.key == nextId }
             val prevInfo = layoutItems.firstOrNull { it.key == prevId }
 
-            if (nextInfo != null && nextInfo.index > currentInfo.index && desiredCenterY > nextInfo.offset + nextInfo.size * 0.5f) {
-                val mutable = order.toMutableList()
-                val moved = mutable.removeAt(currentIdx)
-                mutable.add(currentIdx + 1, moved)
-                localOrderState.value = mutable
-            } else if (prevInfo != null && prevInfo.index < currentInfo.index && desiredCenterY < prevInfo.offset + prevInfo.size * 0.5f) {
-                val mutable = order.toMutableList()
-                val moved = mutable.removeAt(currentIdx)
-                mutable.add(currentIdx - 1, moved)
-                localOrderState.value = mutable
+            if (nextInfo != null && nextInfo.index == expectedLazyIndex + 1 && desiredCenterY > nextInfo.offset + nextInfo.size * 0.52f) {
+                swapOrderIndices(currentIdx, currentIdx + 1)
+            } else if (prevInfo != null && prevInfo.index == expectedLazyIndex - 1 && desiredCenterY < prevInfo.offset + prevInfo.size * 0.48f) {
+                swapOrderIndices(currentIdx, currentIdx - 1)
             }
         } else {
+            val nowMs = System.currentTimeMillis()
+            if (nowMs - lastOffscreenSwapMs < 75L) return
             val visibleFixtureIndices = layoutItems.mapNotNull { info ->
                 (info.key as? Int)?.let { id -> order.indexOfFirst { (it["id"] as? Int) == id } }
             }.filter { it >= 0 }
             val firstVisIdx = visibleFixtureIndices.minOrNull()
             val lastVisIdx = visibleFixtureIndices.maxOrNull()
             if (firstVisIdx != null && currentIdx < firstVisIdx && currentIdx + 1 < order.size) {
-                val mutable = order.toMutableList()
-                val moved = mutable.removeAt(currentIdx)
-                mutable.add(currentIdx + 1, moved)
-                localOrderState.value = mutable
+                lastOffscreenSwapMs = nowMs
+                swapOrderIndices(currentIdx, currentIdx + 1)
             } else if (lastVisIdx != null && currentIdx > lastVisIdx && currentIdx - 1 >= 0) {
-                val mutable = order.toMutableList()
-                val moved = mutable.removeAt(currentIdx)
-                mutable.add(currentIdx - 1, moved)
-                localOrderState.value = mutable
+                lastOffscreenSwapMs = nowMs
+                swapOrderIndices(currentIdx, currentIdx - 1)
             }
         }
     }
 
-    LaunchedEffect(fixturesList) {
+    LaunchedEffect(fixturesList, draggedFixtureId) {
         if (draggedFixtureId == null) {
-            localOrderState.value = fixturesList
+            val pending = pendingCommittedIds
+            val incomingIds = fixturesList.map { it["id"] }
+            if (pending == null || incomingIds == pending) {
+                pendingCommittedIds = null
+                localOrderState.value = fixturesList
+            } else {
+                // Allow brief window for atomic DB write to reflect; then sync unconditionally
+                delay(350L)
+                if (draggedFixtureId == null) {
+                    pendingCommittedIds = null
+                    localOrderState.value = latestFixtures
+                }
+            }
         }
     }
 
@@ -2491,10 +2557,10 @@ fun AdminFixturePublisherTab(
             val info = listState.layoutInfo
             val viewportHeight = (info.viewportEndOffset - info.viewportStartOffset).toFloat()
             if (pointerY != null && viewportHeight > 0f) {
-                val edgeZone = (viewportHeight * 0.14f).coerceIn(56f, 130f)
+                val edgeZone = (viewportHeight * 0.18f).coerceIn(68f, 150f)
                 val scrollDelta = when {
-                    pointerY < edgeZone -> -((edgeZone - pointerY) / edgeZone * 16f).coerceIn(4f, 16f)
-                    pointerY > viewportHeight - edgeZone -> ((pointerY - (viewportHeight - edgeZone)) / edgeZone * 16f).coerceIn(4f, 16f)
+                    pointerY < edgeZone -> -((edgeZone - pointerY) / edgeZone * 20f).coerceIn(5f, 20f)
+                    pointerY > viewportHeight - edgeZone -> ((pointerY - (viewportHeight - edgeZone)) / edgeZone * 20f).coerceIn(5f, 20f)
                     else -> 0f
                 }
                 if (scrollDelta != 0f) {
@@ -2661,69 +2727,57 @@ fun AdminFixturePublisherTab(
                             val cCoords = containerCoords ?: return@awaitEachGesture
                             if (!cCoords.isAttached) return@awaitEachGesture
                             val hitEntry = handleCoordsByFixtureId.entries.firstOrNull { (id, hCoords) ->
-                                hCoords.isAttached &&
-                                    localOrderState.value.any { (it["id"] as? Int) == id } &&
-                                    cCoords.localBoundingBoxOf(hCoords, clipBounds = false).inflate(12f).contains(down.position)
+                                if (!hCoords.isAttached || localOrderState.value.none { (it["id"] as? Int) == id }) {
+                                    false
+                                } else {
+                                    val box = cCoords.localBoundingBoxOf(hCoords, clipBounds = true)
+                                    box.width > 0f && box.height > 0f &&
+                                        down.position.x in (box.left - 16f)..(box.right + 2f) &&
+                                        down.position.y in (box.top - 10f)..(box.bottom + 10f)
+                                }
                             } ?: return@awaitEachGesture
 
+                            // Immediately capture drag when user touches the MOVE grip so LazyColumn never steals or fights the gesture
                             val activeId = hitEntry.key
-                            val touchSlop = viewConfiguration.touchSlop
-                            var started = false
+                            down.consume()
+                            val startInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId }
+                            dragAnchorInItem = if (startInfo != null) {
+                                (down.position.y - startInfo.offset.toFloat())
+                                    .coerceIn(8f, (startInfo.size - 8f).coerceAtLeast(16f))
+                            } else {
+                                24f
+                            }
+                            dragStartPointerYInList = down.position.y
+                            draggedPointerYInList = down.position.y
+                            lastSmoothTranslationY = 0f
+                            draggedFixtureId = activeId
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
 
-                            while (true) {
-                                val event = awaitPointerEvent(PointerEventPass.Initial)
-                                val change = event.changes.firstOrNull { it.id == down.id }
-                                    ?: event.changes.firstOrNull()
-                                if (change == null || !change.pressed) {
-                                    if (started) {
-                                        draggedFixtureId = null
-                                        draggedPointerYInList = null
-                                        val committed = localOrderState.value
-                                        val orderChanged = committed.map { it["id"] } != latestFixtures.map { it["id"] }
-                                        if (orderChanged) {
-                                            if (latestHasPredictions) {
-                                                pendingReorderList = committed
-                                                showRearrangeDeletePredsDialog = true
-                                            } else {
-                                                viewModel.updatePublishedFixtures(committed)
-                                            }
-                                        }
-                                    }
-                                    break
-                                }
-
-                                val pointerY = change.position.y
-                                if (!started) {
-                                    val dy = pointerY - down.position.y
-                                    val dx = change.position.x - down.position.x
-                                    if (kotlin.math.abs(dy) >= touchSlop && kotlin.math.abs(dy) >= kotlin.math.abs(dx) * 0.65f) {
-                                        started = true
-                                        change.consume()
-                                        val startInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == activeId }
-                                        dragAnchorInItem = if (startInfo != null) {
-                                            (down.position.y - startInfo.offset.toFloat())
-                                                .coerceIn(8f, (startInfo.size - 8f).coerceAtLeast(16f))
-                                        } else {
-                                            24f
-                                        }
-                                        dragStartPointerYInList = down.position.y
-                                        draggedPointerYInList = pointerY
-                                        draggedFixtureId = activeId
-                                        trySwapAtPointer(pointerY, activeId)
-                                    } else if (kotlin.math.abs(dx) > touchSlop * 1.5f) {
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val change = event.changes.firstOrNull { it.id == down.id }
+                                        ?: event.changes.firstOrNull()
+                                    if (change == null || !change.pressed) {
                                         break
                                     }
-                                } else {
                                     change.consume()
+                                    val pointerY = change.position.y
                                     draggedPointerYInList = pointerY
                                     trySwapAtPointer(pointerY, activeId)
                                 }
+                            } finally {
+                                draggedFixtureId = null
+                                draggedPointerYInList = null
+                                lastSmoothTranslationY = 0f
+                                commitReorderedList(localOrderState.value)
                             }
                         }
                     }
             ) {
                 LazyColumn(
                     state = listState,
+                    userScrollEnabled = draggedFixtureId == null,
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("admin_fixtures_list"),
@@ -2843,29 +2897,37 @@ fun AdminFixturePublisherTab(
                             onDispose { handleCoordsByFixtureId.remove(fixtureId) }
                         }
 
+                        val expectedLazyIndex = (if (isMatchweekLocked || (isFixturesPosted && localOrder.isNotEmpty())) 1 else 0) + index
+
                         Card(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .zIndex(if (isDragging) 1f else 0f)
+                                .then(if (!isDragging) Modifier.animateItem() else Modifier)
+                                .zIndex(if (isDragging) 2f else 0f)
                                 .graphicsLayer {
                                     val ptrY = draggedPointerYInList
                                     if (isDragging && ptrY != null) {
                                         val currentInfo = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == fixtureId }
-                                        translationY = if (currentInfo != null) {
+                                        val targetY = if (currentInfo != null && currentInfo.index == expectedLazyIndex) {
                                             (ptrY - dragAnchorInItem) - currentInfo.offset.toFloat()
                                         } else {
-                                            ptrY - dragStartPointerYInList
+                                            lastSmoothTranslationY
                                         }
+                                        lastSmoothTranslationY = targetY
+                                        translationY = targetY
                                         scaleX = 1.02f
                                         scaleY = 1.02f
+                                        alpha = 0.96f
                                     } else {
                                         translationY = 0f
                                         scaleX = 1f
                                         scaleY = 1f
+                                        alpha = 1f
                                     }
                                 }
                                 .testTag("admin_fixture_card_$fixtureId"),
-                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 10.dp else 4.dp),
+                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 12.dp else 4.dp),
+                            border = if (isDragging) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
@@ -2875,26 +2937,27 @@ fun AdminFixturePublisherTab(
                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
-                                // Compact Top Meta Row: Drag Handle, Status, League, Delete
+                                // Compact Top Meta Row: Drag Handle, Up/Down Arrows, Status, League, Delete
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(
+                                        modifier = Modifier.weight(1f),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
                                         if (!isEditBlocked) {
                                             Box(
                                                 modifier = Modifier
                                                     .height(48.dp)
-                                                    .widthIn(min = 68.dp)
+                                                    .widthIn(min = 66.dp)
                                                     .background(
-                                                        if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                                        if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
                                                         RoundedCornerShape(10.dp)
                                                     )
-                                                    .padding(horizontal = 8.dp)
+                                                    .padding(horizontal = 7.dp)
                                                     .onGloballyPositioned { coords ->
                                                         if (!isDragging && coords.isAttached) {
                                                             handleCoordsByFixtureId[fixtureId] = coords
@@ -2918,6 +2981,37 @@ fun AdminFixturePublisherTab(
                                                         fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
                                                         color = if (isDragging) Color.White else MaterialTheme.colorScheme.primary
+                                                    )
+                                                }
+                                            }
+
+                                            if (localOrder.size > 1) {
+                                                IconButton(
+                                                    onClick = { moveFixtureStep(fixtureId, -1) },
+                                                    enabled = index > 0 && draggedFixtureId == null,
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .testTag("fixture_move_up_$fixtureId")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.KeyboardArrowUp,
+                                                        contentDescription = "Move Match Up",
+                                                        tint = if (index > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                                        modifier = Modifier.size(20.dp)
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { moveFixtureStep(fixtureId, 1) },
+                                                    enabled = index < localOrder.lastIndex && draggedFixtureId == null,
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .testTag("fixture_move_down_$fixtureId")
+                                                ) {
+                                                    Icon(
+                                                        Icons.Default.KeyboardArrowDown,
+                                                        contentDescription = "Move Match Down",
+                                                        tint = if (index < localOrder.lastIndex) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
+                                                        modifier = Modifier.size(20.dp)
                                                     )
                                                 }
                                             }
@@ -2961,25 +3055,27 @@ fun AdminFixturePublisherTab(
                                                     isFixturesPosted -> "POSTED"
                                                     else -> "EDITABLE"
                                                 },
-                                                fontSize = 9.sp,
+                                                fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
+                                                maxLines = 1,
                                                 color = if (isMatchweekLocked) MaterialTheme.colorScheme.onErrorContainer else Color.White,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                             )
                                         }
 
                                         Surface(
                                             color = MaterialTheme.colorScheme.primaryContainer,
-                                            shape = RoundedCornerShape(6.dp)
+                                            shape = RoundedCornerShape(6.dp),
+                                            modifier = Modifier.weight(1f, fill = false)
                                         ) {
                                             Text(
                                                 text = itemLeague.uppercase(),
-                                                fontSize = 9.sp,
+                                                fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                             )
                                         }
                                     }

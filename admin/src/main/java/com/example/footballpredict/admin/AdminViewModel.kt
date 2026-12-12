@@ -288,8 +288,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 AdminSettings.setFixturesPosted(false, targetGameNumber)
                 AdminSettings.bumpBatchId(targetGameNumber)
                 _publishedFixtures.value = entities.map { it.toFixtureMap() }
-                dao.deleteFixturesForMatchweek(targetGameNumber)
-                dao.insertFixtures(entities)
+                dao.replaceFixturesForMatchweek(targetGameNumber, entities)
                 if (localWriteGeneration == gen) {
                     localWriteGeneration = 0L
                 }
@@ -355,17 +354,15 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         AdminSettings.bumpBatchId(mw)
         viewModelScope.launch {
             fixtureMutex.withLock {
+                if (localWriteGeneration != gen) return@withLock
                 val entities = normalized.mapIndexed { idx, f ->
                     AdminFixtureEntity.fromFixtureMap(mw, idx, f)
                 }
-                dao.deleteFixturesForMatchweek(mw)
-                if (entities.isNotEmpty()) {
-                    dao.insertFixtures(entities)
-                }
-                kotlinx.coroutines.delay(250)
-                if (localWriteGeneration == gen) {
-                    localWriteGeneration = 0L
-                }
+                dao.replaceFixturesForMatchweek(mw, entities)
+            }
+            kotlinx.coroutines.delay(150)
+            if (localWriteGeneration == gen) {
+                localWriteGeneration = 0L
             }
         }
     }
@@ -393,10 +390,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val entities = normalized.mapIndexed { idx, f ->
                         AdminFixtureEntity.fromFixtureMap(mw, idx, f)
                     }
-                    dao.deleteFixturesForMatchweek(mw)
-                    if (entities.isNotEmpty()) {
-                        dao.insertFixtures(entities)
-                    }
+                    dao.replaceFixturesForMatchweek(mw, entities)
                     kotlinx.coroutines.delay(150)
                     if (localWriteGeneration == gen) {
                         localWriteGeneration = 0L
