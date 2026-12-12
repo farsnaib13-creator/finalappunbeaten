@@ -570,6 +570,15 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     } else {
                         AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
                     }
+                    val firstKickoff = allCombined.map { it.kickoffTimestamp }.filter { it > 0L }.minOrNull()
+                    if (firstKickoff != null) {
+                        com.example.footballpredict.util.AllPicksReminderScheduler.scheduleOrTrigger(
+                            context = getApplication(),
+                            matchweek = matchweek,
+                            firstKickoffMillis = firstKickoff,
+                            isAllPicksLocked = AppSettings.isAdminLocked.value
+                        )
+                    }
                     val loadedMsg = "Loaded all ${allCombined.size} matches for Game #$matchweek!"
                     _predictionError.value = loadedMsg
                     _scanProgressText.value = loadedMsg

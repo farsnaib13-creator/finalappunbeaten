@@ -37,9 +37,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         AdminSettings.init(application)
     }
 
-    val registeredUsers: StateFlow<List<AdminUserEntity>> = dao.getAllUsers()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val selectedMatchweek: StateFlow<Int> = AdminSettings.selectedMatchweek
     val currentBatchId: StateFlow<String> = AdminSettings.currentBatchId
     val isMatchweekLocked: StateFlow<Boolean> = AdminSettings.isMatchweekLocked
@@ -58,18 +55,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { mw -> dao.getPredictionsForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val topupLicensesAdded: StateFlow<Int> = dao.getTotalTopupLicenses()
-        .map { it ?: 0 }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    val totalLicenseCapacity: StateFlow<Int> = topupLicensesAdded
-        .map { it }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
-    val remainingLicenses: StateFlow<Int> = combine(totalLicenseCapacity, registeredUsers) { total, users ->
-        (total - users.size).coerceAtLeast(0)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-
     val currentMatchResults: StateFlow<List<AdminMatchResultEntity>> = selectedMatchweek
         .flatMapLatest { mw -> dao.getMatchResultsForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -79,6 +64,17 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     val thirdPrize: StateFlow<String> = AdminSettings.thirdPrize
     val fourthPrize: StateFlow<String> = AdminSettings.fourthPrize
     val fifthPrize: StateFlow<String> = AdminSettings.fifthPrize
+    val entryFee: StateFlow<String> = AdminSettings.entryFee
+
+    fun setEntryFee(fee: String) {
+        val clean = fee.filter { it.isDigit() }
+        AdminSettings.setEntryFee(clean, selectedMatchweek.value)
+        _statusMessage.value = if (clean.isBlank() || clean == "0") {
+            "Entry fee cleared for Game #${selectedMatchweek.value}."
+        } else {
+            "Entry fee set to $clean Nfk for Game #${selectedMatchweek.value}."
+        }
+    }
 
     fun setPrizes(
         first: String,
@@ -100,12 +96,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     fun clearDuplicateWarning() {
         _duplicateWarningMessage.value = null
     }
-
-    private val _lastScannedUser = MutableStateFlow<AdminUserEntity?>(null)
-    val lastScannedUser: StateFlow<AdminUserEntity?> = _lastScannedUser.asStateFlow()
-
-    private val _activationQrBitmap = MutableStateFlow<Bitmap?>(null)
-    val activationQrBitmap: StateFlow<Bitmap?> = _activationQrBitmap.asStateFlow()
 
     private val _resultsQrBitmap = MutableStateFlow<Bitmap?>(null)
     val resultsQrBitmap: StateFlow<Bitmap?> = _resultsQrBitmap.asStateFlow()
@@ -679,6 +669,62 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun deletePrediction(prediction: AdminPredictionEntity) {
+        viewModelScope.launch {
+            predictionsMutex.withLock {
+                val mw = prediction.matchweek
+                if (AdminSettings.isMatchweekLockedFor(mw)) {
+                    _statusMessage.value = "Game #$mw is locked. Predictions cannot be deleted after locking."
+                    return@withLock
+                }
+                dao.deletePredictionById(prediction.id)
+                val remainingSameBase = dao.getPredictionsForMatchweek(mw).first()
+                    .filter { it.baseUsername.equals(prediction.baseUsername, ignoreCase = true) }
+                if (remainingSameBase.size <= 1 && prediction.baseUsername.isNotBlank()) {
+                    dao.clearDuplicateBaseUsername(mw, prediction.baseUsername)
+                }
+                exportDataToRootDirectory()
+                val appCtx = getApplication<Application>()
+                viewModelScope.launch(Dispatchers.IO) {
+                    PredictionBackupManager.createBackup(
+                        appCtx,
+                        dao,
+                        mw,
+                        isAutoBackup = true,
+                        reasonTag = "deleted_pick"
+                    )
+                }
+                _statusMessage.value = "Deleted prediction for '@${prediction.username}' (Game #$mw)."
+            }
+        }
+    }
+
+    fun togglePredictionPaid(prediction: AdminPredictionEntity) {
+        viewModelScope.launch {
+            predictionsMutex.withLock {
+                val newPaid = !prediction.isPaid
+                val paidAt = if (newPaid) System.currentTimeMillis() else 0L
+                dao.updatePredictionPaymentStatus(prediction.id, newPaid, paidAt)
+                val appCtx = getApplication<Application>()
+                val mw = prediction.matchweek
+                viewModelScope.launch(Dispatchers.IO) {
+                    PredictionBackupManager.createBackup(
+                        appCtx,
+                        dao,
+                        mw,
+                        isAutoBackup = true,
+                        reasonTag = "payment_update"
+                    )
+                }
+                _statusMessage.value = if (newPaid) {
+                    "Marked @${prediction.username} as PAID."
+                } else {
+                    "Marked @${prediction.username} as UNPAID."
+                }
+            }
+        }
+    }
+
     fun parseAndSaveSmsPrediction(
         rawText: String,
         onComplete: (Boolean, String) -> Unit
@@ -934,11 +980,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             }
             onCalculated()
         }
-    }
-
-    fun dismissActivationDialog() {
-        _activationQrBitmap.value = null
-        _lastScannedUser.value = null
     }
 
     fun dismissResultsDialog() {

@@ -12,5 +12,7 @@ data class AdminPredictionEntity(
     val predictionsJson: String,
     val submittedAtTimestamp: Long = System.currentTimeMillis(),
     val baseUsername: String = username,
-    val isDuplicateUsername: Boolean = false
+    val isDuplicateUsername: Boolean = false,
+    val isPaid: Boolean = false,
+    val paidAtTimestamp: Long = 0L
 )

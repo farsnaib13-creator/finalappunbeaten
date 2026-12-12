@@ -14,7 +14,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
+import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -33,57 +33,6 @@ import com.example.footballpredict.util.WifiDirectDevicePeer
 import com.example.footballpredict.util.WifiDirectTransferHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-
-@Composable
-fun WifiTransferScreen(
-    onDataReceived: (String) -> Unit
-) {
-    val context = LocalContext.current
-    val listeningInit = AppStrings.format("wifi_listening_port", WifiDirectTransferHelper.DEFAULT_PORT)
-    val receivedMsg = AppStrings.get("wifi_received_stream")
-    var serverStatus by remember(listeningInit) { mutableStateOf(listeningInit) }
-    val localIp = remember { WifiDirectTransferHelper.getLocalIpAddress() }
-
-    LaunchedEffect(Unit) {
-        val unregisterNsd = WifiDirectTransferHelper.registerNsdService(context, "Unbeaten-User")
-        try {
-            WifiDirectTransferHelper.startServer(WifiDirectTransferHelper.DEFAULT_PORT) { rawData ->
-                serverStatus = receivedMsg
-                onDataReceived(rawData)
-            }
-        } finally {
-            unregisterNsd()
-        }
-    }
-
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color(0xFF0F172A))
-            .padding(20.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        Spacer(modifier = Modifier.height(20.dp))
-        Icon(Icons.Default.Wifi, contentDescription = AppStrings.get("wifi_direct"), tint = Color(0xFF38BDF8), modifier = Modifier.size(56.dp))
-        Text(AppStrings.get("wifi_screen_title"), fontWeight = FontWeight.Bold, fontSize = 20.sp, color = Color.White)
-        Text(AppStrings.get("wifi_screen_desc"), fontSize = 12.sp, color = Color.Gray, textAlign = TextAlign.Center)
-
-        Spacer(modifier = Modifier.height(10.dp))
-
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(16.dp),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-        ) {
-            Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(AppStrings.get("wifi_local_receiver_info"), fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color(0xFF38BDF8))
-                Text(AppStrings.format("wifi_your_ip_port", localIp, WifiDirectTransferHelper.DEFAULT_PORT), fontSize = 13.sp, color = Color.White)
-                Text(AppStrings.format("wifi_status_prefix", serverStatus), fontSize = 11.sp, color = Color(0xFF00C853))
-            }
-        }
-    }
-}
 
 @Composable
 fun WifiDirectSendPanel(
@@ -290,7 +239,7 @@ fun WifiDirectSendPanel(
                 Spacer(modifier = Modifier.width(8.dp))
                 Text(AppStrings.get("wifi_preparing_payload"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
             } else {
-                Icon(Icons.Default.Send, contentDescription = AppStrings.get("wifi_send_btn"), modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = AppStrings.get("wifi_send_btn"), modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(AppStrings.get("wifi_send_btn"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
             }

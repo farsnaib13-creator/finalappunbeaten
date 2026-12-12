@@ -1,6 +1,7 @@
 package com.example.footballpredict.ui.settings
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -16,31 +17,39 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.LightMode
+import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.SettingsBrightness
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.footballpredict.R
 import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.data.settings.AppStrings
+import com.example.footballpredict.ui.theme.AppThemeStyle
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen() {
     val currentThemeMode by AppSettings.themeMode.collectAsState()
+    val currentThemeStyleId by AppSettings.themeStyle.collectAsState()
+    val currentThemeStyle = remember(currentThemeStyleId) { AppThemeStyle.fromId(currentThemeStyleId) }
     val currentLanguage by AppSettings.language.collectAsState()
     val languages = listOf("English", "Tigrinya", "Arabic")
     val themes = listOf("Dark", "Light", "System")
 
     var isThemeExpanded by remember { mutableStateOf(false) }
     var isLanguageExpanded by remember { mutableStateOf(false) }
-    var isRulesExpanded by remember { mutableStateOf(true) }
+    var isRulesExpanded by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -79,9 +88,11 @@ fun SettingsScreen() {
             }
         }
 
-        // Section 1: App Theme Selection Card
+        // Section 1: App Theme & Color Palette Selection Card
         Card(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_theme_section"),
             shape = RoundedCornerShape(20.dp),
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
         ) {
@@ -89,26 +100,35 @@ fun SettingsScreen() {
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { isThemeExpanded = !isThemeExpanded },
+                        .heightIn(min = 48.dp)
+                        .clickable { isThemeExpanded = !isThemeExpanded }
+                        .testTag("settings_theme_toggle"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Icon(Icons.Default.DarkMode, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                        Icon(Icons.Default.Palette, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                         Text(AppStrings.get("app_theme"), fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurface)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        val displayTheme = when(currentThemeMode) {
+                        val displayMode = when (currentThemeMode) {
                             "Dark" -> AppStrings.get("dark_mode")
                             "Light" -> AppStrings.get("light_mode")
                             else -> AppStrings.get("system_default")
                         }
-                        Text(displayTheme, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "${currentThemeStyle.displayName} • $displayMode",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.primary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Spacer(modifier = Modifier.width(4.dp))
                         Icon(
                             imageVector = if (isThemeExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -121,36 +141,100 @@ fun SettingsScreen() {
                 AnimatedVisibility(visible = isThemeExpanded) {
                     Column(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                        themes.forEach { mode ->
-                            val isSelected = currentThemeMode == mode
-                            Surface(
-                                color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        AppSettings.setThemeMode(mode)
-                                        isThemeExpanded = false
-                                    }
-                            ) {
-                                Row(
+
+                        // Dark / Light / System selector row
+                        Text(
+                            text = "Appearance Mode",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            themes.forEach { mode ->
+                                val isSelected = currentThemeMode == mode
+                                val icon = when (mode) {
+                                    "Dark" -> Icons.Default.DarkMode
+                                    "Light" -> Icons.Default.LightMode
+                                    else -> Icons.Default.SettingsBrightness
+                                }
+                                val label = when (mode) {
+                                    "Dark" -> "Dark"
+                                    "Light" -> "Light"
+                                    else -> "System"
+                                }
+                                Surface(
+                                    onClick = { AppSettings.setThemeMode(mode) },
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = if (isSelected) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                                        .weight(1f)
+                                        .heightIn(min = 48.dp)
+                                        .testTag("theme_mode_$mode")
                                 ) {
-                                    val label = when(mode) {
-                                        "Dark" -> "🌙 " + AppStrings.get("dark_mode")
-                                        "Light" -> "☀️ " + AppStrings.get("light_mode")
-                                        else -> "⚙️ " + AppStrings.get("system_default")
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 6.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(icon, contentDescription = label, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = label,
+                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                            fontSize = 12.sp,
+                                            maxLines = 1
+                                        )
                                     }
-                                    Text(label, fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurface)
-                                    if (isSelected) {
-                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                                }
+                            }
+                        }
+
+                        // Color Theme Gallery showing Dark & Light versions side-by-side
+                        Text(
+                            text = "Color Themes (Tap Dark or Light preview)",
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AppThemeStyle.entries.chunked(2).forEach { rowStyles ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    rowStyles.forEach { style ->
+                                        ThemeStylePreviewCard(
+                                            style = style,
+                                            isSelectedStyle = currentThemeStyle == style,
+                                            currentThemeMode = currentThemeMode,
+                                            onSelectStyleOnly = { AppSettings.setThemeStyle(style.id) },
+                                            onSelectDark = {
+                                                AppSettings.setThemeStyle(style.id)
+                                                AppSettings.setThemeMode("Dark")
+                                            },
+                                            onSelectLight = {
+                                                AppSettings.setThemeStyle(style.id)
+                                                AppSettings.setThemeMode("Light")
+                                            },
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                    }
+                                    if (rowStyles.size == 1) {
+                                        Spacer(modifier = Modifier.weight(1f))
                                     }
                                 }
                             }
@@ -175,7 +259,9 @@ fun SettingsScreen() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { isLanguageExpanded = !isLanguageExpanded },
+                        .heightIn(min = 48.dp)
+                        .clickable { isLanguageExpanded = !isLanguageExpanded }
+                        .testTag("settings_language_toggle"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -252,7 +338,9 @@ fun SettingsScreen() {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { isRulesExpanded = !isRulesExpanded },
+                        .heightIn(min = 48.dp)
+                        .clickable { isRulesExpanded = !isRulesExpanded }
+                        .testTag("settings_rules_toggle"),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -403,7 +491,7 @@ fun RuleCard(
                 modifier = Modifier.size(24.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text(stepNumber, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
+                    Text(stepNumber, fontWeight = FontWeight.Bold, fontSize = 11.sp, color = MaterialTheme.colorScheme.onPrimary)
                 }
             }
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -442,6 +530,172 @@ fun ScoreRuleItem(
         Column {
             Text(title, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurface)
             Text(detail, fontSize = 10.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun ThemeStylePreviewCard(
+    style: AppThemeStyle,
+    isSelectedStyle: Boolean,
+    currentThemeMode: String,
+    onSelectStyleOnly: () -> Unit,
+    onSelectDark: () -> Unit,
+    onSelectLight: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isDarkActive = isSelectedStyle && currentThemeMode == "Dark"
+    val isLightActive = isSelectedStyle && currentThemeMode == "Light"
+
+    Surface(
+        onClick = onSelectStyleOnly,
+        shape = RoundedCornerShape(16.dp),
+        color = if (isSelectedStyle) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        border = BorderStroke(
+            width = if (isSelectedStyle) 2.dp else 1.dp,
+            color = if (isSelectedStyle) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier.testTag("theme_style_card_${style.id}")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            // Theme Title + Active Check
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = style.displayName,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = style.tagline,
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (isSelectedStyle) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primary,
+                        shape = CircleShape,
+                        modifier = Modifier.size(20.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = "Selected theme",
+                                tint = MaterialTheme.colorScheme.onPrimary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Side-by-side Dark & Light live previews of this theme
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                ThemeVariantMiniTile(
+                    label = "Dark",
+                    scheme = style.darkScheme,
+                    isActiveVariant = isDarkActive,
+                    onClick = onSelectDark,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("theme_preview_dark_${style.id}")
+                )
+                ThemeVariantMiniTile(
+                    label = "Light",
+                    scheme = style.lightScheme,
+                    isActiveVariant = isLightActive,
+                    onClick = onSelectLight,
+                    modifier = Modifier
+                        .weight(1f)
+                        .testTag("theme_preview_light_${style.id}")
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThemeVariantMiniTile(
+    label: String,
+    scheme: ColorScheme,
+    isActiveVariant: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(10.dp),
+        color = scheme.background,
+        border = BorderStroke(
+            width = if (isActiveVariant) 2.dp else 1.dp,
+            color = if (isActiveVariant) scheme.primary else scheme.outlineVariant
+        ),
+        modifier = modifier.heightIn(min = 56.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Mini card surface showing crisp readable text + accent dot
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(scheme.surface)
+                    .padding(horizontal = 5.dp, vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Aa",
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onSurface
+                )
+                Box(
+                    modifier = Modifier
+                        .size(10.dp)
+                        .clip(CircleShape)
+                        .background(scheme.primary)
+                )
+            }
+            // Mini primary button preview showing high-contrast onPrimary text
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(scheme.primary)
+                    .padding(vertical = 3.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = label,
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = scheme.onPrimary,
+                    maxLines = 1
+                )
+            }
         }
     }
 }

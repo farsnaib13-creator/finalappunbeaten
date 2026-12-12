@@ -155,6 +155,8 @@ object PredictionBackupManager {
                     put("predictionsJson", p.predictionsJson)
                     put("submittedAtTimestamp", p.submittedAtTimestamp)
                     put("isDuplicateUsername", p.isDuplicateUsername)
+                    put("isPaid", p.isPaid)
+                    put("paidAtTimestamp", p.paidAtTimestamp)
                 })
             }
 
@@ -195,6 +197,7 @@ object PredictionBackupManager {
                     put("fourth", AdminSettings.fourthPrize.value)
                     put("fifth", AdminSettings.fifthPrize.value)
                 })
+                put("entryFee", AdminSettings.entryFee.value)
                 put("fixtures", fixturesArr)
                 put("predictions", predsArr)
                 put("results", resultsArr)
@@ -700,6 +703,8 @@ object PredictionBackupManager {
                 val deviceId = pObj.optString("deviceId", "restored_dev_$i").ifBlank { "restored_dev_$i" }
                 val baseUsername = pObj.optString("baseUsername", username.substringBefore(" (").trim()).ifBlank { username }
                 val isDup = pObj.optBoolean("isDuplicateUsername", false)
+                val isPaid = pObj.optBoolean("isPaid", false)
+                val paidAt = pObj.optLong("paidAtTimestamp", 0L)
                 val submittedAt = pObj.optLong("submittedAtTimestamp", System.currentTimeMillis())
 
                 val rawPredsArr: JSONArray = when {
@@ -734,7 +739,9 @@ object PredictionBackupManager {
                         predictionsJson = remappedArr.toString(),
                         submittedAtTimestamp = submittedAt,
                         baseUsername = baseUsername,
-                        isDuplicateUsername = isDup
+                        isDuplicateUsername = isDup,
+                        isPaid = isPaid,
+                        paidAtTimestamp = paidAt
                     )
                 )
                 restoredCount++
@@ -777,6 +784,11 @@ object PredictionBackupManager {
                 if (listOf(p1, p2, p3, p4, p5).any { it.isNotBlank() }) {
                     AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw)
                 }
+            }
+
+            val savedEntryFee = json.optString("entryFee", "")
+            if (savedEntryFee.isNotBlank()) {
+                AdminSettings.setEntryFee(savedEntryFee, targetMw)
             }
 
             if (json.optBoolean("isFixturesPosted", false)) {

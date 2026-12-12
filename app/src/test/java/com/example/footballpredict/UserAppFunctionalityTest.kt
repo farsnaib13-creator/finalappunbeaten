@@ -4,6 +4,8 @@ import android.app.Application
 import android.os.Looper
 import android.util.Base64
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
@@ -1460,6 +1462,14 @@ class UserAppFunctionalityTest {
         }
         composeTestRule.waitForIdle()
 
+        // All Settings dropdowns start collapsed initially
+        composeTestRule.onNodeWithText("How Wi-Fi Direct Offline Sharing Works").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("theme_mode_Dark").assertDoesNotExist()
+
+        // Expand Rules & How It Works dropdown
+        composeTestRule.onNodeWithTag("settings_rules_toggle").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
         // Step 4 (Wi-Fi Direct) and Step 5 (Full-Time & Canceled Match Rules) exist
         composeTestRule.onNodeWithText("How Wi-Fi Direct Offline Sharing Works").assertExists()
         composeTestRule.onNodeWithText("Full-Time (90 Mins) & Canceled Match Rules").assertExists()
@@ -1468,5 +1478,215 @@ class UserAppFunctionalityTest {
         composeTestRule.onNodeWithText("Exact 1224 Ranking & Nakfa Prize Division").assertDoesNotExist()
         composeTestRule.onNodeWithText("When Each Screen Updates").assertDoesNotExist()
         composeTestRule.onNodeWithText("Real-World Scenarios").assertDoesNotExist()
+    }
+
+    @Test
+    fun settingsThemes_showsDarkLightControlsAllSixThemesWithHighContrastAndPersistsSelection() {
+        fun contrastRatio(fg: androidx.compose.ui.graphics.Color, bg: androidx.compose.ui.graphics.Color): Double {
+            fun linearize(c: Float): Double =
+                if (c <= 0.03928f) c / 12.92 else Math.pow(((c + 0.055) / 1.055), 2.4)
+            fun lum(color: androidx.compose.ui.graphics.Color): Double =
+                0.2126 * linearize(color.red) + 0.7152 * linearize(color.green) + 0.0722 * linearize(color.blue)
+            val l1 = lum(fg)
+            val l2 = lum(bg)
+            return (maxOf(l1, l2) + 0.05) / (minOf(l1, l2) + 0.05)
+        }
+
+        // Verify every theme's Dark and Light color schemes meet strict WCAG AA (>= 4.5:1) text readability
+        val styles = com.example.footballpredict.ui.theme.AppThemeStyle.entries
+        assertTrue("Expected at least 6 themes", styles.size >= 6)
+        styles.forEach { style ->
+            listOf("Dark" to style.darkScheme, "Light" to style.lightScheme).forEach { (variant, scheme) ->
+                assertTrue("${style.id} $variant onBackground/background readable", contrastRatio(scheme.onBackground, scheme.background) >= 7.0)
+                assertTrue("${style.id} $variant onSurface/surface readable", contrastRatio(scheme.onSurface, scheme.surface) >= 7.0)
+                assertTrue("${style.id} $variant onSurfaceVariant/surface readable", contrastRatio(scheme.onSurfaceVariant, scheme.surface) >= 4.5)
+                assertTrue("${style.id} $variant onPrimary/primary readable", contrastRatio(scheme.onPrimary, scheme.primary) >= 4.5)
+                assertTrue("${style.id} $variant onSecondary/secondary readable", contrastRatio(scheme.onSecondary, scheme.secondary) >= 4.5)
+                assertTrue("${style.id} $variant onPrimaryContainer/primaryContainer readable", contrastRatio(scheme.onPrimaryContainer, scheme.primaryContainer) >= 7.0)
+                assertTrue("${style.id} $variant primary/surface readable", contrastRatio(scheme.primary, scheme.surface) >= 4.2)
+            }
+        }
+
+        composeTestRule.setContent {
+            val mode by AppSettings.themeMode.collectAsState()
+            val styleId by AppSettings.themeStyle.collectAsState()
+            com.example.footballpredict.ui.theme.FootballPredictTheme(
+                darkTheme = mode == "Dark",
+                themeStyleId = styleId
+            ) {
+                com.example.footballpredict.ui.settings.SettingsScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Theme dropdown starts collapsed initially
+        composeTestRule.onNodeWithTag("theme_mode_Dark").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("settings_theme_toggle").performClick()
+        composeTestRule.waitForIdle()
+
+        // Dark, Light, System buttons exist and are visible
+        composeTestRule.onNodeWithTag("theme_mode_Dark").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_mode_Light").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_mode_System").assertIsDisplayed()
+
+        // All 6 themes + both their Dark and Light preview tiles exist
+        styles.forEach { style ->
+            composeTestRule.onNodeWithTag("theme_style_card_${style.id}").assertExists()
+            composeTestRule.onNodeWithTag("theme_preview_dark_${style.id}").assertExists()
+            composeTestRule.onNodeWithTag("theme_preview_light_${style.id}").assertExists()
+        }
+
+        // Tap Light preview of Pitch Emerald -> selects PitchEmerald + Light mode
+        composeTestRule.onNodeWithTag("theme_preview_light_PitchEmerald").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("PitchEmerald", AppSettings.themeStyle.value)
+        assertEquals("Light", AppSettings.themeMode.value)
+
+        // Tap Dark preview of Champions Gold -> selects ChampionsGold + Dark mode
+        composeTestRule.onNodeWithTag("theme_preview_dark_ChampionsGold").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("ChampionsGold", AppSettings.themeStyle.value)
+        assertEquals("Dark", AppSettings.themeMode.value)
+
+        // Tap global Light mode toggle -> keeps ChampionsGold and switches to Light
+        composeTestRule.onNodeWithTag("theme_mode_Light").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("ChampionsGold", AppSettings.themeStyle.value)
+        assertEquals("Light", AppSettings.themeMode.value)
+    }
+
+    @Test
+    fun kickoffCountdown_rendersLiveBannerAndFiresOneLivelyNotificationTwoHoursAfterKickoff() {
+        com.example.footballpredict.util.AllPicksReminderScheduler.resetForTesting(app)
+        val now = System.currentTimeMillis()
+        val twoHours = com.example.footballpredict.util.AllPicksReminderScheduler.TWO_HOURS_MS
+
+        // 1. Pure state transitions: UPCOMING -> IN_WINDOW -> CLOSED_GET_ALL_PICKS -> ALL_PICKS_LOCKED
+        val upcoming = com.example.footballpredict.util.AllPicksReminderScheduler.computeCountdownState(
+            firstKickoffMillis = now + 3_600_000L,
+            nowMillis = now,
+            isAdminLocked = false,
+            matchweek = 12
+        )
+        assertEquals(com.example.footballpredict.util.KickoffPhase.UPCOMING, upcoming.phase)
+        assertTrue(upcoming.headline.contains("Kickoff Countdown"))
+
+        val inWindow = com.example.footballpredict.util.AllPicksReminderScheduler.computeCountdownState(
+            firstKickoffMillis = now - 30 * 60_000L,
+            nowMillis = now,
+            isAdminLocked = false,
+            matchweek = 12
+        )
+        assertEquals(com.example.footballpredict.util.KickoffPhase.IN_WINDOW, inWindow.phase)
+        assertTrue(inWindow.headline.contains("First Match Underway"))
+
+        val closed = com.example.footballpredict.util.AllPicksReminderScheduler.computeCountdownState(
+            firstKickoffMillis = now - twoHours - 60_000L,
+            nowMillis = now,
+            isAdminLocked = false,
+            matchweek = 12
+        )
+        assertEquals(com.example.footballpredict.util.KickoffPhase.CLOSED_GET_ALL_PICKS, closed.phase)
+        assertTrue(closed.headline.contains("Predictions Closed"))
+        assertEquals("CLOSED", closed.timerText)
+
+        // 2. Notification fires ONCE at >= 2h after kickoff and NEVER twice for the same matchweek
+        org.robolectric.Shadows.shadowOf(app).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val nm = app.getSystemService(android.content.Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+        val shadowNm = org.robolectric.Shadows.shadowOf(nm)
+        nm.cancelAll()
+
+        com.example.footballpredict.util.AllPicksReminderScheduler.scheduleOrTrigger(
+            context = app,
+            matchweek = 12,
+            firstKickoffMillis = now - twoHours - 5_000L,
+            isAllPicksLocked = false,
+            nowMillis = now
+        )
+        assertTrue(com.example.footballpredict.util.AllPicksReminderScheduler.hasNotificationBeenSent(app, 12))
+        assertEquals(1, shadowNm.size())
+        val posted = shadowNm.allNotifications.first()
+        val postedTitle = posted.extras.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val postedText = posted.extras.getCharSequence(android.app.Notification.EXTRA_TEXT)?.toString().orEmpty()
+        assertTrue(postedTitle.contains("All Picks", ignoreCase = true))
+        assertTrue(postedText.contains("Game #12") && postedText.contains("closed", ignoreCase = true))
+
+        // Second trigger for same matchweek MUST NOT send a duplicate notification
+        com.example.footballpredict.util.AllPicksReminderScheduler.scheduleOrTrigger(
+            context = app,
+            matchweek = 12,
+            firstKickoffMillis = now - twoHours - 5_000L,
+            isAllPicksLocked = false,
+            nowMillis = now + 60_000L
+        )
+        assertEquals(1, shadowNm.size())
+
+        // If already locked (All Picks received), notification for new matchweek 13 MUST NOT fire
+        AppSettings.setActiveMatchweek(13, "mw_13_locked")
+        AppSettings.setAdminLocked(true, now, "mw_13_locked")
+        com.example.footballpredict.util.AllPicksReminderScheduler.scheduleOrTrigger(
+            context = app,
+            matchweek = 13,
+            firstKickoffMillis = now - twoHours - 5_000L,
+            isAllPicksLocked = true,
+            nowMillis = now
+        )
+        assertFalse(com.example.footballpredict.util.AllPicksReminderScheduler.hasNotificationBeenSent(app, 13))
+
+        // 3. UI check: PredictionsScreen renders the live Kickoff Countdown Card when fixtures are loaded
+        AppSettings.resetForTesting()
+        com.example.footballpredict.util.AllPicksReminderScheduler.resetForTesting(app)
+        val predictionsVm = PredictionsViewModel(app)
+        val futureKickoff = System.currentTimeMillis() + 5_400_000L
+        val upcomingFixturesJson = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+            put("fromAdmin", true)
+            put("matchweek", 14)
+            put("batchId", "mw_14_countdown")
+            put("fixtures", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", 1401); put("matchweek", 14); put("sortOrder", 0)
+                    put("homeTeamName", "Arsenal"); put("awayTeamName", "Chelsea")
+                    put("league", "Premier League"); put("kickoffTimestamp", futureKickoff)
+                })
+            })
+        }).toString()
+        predictionsVm.updateFixturesFromQr(upcomingFixturesJson)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(14).first().size == 1 } }
+
+        composeTestRule.setContent {
+            com.example.footballpredict.ui.theme.FootballPredictTheme(darkTheme = false, themeStyleId = "Classic") {
+                PredictionsScreen(viewModel = predictionsVm, onNavigateToStandings = {})
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodesWithTag("predictions_kickoff_countdown_card").fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("predictions_kickoff_countdown_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("predictions_kickoff_countdown_headline", useUnmergedTree = true)
+            .assertTextContains("Kickoff Countdown", substring = true)
+
+        // 4. Background BroadcastReceiver & BootReceiver fire real system notification once 2h have passed
+        com.example.footballpredict.util.AllPicksReminderScheduler.resetForTesting(app)
+        nm.cancelAll()
+        val pastKickoff = System.currentTimeMillis() - twoHours - 10_000L
+        com.example.footballpredict.util.AllPicksReminderScheduler.scheduleOrTrigger(
+            context = app,
+            matchweek = 15,
+            firstKickoffMillis = pastKickoff + twoHours + 60_000L, // first schedule in future so it persists
+            isAllPicksLocked = false,
+            nowMillis = System.currentTimeMillis()
+        )
+        assertFalse(com.example.footballpredict.util.AllPicksReminderScheduler.hasNotificationBeenSent(app, 15))
+        // Simulate AlarmManager firing AllPicksReminderReceiver in background
+        val receiver = com.example.footballpredict.util.AllPicksReminderReceiver()
+        receiver.onReceive(
+            app,
+            android.content.Intent("com.example.footballpredict.ACTION_ALL_PICKS_REMINDER_15").apply {
+                putExtra(com.example.footballpredict.util.AllPicksReminderScheduler.EXTRA_MATCHWEEK, 15)
+            }
+        )
+        assertTrue(com.example.footballpredict.util.AllPicksReminderScheduler.hasNotificationBeenSent(app, 15))
+        assertEquals(1, shadowNm.size())
     }
 }

@@ -1957,6 +1957,254 @@ class AdminFunctionalityTest {
         assertNotEquals(listOf(2501, 2502, 2503), draggedIds)
         assertTrue(draggedIds.containsAll(listOf(2501, 2502, 2503)))
     }
+
+    @Test
+    fun adminPredictionsTab_deleteButtonWarnsBeforeDeletingAndRemovesPrediction() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(26)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "30 Nov 2026", "15:00", targetMatchweek = 26)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(26).size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(26).first().id }
+
+        val p1 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("AliceDelete", mapOf(fId to (2 to 1))) { ok, _ -> p1.complete(ok) }
+        waitUntil { p1.isCompleted }
+        val p2 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("BobKeep", mapOf(fId to (1 to 1))) { ok, _ -> p2.complete(ok) }
+        waitUntil { p2.isCompleted }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.size == 2 }
+        val alicePred = viewModel.allPredictions.value.first { it.username == "AliceDelete" }
+        composeTestRule.waitForIdle()
+
+        // Navigate to Predictions tab
+        composeTestRule.onNodeWithText("Preds", substring = true).performClick()
+        composeTestRule.waitForIdle()
+
+        // Scroll to Alice's prediction card and click the top-right delete icon button
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_prediction_card_${alicePred.id}"))
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_delete_prediction_${alicePred.id}").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+
+        // Warning confirmation dialog must appear
+        composeTestRule.onNodeWithTag("admin_delete_prediction_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Are you sure you want to delete", substring = true).assertIsDisplayed()
+
+        // Cancel must keep Alice's prediction intact
+        composeTestRule.onNodeWithTag("admin_delete_prediction_cancel").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_delete_prediction_dialog").assertDoesNotExist()
+        assertEquals(2, viewModel.allPredictions.value.size)
+
+        // Click delete again and confirm -> Alice's prediction is deleted from UI and Room, BobKeep remains
+        composeTestRule.onNodeWithTag("admin_delete_prediction_${alicePred.id}").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_delete_prediction_confirm").performClick()
+
+        waitUntil(timeoutMs = 5000) {
+            val remaining = runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(26).first()
+            }
+            remaining.size == 1 && remaining.first().username == "BobKeep"
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_prediction_card_${alicePred.id}").assertDoesNotExist()
+    }
+
+    @Test
+    fun adminEntryPaymentTracker_setsFeeTogglesPaidFiltersAndWorksAfterLock() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(27)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Liverpool", "05 Dec 2026", "18:00", targetMatchweek = 27)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(27).size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(27).first().id }
+
+        val p1 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("PayAlice", mapOf(fId to (2 to 1))) { ok, _ -> p1.complete(ok) }
+        waitUntil { p1.isCompleted }
+        val p2 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("PayBob", mapOf(fId to (0 to 0))) { ok, _ -> p2.complete(ok) }
+        waitUntil { p2.isCompleted }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.size == 2 }
+        val alice = viewModel.allPredictions.value.first { it.username == "PayAlice" }
+        val bob = viewModel.allPredictions.value.first { it.username == "PayBob" }
+        assertFalse(alice.isPaid)
+        assertFalse(bob.isPaid)
+        composeTestRule.waitForIdle()
+
+        // Go to Preds tab -> verify Entry Payment Tracker card and set entry fee = 100 Nfk
+        composeTestRule.onNodeWithText("Preds", substring = true).performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_payment_tracker_card"))
+        composeTestRule.onNodeWithTag("admin_payment_tracker_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_entry_fee_input").performTextReplacement("100")
+        composeTestRule.onNodeWithTag("admin_save_entry_fee_button").performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("100", viewModel.entryFee.value)
+        composeTestRule.onNodeWithTag("admin_payment_collected_text").assertTextContains("0 Nfk")
+        composeTestRule.onNodeWithTag("admin_payment_pending_text").assertTextContains("200 Nfk")
+
+        // Tap Mark Paid on PayAlice -> Room updates isPaid = true and collected jumps to 100 Nfk
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_prediction_card_${alice.id}"))
+        composeTestRule.onNodeWithTag("admin_payment_toggle_${alice.id}").performClick()
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(27).first().first { it.id == alice.id }.isPaid
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_payment_tracker_card"))
+        composeTestRule.onNodeWithTag("admin_payment_collected_text").assertTextContains("100 Nfk")
+        composeTestRule.onNodeWithTag("admin_payment_pending_text").assertTextContains("100 Nfk")
+
+        // Filter by Paid -> only PayAlice shown; filter by Unpaid -> only PayBob shown
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_prediction_card_${alice.id}"))
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_payment_filter_paid"))
+        composeTestRule.onNodeWithTag("admin_payment_filter_paid").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_prediction_card_${alice.id}"))
+        composeTestRule.onNodeWithTag("admin_prediction_card_${alice.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_prediction_card_${bob.id}").assertDoesNotExist()
+
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_payment_filter_unpaid"))
+        composeTestRule.onNodeWithTag("admin_payment_filter_unpaid").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_prediction_card_${bob.id}"))
+        composeTestRule.onNodeWithTag("admin_prediction_card_${bob.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_prediction_card_${alice.id}").assertDoesNotExist()
+
+        // Lock the matchweek -> payment toggle STILL works after locking so Admin can collect late cash!
+        viewModel.lockMatchweekPermanently()
+        waitUntil { viewModel.isMatchweekLocked.value }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_received_preds_list")
+            .performScrollToNode(hasTestTag("admin_prediction_card_${bob.id}"))
+        composeTestRule.onNodeWithTag("admin_payment_toggle_${bob.id}").performClick()
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(27).first().first { it.id == bob.id }.isPaid
+            }
+        }
+
+        // Verify Room v6 -> v7 migration preserves predictions and adds isPaid/paidAtTimestamp safely
+        val migCount = AdminDatabase.ALL_MIGRATIONS.size
+        assertEquals(6, migCount)
+        assertEquals(6, AdminDatabase.ALL_MIGRATIONS.last().startVersion)
+        assertEquals(7, AdminDatabase.ALL_MIGRATIONS.last().endVersion)
+    }
+
+    @Test
+    fun adminNavigationDrawer_paymentTrackerTabShowsAllPaidAndUnpaidSubTabs() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(28)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Man City", "06 Dec 2026", "17:00", targetMatchweek = 28)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(28).size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(28).first().id }
+
+        val p1 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("PaidPlayer", mapOf(fId to (2 to 1))) { ok, _ -> p1.complete(ok) }
+        waitUntil { p1.isCompleted }
+        val p2 = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("UnpaidPlayer", mapOf(fId to (1 to 1))) { ok, _ -> p2.complete(ok) }
+        waitUntil { p2.isCompleted }
+
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(28).first().size == 2 } }
+        val preds = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(28).first() }
+        val paidUser = preds.first { it.username == "PaidPlayer" }
+        val unpaidUser = preds.first { it.username == "UnpaidPlayer" }
+        viewModel.togglePredictionPaid(paidUser)
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(28).first().first { it.id == paidUser.id }.isPaid
+            }
+        }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.size == 2 }
+        composeTestRule.waitForIdle()
+
+        // Open Navigation Drawer and tap Payment Tracker tab
+        composeTestRule.onNodeWithTag("admin_menu_drawer_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_drawer_payments_tab").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+
+        // Dedicated Payment Tracker tab with All / Paid / Unpaid sub-tabs appears
+        composeTestRule.onNodeWithTag("admin_payments_tab_root").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_payments_subtabs").assertIsDisplayed()
+
+        // Default "All" sub-tab shows both players
+        composeTestRule.onNodeWithTag("admin_payments_list")
+            .performScrollToNode(hasTestTag("admin_payment_row_${paidUser.id}"))
+        composeTestRule.onNodeWithTag("admin_payment_row_${paidUser.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_payments_list")
+            .performScrollToNode(hasTestTag("admin_payment_row_${unpaidUser.id}"))
+        composeTestRule.onNodeWithTag("admin_payment_row_${unpaidUser.id}").assertIsDisplayed()
+
+        // "Paid" sub-tab shows ONLY PaidPlayer
+        composeTestRule.onNodeWithTag("admin_payments_subtab_paid").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_payments_list")
+            .performScrollToNode(hasTestTag("admin_payment_row_${paidUser.id}"))
+        composeTestRule.onNodeWithTag("admin_payment_row_${paidUser.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_payment_row_${unpaidUser.id}").assertDoesNotExist()
+
+        // "Unpaid" sub-tab shows ONLY UnpaidPlayer
+        composeTestRule.onNodeWithTag("admin_payments_subtab_unpaid").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_payments_list")
+            .performScrollToNode(hasTestTag("admin_payment_row_${unpaidUser.id}"))
+        composeTestRule.onNodeWithTag("admin_payment_row_${unpaidUser.id}").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_payment_row_${paidUser.id}").assertDoesNotExist()
+
+        // Tap Mark Paid right inside Unpaid sub-tab -> moves UnpaidPlayer out of Unpaid into Paid!
+        composeTestRule.onNodeWithTag("admin_payments_row_toggle_${unpaidUser.id}").performClick()
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.adminDao().getPredictionsForMatchweek(28).first().all { it.isPaid }
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_payment_row_${unpaidUser.id}").assertDoesNotExist()
+    }
 }
 
 

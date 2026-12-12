@@ -21,6 +21,7 @@ object AppSettings {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val KEY_THEME = stringPreferencesKey("theme_mode")
+    private val KEY_THEME_STYLE = stringPreferencesKey("theme_style")
     private val KEY_LANGUAGE = stringPreferencesKey("language")
     private val KEY_ADMIN_LOCKED = booleanPreferencesKey("is_admin_locked")
     private val KEY_ACTIVE_MATCHWEEK = intPreferencesKey("active_matchweek")
@@ -33,6 +34,9 @@ object AppSettings {
 
     private val _themeMode = MutableStateFlow("Dark") // "Dark", "Light", "System"
     val themeMode: StateFlow<String> = _themeMode
+
+    private val _themeStyle = MutableStateFlow("Classic") // "Classic", "PitchEmerald", "ChampionsGold", "DerbyCrimson", "NeonFloodlight", "RoyalPremier"
+    val themeStyle: StateFlow<String> = _themeStyle
 
     private val _language = MutableStateFlow("English") // "English", "Arabic", "Tigrinya"
     val language: StateFlow<String> = _language
@@ -73,6 +77,7 @@ object AppSettings {
             runCatching {
                 val prefs = ctx.appSettingsDataStore.data.first()
                 prefs[KEY_THEME]?.let { _themeMode.value = it }
+                prefs[KEY_THEME_STYLE]?.let { _themeStyle.value = it }
                 prefs[KEY_LANGUAGE]?.let { _language.value = it }
                 prefs[KEY_ADMIN_LOCKED]?.let { _isAdminLocked.value = it }
                 prefs[KEY_ACTIVE_MATCHWEEK]?.let { _activeMatchweek.value = it }
@@ -86,6 +91,11 @@ object AppSettings {
     fun setThemeMode(mode: String) {
         _themeMode.value = mode
         persist { it[KEY_THEME] = mode }
+    }
+
+    fun setThemeStyle(styleId: String) {
+        _themeStyle.value = styleId
+        persist { it[KEY_THEME_STYLE] = styleId }
     }
 
     fun setLanguage(lang: String) {
@@ -114,6 +124,13 @@ object AppSettings {
         } else if (!locked) {
             _lockedBatchId.value = null
         }
+        appContext?.let { ctx ->
+            com.example.footballpredict.util.AllPicksReminderScheduler.markMatchweekLocked(
+                ctx,
+                _activeMatchweek.value,
+                locked
+            )
+        }
         persist { prefs ->
             prefs[KEY_ADMIN_LOCKED] = locked
             if (locked && lockedAtTimestamp != null) prefs[KEY_LOCKED_AT] = lockedAtTimestamp else prefs.remove(KEY_LOCKED_AT)
@@ -122,6 +139,8 @@ object AppSettings {
     }
 
     fun resetForTesting() {
+        _themeMode.value = "Dark"
+        _themeStyle.value = "Classic"
         _isAdminLocked.value = false
         _activeMatchweek.value = 11
         _adminLockedAt.value = null

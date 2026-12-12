@@ -22,8 +22,8 @@ import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
-import androidx.compose.material.icons.filled.KeyboardArrowLeft
-import androidx.compose.material.icons.filled.KeyboardArrowRight
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -69,7 +69,9 @@ import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Payments
 import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
@@ -244,6 +246,7 @@ fun AdminAppContent(
     val hasFallbackPasscode by viewModel.hasFallbackPasscode.collectAsState()
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
+    val entryFee by viewModel.entryFee.collectAsState()
 
     val latestReceivingLocked by rememberUpdatedState(isMatchweekLocked)
     var selectedTab by remember { mutableStateOf(0) } // 0: Fixtures, 1: Results, 2: Standings, 3: Predict, 4: Preds
@@ -279,6 +282,7 @@ fun AdminAppContent(
     var animatedAllPicksQrBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var wifiAllPicksPayload by remember { mutableStateOf<String?>(null) }
     var showBackupRestoreWindow by remember { mutableStateOf(false) }
+    var predictionPendingDelete by remember { mutableStateOf<AdminPredictionEntity?>(null) }
 
     val deviceCredentialLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -413,6 +417,18 @@ fun AdminAppContent(
                         }
                     )
 
+                    val drawerPaidCount = remember(allPredictions) { allPredictions.count { it.isPaid } }
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.Default.Payments, contentDescription = null) },
+                        label = { Text("Payment Tracker ($drawerPaidCount/${allPredictions.size})") },
+                        selected = selectedTab == 5,
+                        modifier = Modifier.testTag("admin_drawer_payments_tab"),
+                        onClick = {
+                            selectedTab = 5
+                            coroutineScope.launch { drawerState.close() }
+                        }
+                    )
+
                     Spacer(modifier = Modifier.height(16.dp))
 
                     HorizontalDivider()
@@ -452,7 +468,10 @@ fun AdminAppContent(
                     TopAppBar(
                         title = { Text("Unbeaten Admin Console", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer) },
                         navigationIcon = {
-                            IconButton(onClick = { coroutineScope.launch { drawerState.open() } }) {
+                            IconButton(
+                                onClick = { coroutineScope.launch { drawerState.open() } },
+                                modifier = Modifier.testTag("admin_menu_drawer_button")
+                            ) {
                                 Icon(Icons.Default.Menu, contentDescription = "Menu Drawer", tint = MaterialTheme.colorScheme.onPrimaryContainer)
                             }
                         },
@@ -625,6 +644,22 @@ fun AdminAppContent(
                     4 -> {
                         val duplicateCount = remember(allPredictions) {
                             allPredictions.count { it.isDuplicateUsername }
+                        }
+                        val paidCount = remember(allPredictions) {
+                            allPredictions.count { it.isPaid }
+                        }
+                        val unpaidCount = allPredictions.size - paidCount
+                        val feePerPlayer = entryFee.toIntOrNull() ?: 0
+                        val collectedAmount = paidCount * feePerPlayer
+                        val pendingAmount = unpaidCount * feePerPlayer
+                        var paymentFilter by remember(selectedMatchweek) { mutableStateOf("ALL") }
+                        var entryFeeDraft by remember(selectedMatchweek, entryFee) { mutableStateOf(entryFee) }
+                        val filteredPredictions = remember(allPredictions, paymentFilter) {
+                            when (paymentFilter) {
+                                "PAID" -> allPredictions.filter { it.isPaid }
+                                "UNPAID" -> allPredictions.filter { !it.isPaid }
+                                else -> allPredictions
+                            }
                         }
                         LazyColumn(
                             modifier = Modifier
@@ -970,6 +1005,181 @@ fun AdminAppContent(
                             }
 
                             item {
+                                Card(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("admin_payment_tracker_card"),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(16.dp),
+                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Payments,
+                                                    contentDescription = "Entry Payment Tracker",
+                                                    tint = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text(
+                                                    text = "Entry Payment Tracker",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface
+                                                )
+                                            }
+                                            Surface(
+                                                color = if (allPredictions.isNotEmpty() && unpaidCount == 0) {
+                                                    Color(0xFF15803D)
+                                                } else {
+                                                    MaterialTheme.colorScheme.primaryContainer
+                                                },
+                                                shape = RoundedCornerShape(8.dp)
+                                            ) {
+                                                Text(
+                                                    text = "$paidCount / ${allPredictions.size} Paid",
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = if (allPredictions.isNotEmpty() && unpaidCount == 0) {
+                                                        Color.White
+                                                    } else {
+                                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = entryFeeDraft,
+                                                onValueChange = { raw ->
+                                                    entryFeeDraft = raw.filter { it.isDigit() }.take(7)
+                                                },
+                                                label = { Text("Entry Fee (Nfk)", fontSize = 12.sp) },
+                                                placeholder = { Text("e.g. 100") },
+                                                singleLine = true,
+                                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .testTag("admin_entry_fee_input"),
+                                                shape = RoundedCornerShape(10.dp)
+                                            )
+                                            Button(
+                                                onClick = { viewModel.setEntryFee(entryFeeDraft) },
+                                                modifier = Modifier
+                                                    .heightIn(min = 48.dp)
+                                                    .testTag("admin_save_entry_fee_button"),
+                                                shape = RoundedCornerShape(10.dp)
+                                            ) {
+                                                Text("Save Fee", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                            }
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Surface(
+                                                color = Color(0xFF15803D).copy(alpha = 0.12f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    Text(
+                                                        text = "Paid ($paidCount)",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color(0xFF15803D)
+                                                    )
+                                                    Text(
+                                                        text = if (feePerPlayer > 0) "$collectedAmount Nfk" else "$paidCount players",
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.testTag("admin_payment_collected_text")
+                                                    )
+                                                }
+                                            }
+                                            Surface(
+                                                color = Color(0xFFD97706).copy(alpha = 0.12f),
+                                                shape = RoundedCornerShape(10.dp),
+                                                modifier = Modifier.weight(1f)
+                                            ) {
+                                                Column(modifier = Modifier.padding(10.dp)) {
+                                                    Text(
+                                                        text = "Unpaid ($unpaidCount)",
+                                                        fontSize = 11.sp,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        color = Color(0xFFB45309)
+                                                    )
+                                                    Text(
+                                                        text = if (feePerPlayer > 0) "$pendingAmount Nfk" else "$unpaidCount players",
+                                                        fontSize = 14.sp,
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface,
+                                                        modifier = Modifier.testTag("admin_payment_pending_text")
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                    }
+                                }
+                            }
+
+                            item(key = "admin_payment_filter_row") {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilterChip(
+                                        selected = paymentFilter == "ALL",
+                                        onClick = { paymentFilter = "ALL" },
+                                        label = { Text("All (${allPredictions.size})", fontSize = 11.sp, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_payment_filter_all")
+                                    )
+                                    FilterChip(
+                                        selected = paymentFilter == "PAID",
+                                        onClick = { paymentFilter = "PAID" },
+                                        label = { Text("Paid ($paidCount)", fontSize = 11.sp, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_payment_filter_paid")
+                                    )
+                                    FilterChip(
+                                        selected = paymentFilter == "UNPAID",
+                                        onClick = { paymentFilter = "UNPAID" },
+                                        label = { Text("Unpaid ($unpaidCount)", fontSize = 11.sp, maxLines = 1) },
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 48.dp)
+                                            .testTag("admin_payment_filter_unpaid")
+                                    )
+                                }
+                            }
+
+                            item {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -999,16 +1209,95 @@ fun AdminAppContent(
                                         Text("No predictions received yet.\nUse Scan QR, Import File, Wi-Fi Direct, or the Predict tab!", textAlign = TextAlign.Center, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                     }
                                 }
+                            } else if (filteredPredictions.isEmpty()) {
+                                item {
+                                    Box(modifier = Modifier.fillMaxWidth().height(120.dp), contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = if (paymentFilter == "PAID") "No predictions marked as Paid yet." else "Everyone has paid! No unpaid predictions left.",
+                                            textAlign = TextAlign.Center,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
                             } else {
-                                items(allPredictions, key = { it.id }) { pred ->
-                                    AdminPredictionCard(pred = pred)
+                                items(filteredPredictions, key = { it.id }) { pred ->
+                                    AdminPredictionCard(
+                                        pred = pred,
+                                        isLocked = isMatchweekLocked,
+                                        entryFee = feePerPlayer,
+                                        onTogglePaid = { viewModel.togglePredictionPaid(pred) },
+                                        onDeleteClick = {
+                                            if (isMatchweekLocked) {
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar("Game #$selectedMatchweek is locked. Predictions cannot be deleted after locking.")
+                                                }
+                                            } else {
+                                                predictionPendingDelete = pred
+                                            }
+                                        }
+                                    )
                                 }
                             }
                         }
                     }
+                    5 -> {
+                        AdminPaymentsTab(
+                            selectedMatchweek = selectedMatchweek,
+                            allPredictions = allPredictions,
+                            entryFee = entryFee,
+                            onSaveEntryFee = { viewModel.setEntryFee(it) },
+                            onTogglePaid = { viewModel.togglePredictionPaid(it) }
+                        )
+                    }
                 }
             }
         }
+    }
+
+    predictionPendingDelete?.let { targetPred ->
+        AlertDialog(
+            onDismissRequest = { predictionPendingDelete = null },
+            modifier = Modifier.testTag("admin_delete_prediction_dialog"),
+            icon = {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = "Delete Warning",
+                    tint = MaterialTheme.colorScheme.error
+                )
+            },
+            title = {
+                Text(
+                    text = "Delete Prediction?",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "Are you sure you want to delete @${targetPred.username}'s prediction for Game #${targetPred.matchweek}?\n\nThis action cannot be undone.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deletePrediction(targetPred)
+                        predictionPendingDelete = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    modifier = Modifier.testTag("admin_delete_prediction_confirm")
+                ) {
+                    Text("Yes, Delete", fontWeight = FontWeight.Bold, color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { predictionPendingDelete = null },
+                    modifier = Modifier.testTag("admin_delete_prediction_cancel")
+                ) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showLockConfirmDialog) {
@@ -1240,7 +1529,7 @@ fun AdminAppContent(
                                     frameIdx = (frameIdx - 1 + animatedAllPicksQrBitmaps.size) % animatedAllPicksQrBitmaps.size
                                 }
                             ) {
-                                Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Previous Frame")
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Frame")
                             }
                             IconButton(onClick = { isPlaying = !isPlaying }) {
                                 Icon(
@@ -1254,7 +1543,7 @@ fun AdminAppContent(
                                     frameIdx = (frameIdx + 1) % animatedAllPicksQrBitmaps.size
                                 }
                             ) {
-                                Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next Frame")
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Frame")
                             }
                         }
                     }
@@ -3698,7 +3987,7 @@ fun AdminFixturePublisherTab(
                                     currentFrameIndex = (currentFrameIndex - 1 + animatedFixturesBitmaps.size) % animatedFixturesBitmaps.size
                                 }
                             ) {
-                                Icon(Icons.Default.KeyboardArrowLeft, contentDescription = "Previous Frame")
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowLeft, contentDescription = "Previous Frame")
                             }
                             IconButton(onClick = { isPlaying = !isPlaying }) {
                                 Icon(
@@ -3712,7 +4001,7 @@ fun AdminFixturePublisherTab(
                                     currentFrameIndex = (currentFrameIndex + 1) % animatedFixturesBitmaps.size
                                 }
                             ) {
-                                Icon(Icons.Default.KeyboardArrowRight, contentDescription = "Next Frame")
+                                Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Frame")
                             }
                         }
                     }
@@ -4172,112 +4461,6 @@ fun TeamDropdownSelector(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun GameweekSelectorHeader(
-    selectedMatchweek: Int,
-    onMatchweekSelected: (Int) -> Unit
-) {
-    var expanded by remember { mutableStateOf(false) }
-
-    Card(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(14.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                Icon(Icons.Default.SportsSoccer, contentDescription = null, tint = MaterialTheme.colorScheme.onPrimaryContainer, modifier = Modifier.size(16.dp))
-                Text(
-                    text = "Game Number",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 11.sp,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    maxLines = 1
-                )
-            }
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                IconButton(
-                    onClick = { if (selectedMatchweek > 1) onMatchweekSelected(selectedMatchweek - 1) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Previous Game Number", modifier = Modifier.size(18.dp))
-                }
-
-                ExposedDropdownMenuBox(
-                    expanded = expanded,
-                    onExpandedChange = { expanded = !expanded }
-                ) {
-                    OutlinedButton(
-                        onClick = { expanded = true },
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            containerColor = MaterialTheme.colorScheme.surface,
-                            contentColor = MaterialTheme.colorScheme.primary
-                        ),
-                        modifier = Modifier
-                            .heightIn(min = 32.dp)
-                            .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
-                    ) {
-                        Text(
-                            text = "Game #$selectedMatchweek",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            maxLines = 1
-                        )
-                        Spacer(modifier = Modifier.width(2.dp))
-                        Icon(Icons.Default.KeyboardArrowDown, contentDescription = null, modifier = Modifier.size(14.dp))
-                    }
-
-                    ExposedDropdownMenu(
-                        expanded = expanded,
-                        onDismissRequest = { expanded = false },
-                        modifier = Modifier.heightIn(max = 260.dp)
-                    ) {
-                        for (mw in 1..maxOf(100, selectedMatchweek + 20)) {
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = "Game #$mw",
-                                        fontWeight = if (mw == selectedMatchweek) FontWeight.Bold else FontWeight.Normal,
-                                        fontSize = 12.sp
-                                    )
-                                },
-                                onClick = {
-                                    onMatchweekSelected(mw)
-                                    expanded = false
-                                }
-                            )
-                        }
-                    }
-                }
-
-                IconButton(
-                    onClick = { onMatchweekSelected(selectedMatchweek + 1) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Next Game Number", modifier = Modifier.size(18.dp))
-                }
-            }
-        }
-    }
-}
-
-
 @Composable
 fun AdminMatchResultsTab(
     viewModel: AdminViewModel,
@@ -4405,7 +4588,7 @@ fun AdminMatchResultsTab(
                     val hScore = saved?.homeScore ?: 0
                     val aScore = saved?.awayScore ?: 0
                     val isPending = saved == null || saved.isPending
-                    val isCanceled = !isPending && saved?.isCanceled == true
+                    val isCanceled = !isPending && saved.isCanceled
                     val isFullTime = !isPending && !isCanceled
 
                     Card(
@@ -5102,7 +5285,13 @@ fun AdminSelfPredictTab(
 }
 
 @Composable
-fun AdminPredictionCard(pred: AdminPredictionEntity) {
+fun AdminPredictionCard(
+    pred: AdminPredictionEntity,
+    isLocked: Boolean = false,
+    entryFee: Int = 0,
+    onTogglePaid: (() -> Unit)? = null,
+    onDeleteClick: (() -> Unit)? = null
+) {
     val initials = remember(pred.username) {
         UsernameUtils.initials(pred.username)
     }
@@ -5212,6 +5401,91 @@ fun AdminPredictionCard(pred: AdminPredictionEntity) {
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
+                    if (onDeleteClick != null) {
+                        IconButton(
+                            onClick = onDeleteClick,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("admin_delete_prediction_${pred.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Delete,
+                                contentDescription = "Delete prediction for @${pred.username}",
+                                tint = if (isLocked) {
+                                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                                } else {
+                                    MaterialTheme.colorScheme.error
+                                },
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (onTogglePaid != null) {
+                val paidBg = Color(0xFF15803D)
+                val unpaidBorder = Color(0xFFD97706)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    val paymentStatusLabel = when {
+                        pred.isPaid && entryFee > 0 -> "Entry Paid ($entryFee Nfk)"
+                        pred.isPaid -> "Entry Paid"
+                        entryFee > 0 -> "Entry Unpaid ($entryFee Nfk due)"
+                        else -> "Entry Unpaid"
+                    }
+                    Text(
+                        text = paymentStatusLabel,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (pred.isPaid) paidBg else Color(0xFFB45309)
+                    )
+                    if (pred.isPaid) {
+                        Button(
+                            onClick = onTogglePaid,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = paidBg,
+                                contentColor = Color.White
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_payment_toggle_${pred.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.CheckCircle,
+                                contentDescription = "Marked Paid",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("PAID", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    } else {
+                        OutlinedButton(
+                            onClick = onTogglePaid,
+                            border = BorderStroke(1.2.dp, unpaidBorder),
+                            colors = ButtonDefaults.outlinedButtonColors(
+                                contentColor = Color(0xFFB45309)
+                            ),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_payment_toggle_${pred.id}")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Payments,
+                                contentDescription = "Mark as Paid",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Mark Paid", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                        }
+                    }
                 }
             }
 
@@ -5236,6 +5510,333 @@ fun AdminPredictionCard(pred: AdminPredictionEntity) {
                                 color = MaterialTheme.colorScheme.primary,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AdminPaymentsTab(
+    selectedMatchweek: Int,
+    allPredictions: List<AdminPredictionEntity>,
+    entryFee: String,
+    onSaveEntryFee: (String) -> Unit,
+    onTogglePaid: (AdminPredictionEntity) -> Unit
+) {
+    val paidList = remember(allPredictions) { allPredictions.filter { it.isPaid } }
+    val unpaidList = remember(allPredictions) { allPredictions.filter { !it.isPaid } }
+    val feePerPlayer = entryFee.toIntOrNull() ?: 0
+    val collectedAmount = paidList.size * feePerPlayer
+    val pendingAmount = unpaidList.size * feePerPlayer
+
+    var selectedSubTab by remember(selectedMatchweek) { mutableStateOf(0) } // 0: All, 1: Paid, 2: Unpaid
+    var entryFeeDraft by remember(selectedMatchweek, entryFee) { mutableStateOf(entryFee) }
+
+    val displayedPredictions = when (selectedSubTab) {
+        1 -> paidList
+        2 -> unpaidList
+        else -> allPredictions
+    }
+    val dateFmt = remember { SimpleDateFormat("MMM dd • HH:mm", Locale.getDefault()) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("admin_payments_tab_root")
+    ) {
+        // Sub-tabs: All / Paid / Unpaid
+        TabRow(
+            selectedTabIndex = selectedSubTab,
+            containerColor = MaterialTheme.colorScheme.surface,
+            contentColor = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.testTag("admin_payments_subtabs")
+        ) {
+            Tab(
+                selected = selectedSubTab == 0,
+                onClick = { selectedSubTab = 0 },
+                modifier = Modifier.testTag("admin_payments_subtab_all"),
+                text = { Text("All (${allPredictions.size})", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) }
+            )
+            Tab(
+                selected = selectedSubTab == 1,
+                onClick = { selectedSubTab = 1 },
+                modifier = Modifier.testTag("admin_payments_subtab_paid"),
+                text = { Text("Paid (${paidList.size})", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) }
+            )
+            Tab(
+                selected = selectedSubTab == 2,
+                onClick = { selectedSubTab = 2 },
+                modifier = Modifier.testTag("admin_payments_subtab_unpaid"),
+                text = { Text("Unpaid (${unpaidList.size})", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1) }
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("admin_payments_list"),
+            contentPadding = PaddingValues(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            item(key = "payments_summary_card") {
+                Card(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_payments_tab_summary"),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Payments,
+                                    contentDescription = "Payment Tracker",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                                Text(
+                                    text = "Game #$selectedMatchweek Entry Payments",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            Surface(
+                                color = if (allPredictions.isNotEmpty() && unpaidList.isEmpty()) {
+                                    Color(0xFF15803D)
+                                } else {
+                                    MaterialTheme.colorScheme.primaryContainer
+                                },
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "${paidList.size}/${allPredictions.size} Paid",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (allPredictions.isNotEmpty() && unpaidList.isEmpty()) {
+                                        Color.White
+                                    } else {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    },
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedTextField(
+                                value = entryFeeDraft,
+                                onValueChange = { raw ->
+                                    entryFeeDraft = raw.filter { it.isDigit() }.take(7)
+                                },
+                                label = { Text("Entry Fee (Nfk)", fontSize = 12.sp) },
+                                placeholder = { Text("e.g. 100") },
+                                singleLine = true,
+                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_payments_tab_fee_input"),
+                                shape = RoundedCornerShape(10.dp)
+                            )
+                            Button(
+                                onClick = { onSaveEntryFee(entryFeeDraft) },
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_payments_tab_save_fee"),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text("Save Fee", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Surface(
+                                color = Color(0xFF15803D).copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = "Paid (${paidList.size})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFF15803D)
+                                    )
+                                    Text(
+                                        text = if (feePerPlayer > 0) "$collectedAmount Nfk" else "${paidList.size} players",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                            Surface(
+                                color = Color(0xFFD97706).copy(alpha = 0.12f),
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Column(modifier = Modifier.padding(10.dp)) {
+                                    Text(
+                                        text = "Unpaid (${unpaidList.size})",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = Color(0xFFB45309)
+                                    )
+                                    Text(
+                                        text = if (feePerPlayer > 0) "$pendingAmount Nfk" else "${unpaidList.size} players",
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (displayedPredictions.isEmpty()) {
+                item(key = "payments_empty_state") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(160.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val msg = when {
+                            allPredictions.isEmpty() -> "No predictions received yet for Game #$selectedMatchweek."
+                            selectedSubTab == 1 -> "No paid predictions yet. Tap 'Mark Paid' on any player to record payment."
+                            selectedSubTab == 2 -> "Everyone has paid! No unpaid predictions remaining."
+                            else -> "No predictions found."
+                        }
+                        Text(
+                            text = msg,
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            } else {
+                items(displayedPredictions, key = { it.id }) { pred ->
+                    val initials = remember(pred.username) { UsernameUtils.initials(pred.username) }
+                    val paidBg = Color(0xFF15803D)
+                    val unpaidBorder = Color(0xFFD97706)
+                    val paidTimeStr = remember(pred.paidAtTimestamp) {
+                        if (pred.paidAtTimestamp > 0L) dateFmt.format(Date(pred.paidAtTimestamp)) else null
+                    }
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_payment_row_${pred.id}"),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Surface(
+                                    color = if (pred.isPaid) paidBg.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(38.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text(
+                                            text = initials,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = if (pred.isPaid) paidBg else MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "@${pred.username}",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    val subLine = when {
+                                        pred.isPaid && paidTimeStr != null -> "Paid • $paidTimeStr"
+                                        pred.isPaid -> "Paid"
+                                        feePerPlayer > 0 -> "Unpaid • $feePerPlayer Nfk due"
+                                        else -> "Unpaid"
+                                    }
+                                    Text(
+                                        text = subLine,
+                                        fontSize = 11.sp,
+                                        color = if (pred.isPaid) paidBg else Color(0xFFB45309),
+                                        fontWeight = FontWeight.Medium
+                                    )
+                                }
+                            }
+                            if (pred.isPaid) {
+                                Button(
+                                    onClick = { onTogglePaid(pred) },
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = paidBg,
+                                        contentColor = Color.White
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_payments_row_toggle_${pred.id}")
+                                ) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = "Paid", modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("PAID", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            } else {
+                                OutlinedButton(
+                                    onClick = { onTogglePaid(pred) },
+                                    border = BorderStroke(1.2.dp, unpaidBorder),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB45309)),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_payments_row_toggle_${pred.id}")
+                                ) {
+                                    Icon(Icons.Default.Payments, contentDescription = "Mark Paid", modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Mark Paid", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                }
+                            }
                         }
                     }
                 }

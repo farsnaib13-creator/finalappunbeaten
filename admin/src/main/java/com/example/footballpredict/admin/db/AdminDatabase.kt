@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [AdminUserEntity::class, AdminPredictionEntity::class, AdminMatchResultEntity::class, UsedTopupEntity::class, AdminFixtureEntity::class],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 abstract class AdminDatabase : RoomDatabase() {
@@ -33,7 +33,7 @@ abstract class AdminDatabase : RoomDatabase() {
             return cols
         }
 
-        private fun ensureAdminSchemaUpToV6(db: SupportSQLiteDatabase) {
+        private fun ensureAdminSchemaUpToV7(db: SupportSQLiteDatabase) {
             // 1. admin_users
             db.execSQL(
                 """
@@ -64,7 +64,9 @@ abstract class AdminDatabase : RoomDatabase() {
                     `predictionsJson` TEXT NOT NULL,
                     `submittedAtTimestamp` INTEGER NOT NULL,
                     `baseUsername` TEXT NOT NULL,
-                    `isDuplicateUsername` INTEGER NOT NULL
+                    `isDuplicateUsername` INTEGER NOT NULL,
+                    `isPaid` INTEGER NOT NULL DEFAULT 0,
+                    `paidAtTimestamp` INTEGER NOT NULL DEFAULT 0
                 )
                 """.trimIndent()
             )
@@ -78,6 +80,12 @@ abstract class AdminDatabase : RoomDatabase() {
             }
             if ("isDuplicateUsername" !in predCols) {
                 db.execSQL("ALTER TABLE `admin_predictions` ADD COLUMN `isDuplicateUsername` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("isPaid" !in predCols) {
+                db.execSQL("ALTER TABLE `admin_predictions` ADD COLUMN `isPaid` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("paidAtTimestamp" !in predCols) {
+                db.execSQL("ALTER TABLE `admin_predictions` ADD COLUMN `paidAtTimestamp` INTEGER NOT NULL DEFAULT 0")
             }
 
             // 3. admin_match_results
@@ -154,10 +162,10 @@ abstract class AdminDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = (1 until 6).map { fromVersion ->
+        val ALL_MIGRATIONS: Array<Migration> = (1 until 7).map { fromVersion ->
             object : Migration(fromVersion, fromVersion + 1) {
                 override fun migrate(db: SupportSQLiteDatabase) {
-                    ensureAdminSchemaUpToV6(db)
+                    ensureAdminSchemaUpToV7(db)
                 }
             }
         }.toTypedArray()

@@ -209,13 +209,14 @@ object PdfGenerator {
                     val marginX = 24f
                     val usableWidth = pageWidth - marginX * 2f
 
-                    val colIdxW = 24f
-                    val colUserW = 104f
-                    val colPtsW = 32f
+                    val colIdxW = 22f
+                    val colUserW = 96f
+                    val colPtsW = 30f
                     val colExW = 24f
-                    val colSrcW = 44f
-                    val colSubW = 66f
-                    val fixedW = colIdxW + colUserW + colPtsW + colExW + colSrcW + colSubW
+                    val colPaidW = 34f
+                    val colSrcW = 40f
+                    val colSubW = 62f
+                    val fixedW = colIdxW + colUserW + colPtsW + colExW + colPaidW + colSrcW + colSubW
                     val matchCount = columns.size.coerceAtLeast(1)
                     val matchAreaW = (usableWidth - fixedW).coerceAtLeast(120f)
                     val matchColW = matchAreaW / matchCount
@@ -338,6 +339,8 @@ object PdfGenerator {
                         curX += colPtsW
                         canvas.drawText("EX", curX + colExW / 2f, tableHeaderTop + 21f, paint)
                         curX += colExW
+                        canvas.drawText("Paid", curX + colPaidW / 2f, tableHeaderTop + 21f, paint)
+                        curX += colPaidW
                         canvas.drawText("Source", curX + colSrcW / 2f, tableHeaderTop + 21f, paint)
                         curX += colSrcW
                         canvas.drawText("Submitted", curX + colSubW / 2f, tableHeaderTop + 21f, paint)
@@ -441,8 +444,16 @@ object PdfGenerator {
                             canvas.drawText(if (hasAnyFinalResult) "$exactCount" else "-", cellX + colExW / 2f, textBaseline, paint)
                             cellX += colExW
 
+                            // Entry Payment Status
+                            paint.isFakeBoldText = true
+                            paint.textSize = 7.8f
+                            paint.color = if (pred.isPaid) Color.parseColor("#15803D") else Color.parseColor("#B45309")
+                            canvas.drawText(if (pred.isPaid) "PAID" else "NO", cellX + colPaidW / 2f, textBaseline, paint)
+                            cellX += colPaidW
+
                             // Source
                             val sourceLabel = resolveSourceLabel(pred.deviceId)
+                            paint.isFakeBoldText = false
                             paint.color = Color.parseColor("#334155")
                             paint.textSize = 8f
                             canvas.drawText(
@@ -479,6 +490,7 @@ object PdfGenerator {
                             repeat(columns.size) { add(matchColW) }
                             add(colPtsW)
                             add(colExW)
+                            add(colPaidW)
                             add(colSrcW)
                             add(colSubW)
                         }
@@ -678,7 +690,7 @@ object PdfGenerator {
         val lines = buildList {
             add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Predictions (${if (isLocked) "LOCKED" else "OPEN"})")
             val matchHeaders = columns.joinToString(" | ") { "${it.homeShort}-${it.awayShort}" }
-            add("# | User | $matchHeaders | Pts | EX | Source | Submitted")
+            add("# | User | $matchHeaders | Pts | EX | Paid | Source | Submitted")
             predictions.forEachIndexed { idx, pred ->
                 val picks = parsedByPredId[pred.id].orEmpty()
                 var totalPts = 0
@@ -701,9 +713,10 @@ object PdfGenerator {
                 }.joinToString(" | ")
                 val ptsStr = if (hasAnyFinalResult) "$totalPts" else "-"
                 val exStr = if (hasAnyFinalResult) "$exactCount" else "-"
+                val paidStr = if (pred.isPaid) "PAID" else "UNPAID"
                 val srcStr = resolveSourceLabel(pred.deviceId)
                 val subStr = if (pred.submittedAtTimestamp > 0L) dateFmt.format(Date(pred.submittedAtTimestamp)) else "-"
-                add("${idx + 1} | @${pred.username} | $scoreCells | $ptsStr | $exStr | $srcStr | $subStr")
+                add("${idx + 1} | @${pred.username} | $scoreCells | $ptsStr | $exStr | $paidStr | $srcStr | $subStr")
             }
         }
         val escaped = lines.map { line ->

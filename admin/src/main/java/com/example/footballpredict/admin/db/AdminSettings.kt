@@ -47,7 +47,8 @@ object AdminSettings {
         val secondPrize: String = "",
         val thirdPrize: String = "",
         val fourthPrize: String = "",
-        val fifthPrize: String = ""
+        val fifthPrize: String = "",
+        val entryFee: String = ""
     )
 
     private val mwStates = mutableMapOf<Int, MatchweekState>()
@@ -94,6 +95,9 @@ object AdminSettings {
     private val _fifthPrize = MutableStateFlow("")
     val fifthPrize: StateFlow<String> = _fifthPrize.asStateFlow()
 
+    private val _entryFee = MutableStateFlow("")
+    val entryFee: StateFlow<String> = _entryFee.asStateFlow()
+
     private val _hasFallbackPasscode = MutableStateFlow(false)
     val hasFallbackPasscode: StateFlow<Boolean> = _hasFallbackPasscode.asStateFlow()
 
@@ -122,6 +126,7 @@ object AdminSettings {
         _thirdPrize.value = state.thirdPrize
         _fourthPrize.value = state.fourthPrize
         _fifthPrize.value = state.fifthPrize
+        _entryFee.value = state.entryFee
     }
 
     @Synchronized
@@ -141,6 +146,7 @@ object AdminSettings {
                 put("thirdPrize", st.thirdPrize)
                 put("fourthPrize", st.fourthPrize)
                 put("fifthPrize", st.fifthPrize)
+                put("entryFee", st.entryFee)
             })
         }
         return root.toString()
@@ -169,7 +175,8 @@ object AdminSettings {
                     secondPrize = obj.optString("secondPrize", ""),
                     thirdPrize = obj.optString("thirdPrize", ""),
                     fourthPrize = obj.optString("fourthPrize", ""),
-                    fifthPrize = obj.optString("fifthPrize", "")
+                    fifthPrize = obj.optString("fifthPrize", ""),
+                    entryFee = obj.optString("entryFee", "")
                 )
             }
         }
@@ -312,6 +319,20 @@ object AdminSettings {
             _thirdPrize.value = p3
             _fourthPrize.value = p4
             _fifthPrize.value = p5
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun setEntryFee(fee: String, matchweek: Int = _selectedMatchweek.value) {
+        val cleanFee = fee.filter { it.isDigit() }
+        val current = getOrCreateMwState(matchweek)
+        mwStates[matchweek] = current.copy(entryFee = cleanFee)
+        if (_selectedMatchweek.value == matchweek) {
+            _entryFee.value = cleanFee
         }
         val statesJson = serializeMwStates()
         persist { prefs ->

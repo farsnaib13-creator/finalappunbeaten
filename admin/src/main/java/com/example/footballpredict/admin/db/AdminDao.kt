@@ -75,11 +75,20 @@ interface AdminDao {
     @Query("UPDATE admin_predictions SET isDuplicateUsername = 1 WHERE matchweek = :matchweek AND LOWER(baseUsername) = LOWER(:baseUsername)")
     suspend fun markDuplicateBaseUsername(matchweek: Int, baseUsername: String)
 
+    @Query("UPDATE admin_predictions SET isDuplicateUsername = 0 WHERE matchweek = :matchweek AND LOWER(baseUsername) = LOWER(:baseUsername)")
+    suspend fun clearDuplicateBaseUsername(matchweek: Int, baseUsername: String)
+
     @Query("SELECT * FROM admin_match_results WHERE matchweek = :matchweek")
     fun getMatchResultsForMatchweek(matchweek: Int): Flow<List<AdminMatchResultEntity>>
 
     @Query("SELECT * FROM admin_match_results")
     suspend fun getAllMatchResults(): List<AdminMatchResultEntity>
+
+    @Query("UPDATE admin_predictions SET isPaid = :isPaid, paidAtTimestamp = :paidAtTimestamp WHERE id = :predictionId")
+    suspend fun updatePredictionPaymentStatus(predictionId: Int, isPaid: Boolean, paidAtTimestamp: Long)
+
+    @Query("DELETE FROM admin_predictions WHERE id = :predictionId")
+    suspend fun deletePredictionById(predictionId: Int)
 
     @Query("DELETE FROM admin_predictions WHERE matchweek = :matchweek")
     suspend fun deletePredictionsForMatchweek(matchweek: Int)

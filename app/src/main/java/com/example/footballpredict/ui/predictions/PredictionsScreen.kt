@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.camera.core.CameraSelector
@@ -34,10 +35,12 @@ import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.QrCode
 import androidx.compose.material.icons.filled.QrCodeScanner
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Wifi
@@ -63,6 +66,8 @@ import com.example.footballpredict.data.db.FixtureWithTeams
 import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
+import com.example.footballpredict.util.AllPicksReminderScheduler
+import com.example.footballpredict.util.KickoffPhase
 import com.example.footballpredict.util.UsernameUtils
 import coil.compose.AsyncImage
 import com.google.mlkit.vision.barcode.BarcodeScanning
@@ -184,6 +189,67 @@ fun PredictionsScreen(
         }
     }
 
+    val firstKickoffMillis = remember(fixtures) {
+        fixtures.map { it.kickoffTimestamp }.filter { it > 0L }.minOrNull()
+    }
+    var notificationPermissionRequested by remember { mutableStateOf(false) }
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted && firstKickoffMillis != null) {
+            AllPicksReminderScheduler.scheduleOrTrigger(
+                context = context,
+                matchweek = selectedMatchweek,
+                firstKickoffMillis = firstKickoffMillis,
+                isAllPicksLocked = isAdminLocked
+            )
+        }
+    }
+
+    LaunchedEffect(firstKickoffMillis, selectedMatchweek, isAdminLocked) {
+        if (firstKickoffMillis != null && !isAdminLocked) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !notificationPermissionRequested) {
+                val hasPerm = ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.POST_NOTIFICATIONS
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasPerm) {
+                    notificationPermissionRequested = true
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                }
+            }
+            AllPicksReminderScheduler.scheduleOrTrigger(
+                context = context,
+                matchweek = selectedMatchweek,
+                firstKickoffMillis = firstKickoffMillis,
+                isAllPicksLocked = false
+            )
+        } else if (isAdminLocked) {
+            AllPicksReminderScheduler.cancel(context, selectedMatchweek)
+        }
+    }
+
+    var currentNowMillis by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(firstKickoffMillis, isAdminLocked) {
+        if (firstKickoffMillis != null && !isAdminLocked) {
+            while (true) {
+                currentNowMillis = System.currentTimeMillis()
+                if (currentNowMillis >= firstKickoffMillis + AllPicksReminderScheduler.TWO_HOURS_MS) {
+                    AllPicksReminderScheduler.scheduleOrTrigger(
+                        context = context,
+                        matchweek = selectedMatchweek,
+                        firstKickoffMillis = firstKickoffMillis,
+                        isAllPicksLocked = false,
+                        nowMillis = currentNowMillis
+                    )
+                    delay(15_000L)
+                } else {
+                    delay(1_000L)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(showSubmissionModal, submissionQrBitmap) {
         if (showSubmissionModal || submissionQrBitmap != null) {
             showTransferModal = true
@@ -243,6 +309,93 @@ fun PredictionsScreen(
                                     text = lockBannerDesc + lockAtLine,
                                     fontSize = 10.sp,
                                     color = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (!isAdminLocked && firstKickoffMillis != null) {
+                item(key = "kickoff_countdown") {
+                    val countdown = remember(firstKickoffMillis, currentNowMillis, selectedMatchweek) {
+                        AllPicksReminderScheduler.computeCountdownState(
+                            firstKickoffMillis = firstKickoffMillis,
+                            nowMillis = currentNowMillis,
+                            isAdminLocked = false,
+                            matchweek = selectedMatchweek
+                        )
+                    }
+                    val firstKickoffFormatted = remember(firstKickoffMillis) {
+                        SimpleDateFormat("EEE, MMM d • HH:mm", Locale.getDefault()).format(Date(firstKickoffMillis))
+                    }
+                    val containerColor = when (countdown.phase) {
+                        KickoffPhase.CLOSED_GET_ALL_PICKS -> MaterialTheme.colorScheme.tertiaryContainer
+                        KickoffPhase.IN_WINDOW -> MaterialTheme.colorScheme.secondaryContainer
+                        else -> MaterialTheme.colorScheme.primaryContainer
+                    }
+                    val contentColor = when (countdown.phase) {
+                        KickoffPhase.CLOSED_GET_ALL_PICKS -> MaterialTheme.colorScheme.onTertiaryContainer
+                        KickoffPhase.IN_WINDOW -> MaterialTheme.colorScheme.onSecondaryContainer
+                        else -> MaterialTheme.colorScheme.onPrimaryContainer
+                    }
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp)
+                            .testTag("predictions_kickoff_countdown_card"),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = containerColor)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Icon(
+                                imageVector = if (countdown.phase == KickoffPhase.CLOSED_GET_ALL_PICKS) {
+                                    Icons.Default.NotificationsActive
+                                } else {
+                                    Icons.Default.Schedule
+                                },
+                                contentDescription = "Kickoff countdown",
+                                tint = contentColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = countdown.headline,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = contentColor,
+                                    modifier = Modifier.testTag("predictions_kickoff_countdown_headline")
+                                )
+                                Text(
+                                    text = countdown.subtitle,
+                                    fontSize = 11.sp,
+                                    color = contentColor.copy(alpha = 0.88f)
+                                )
+                                Text(
+                                    text = "First kickoff: $firstKickoffFormatted",
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.Medium,
+                                    color = contentColor.copy(alpha = 0.78f)
+                                )
+                            }
+                            Surface(
+                                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Text(
+                                    text = countdown.timerText,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier
+                                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                                        .testTag("predictions_kickoff_countdown_timer")
                                 )
                             }
                         }
@@ -623,13 +776,16 @@ fun GameweekHeader(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                    Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onPrimary)
                     Spacer(modifier = Modifier.width(3.dp))
-                    Text(AppStrings.get("scan_qr_short"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(AppStrings.get("scan_qr_short"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 Button(
@@ -637,13 +793,16 @@ fun GameweekHeader(
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.secondary,
+                        contentColor = MaterialTheme.colorScheme.onSecondary
+                    ),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp)
                 ) {
-                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                    Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(14.dp), tint = MaterialTheme.colorScheme.onSecondary)
                     Spacer(modifier = Modifier.width(3.dp))
-                    Text(AppStrings.get("import_file"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(AppStrings.get("import_file"), fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
 
                 Button(
@@ -1287,7 +1446,10 @@ fun PredictionTransferModal(
                         .heightIn(min = 48.dp)
                         .testTag("predictions_transfer_close_button"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Text(AppStrings.get("close"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
