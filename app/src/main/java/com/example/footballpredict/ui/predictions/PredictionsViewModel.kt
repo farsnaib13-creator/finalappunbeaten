@@ -7,6 +7,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import androidx.room.withTransaction
 import com.example.footballpredict.data.activation.ActivationManager
 import com.example.footballpredict.data.api.PremierLeagueApiRepository
 import com.example.footballpredict.data.db.FixtureEntity
@@ -15,6 +16,7 @@ import com.example.footballpredict.data.db.FootballDatabase
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
 import com.example.footballpredict.data.db.PredictionEntity
 import com.example.footballpredict.data.db.TeamEntity
+import com.example.footballpredict.data.scoring.PrizePools
 import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.data.time.TimeIntegrityManager
 import com.example.footballpredict.util.FncFileCodec
@@ -186,9 +188,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             val deviceId = activationManager.getDeviceId()
 
             val existingPicks = dao.getParticipantPredictions(matchweek).first()
-            val leaderboardEntries = dao.getLeaderboardForMatchweek(matchweek).first()
-            val isTaken = existingPicks.any { it.username.equals(username, ignoreCase = true) } ||
-                leaderboardEntries.any { it.username.equals(username, ignoreCase = true) }
+            val isTaken = existingPicks.any { it.username.equals(username, ignoreCase = true) }
 
             if (isTaken) {
                 _predictionError.value = "Username '@$username' is already used for Game #$matchweek! Please choose a different unique username."
@@ -237,6 +237,10 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 put("exportedAt", System.currentTimeMillis())
             }).toString()
 
+            // Clear draft scores and username input BEFORE inserting the saved pick so subsequent user edits never race
+            dao.clearAllDraftPredictions()
+            predictorIdentity.value = ""
+
             val entry = ParticipantPredictionEntity(
                 matchweek = matchweek,
                 username = username,
@@ -249,10 +253,6 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             val savedRow = dao.getParticipantPredictions(matchweek).first()
                 .firstOrNull { it.username.equals(username, ignoreCase = true) && it.deviceId == deviceId }
             lastLockedParticipantId = savedRow?.id
-
-            // Clear draft scores and username input BEFORE signaling completion so next user picks never race
-            dao.clearAllDraftPredictions()
-            predictorIdentity.value = ""
 
             _lastLockedUsername.value = username
             _lastSubmissionSmsText.value = "UNB GN$matchweek $safeSmsUsername ${smsScores.joinToString(" ")}"
@@ -558,18 +558,22 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     val isNewBatchOrWeek = matchweek != AppSettings.activeMatchweek.value ||
                         (incomingBatchId.isNotBlank() && incomingBatchId != AppSettings.currentBatchId.value)
 
-                    dao.insertTeams(allTeams)
-                    dao.deleteFixturesForMatchweek(matchweek)
-                    dao.insertFixtures(allCombined)
-                    accumulatedFixturesFrames.remove(frameKey)
-
-                    if (isNewBatchOrWeek) {
-                        dao.clearAllDraftPredictions()
-                        AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
-                        AppSettings.setAdminLocked(false)
-                    } else {
-                        AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
+                    db.withTransaction {
+                        if (isNewBatchOrWeek) {
+                            dao.clearAllDraftPredictions()
+                            dao.deleteParticipantPredictionsForMatchweek(matchweek)
+                            dao.deleteLeaderboardForMatchweek(matchweek)
+                            AppSettings.clearPrizePoolForMatchweek(matchweek)
+                            AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
+                            AppSettings.setAdminLocked(false)
+                        } else {
+                            AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
+                        }
+                        dao.insertTeams(allTeams)
+                        dao.deleteFixturesForMatchweek(matchweek)
+                        dao.insertFixtures(allCombined)
                     }
+                    accumulatedFixturesFrames.remove(frameKey)
                     val firstKickoff = allCombined.map { it.kickoffTimestamp }.filter { it > 0L }.minOrNull()
                     if (firstKickoff != null) {
                         com.example.footballpredict.util.AllPicksReminderScheduler.scheduleOrTrigger(
@@ -592,11 +596,15 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             }
             json.has("allPredictions") || payloadType == "FP_ALL_PICKS_EXPORT" || payloadType == "FP_PEER_PICKS_SHARE" -> {
                 val fromAdmin = json.optBoolean("fromAdmin", false)
+                val isAdminAllPicks = fromAdmin && (
+                    payloadType == "FP_ALL_PICKS_EXPORT" ||
+                        json.has("allPredictions")
+                    )
                 val isPeerAdminLockRelay = !fromAdmin &&
                     payloadType == "FP_ALL_PICKS_EXPORT" &&
                     json.optBoolean("isLocked", false) &&
                     json.optBoolean("isAllPicksShare", false)
-                val shouldLockAll = fromAdmin || isPeerAdminLockRelay
+                val shouldLockAll = isAdminAllPicks || isPeerAdminLockRelay
                 val sigValid = if (fromAdmin) {
                     PayloadSigner.verifyAdminPayload(json)
                 } else {
@@ -613,6 +621,11 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 val lockedAt = json.optLong("lockedAt", System.currentTimeMillis())
                 val batchId = json.optString("batchId", AppSettings.currentBatchId.value ?: "")
                 val frameKey = "${mw}_${batchId.ifBlank { "default" }}"
+
+                val incomingPrizePools = PrizePools.fromPayloadJson(json)
+                if (incomingPrizePools != null && incomingPrizePools.hasAnyPositivePrize()) {
+                    AppSettings.setPrizePoolForMatchweek(mw, incomingPrizePools)
+                }
 
                 if (json.has("allPredictions")) {
                     val arr = json.getJSONArray("allPredictions")
@@ -643,6 +656,8 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     if (frameMap.size >= totalFrames || totalFrames <= 1) {
                         val rawCombined = frameMap.toSortedMap().values.flatten()
                         accumulatedPicksFramesForPredictions.remove(frameKey)
+                        val orderedFixtures = dao.getFixturesForMatchweek(mw).first()
+                        val fixtureLookup = orderedFixtures.associateBy { it.fixtureId }
                         val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
                         val displayNames = mutableMapOf<Pair<String, String>, String>()
                         rawCombined.forEach { e ->
@@ -651,10 +666,25 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                             val acc = grouped.getOrPut(k) { mutableListOf() }
                             val arrParsed = runCatching { JSONArray(e.predictionsJson) }.getOrNull() ?: JSONArray()
                             for (idx in 0 until arrParsed.length()) {
-                                val item = arrParsed.optJSONObject(idx) ?: continue
-                                val fid = item.optInt("fixtureId", item.optInt("id", -1))
+                                val rawItem = arrParsed.optJSONObject(idx) ?: continue
+                                val fid = rawItem.optInt("fixtureId", rawItem.optInt("id", -1))
                                 if (fid == -1 || acc.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
-                                    acc.add(item)
+                                    val fix = fixtureLookup[fid] ?: orderedFixtures.getOrNull(acc.size)
+                                    val rawHome = rawItem.optString("home", rawItem.optString("h", "")).trim()
+                                    val rawAway = rawItem.optString("away", rawItem.optString("a", "")).trim()
+                                    val resolvedHome = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                                        fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                                    } else rawHome
+                                    val resolvedAway = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                                        fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                                    } else rawAway
+                                    acc.add(JSONObject().apply {
+                                        put("fixtureId", fid)
+                                        put("home", resolvedHome)
+                                        put("away", resolvedAway)
+                                        put("homeScore", rawItem.optInt("homeScore", rawItem.optInt("hs", 0)))
+                                        put("awayScore", rawItem.optInt("awayScore", rawItem.optInt("as", 0)))
+                                    })
                                 }
                             }
                         }

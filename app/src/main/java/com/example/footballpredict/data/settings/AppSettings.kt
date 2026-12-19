@@ -7,6 +7,7 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.footballpredict.data.scoring.PrizePools
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -29,8 +30,12 @@ object AppSettings {
     private val KEY_LOCKED_BATCH_ID = stringPreferencesKey("locked_batch_id")
     private val KEY_CURRENT_BATCH_ID = stringPreferencesKey("current_batch_id")
 
+    private fun prizePoolKey(matchweek: Int) = stringPreferencesKey("prize_pool_mw_$matchweek")
+
     @Volatile
     private var appContext: Context? = null
+
+    private val prizePoolsCache = mutableMapOf<Int, PrizePools>()
 
     private val _themeMode = MutableStateFlow("Dark") // "Dark", "Light", "System"
     val themeMode: StateFlow<String> = _themeMode
@@ -46,6 +51,9 @@ object AppSettings {
 
     private val _activeMatchweek = MutableStateFlow(11)
     val activeMatchweek: StateFlow<Int> = _activeMatchweek
+
+    private val _activePrizePools = MutableStateFlow(PrizePools())
+    val activePrizePools: StateFlow<PrizePools> = _activePrizePools
 
     private val _adminLockedAt = MutableStateFlow<Long?>(null)
     val adminLockedAt: StateFlow<Long?> = _adminLockedAt
@@ -80,10 +88,14 @@ object AppSettings {
                 prefs[KEY_THEME_STYLE]?.let { _themeStyle.value = it }
                 prefs[KEY_LANGUAGE]?.let { _language.value = it }
                 prefs[KEY_ADMIN_LOCKED]?.let { _isAdminLocked.value = it }
-                prefs[KEY_ACTIVE_MATCHWEEK]?.let { _activeMatchweek.value = it }
+                val mw = prefs[KEY_ACTIVE_MATCHWEEK] ?: _activeMatchweek.value
+                _activeMatchweek.value = mw
                 prefs[KEY_LOCKED_AT]?.let { if (it > 0L) _adminLockedAt.value = it }
                 prefs[KEY_LOCKED_BATCH_ID]?.let { if (it.isNotBlank()) _lockedBatchId.value = it }
                 prefs[KEY_CURRENT_BATCH_ID]?.let { if (it.isNotBlank()) _currentBatchId.value = it }
+                val storedPool = PrizePools.deserialize(prefs[prizePoolKey(mw)])
+                prizePoolsCache[mw] = storedPool
+                _activePrizePools.value = storedPool
             }
         }
     }
@@ -106,9 +118,52 @@ object AppSettings {
     fun setActiveMatchweek(matchweek: Int, batchId: String? = _currentBatchId.value) {
         _activeMatchweek.value = matchweek
         _currentBatchId.value = batchId
+        val cached = prizePoolsCache[matchweek]
+        if (cached != null) {
+            _activePrizePools.value = cached
+        } else {
+            _activePrizePools.value = PrizePools()
+            val ctx = appContext
+            if (ctx != null) {
+                scope.launch {
+                    runCatching {
+                        val prefs = ctx.appSettingsDataStore.data.first()
+                        val loaded = PrizePools.deserialize(prefs[prizePoolKey(matchweek)])
+                        prizePoolsCache[matchweek] = loaded
+                        if (_activeMatchweek.value == matchweek) {
+                            _activePrizePools.value = loaded
+                        }
+                    }
+                }
+            }
+        }
         persist { prefs ->
             prefs[KEY_ACTIVE_MATCHWEEK] = matchweek
             if (batchId != null) prefs[KEY_CURRENT_BATCH_ID] = batchId else prefs.remove(KEY_CURRENT_BATCH_ID)
+        }
+    }
+
+    fun setPrizePoolForMatchweek(matchweek: Int, pools: PrizePools) {
+        prizePoolsCache[matchweek] = pools
+        if (_activeMatchweek.value == matchweek) {
+            _activePrizePools.value = pools
+        }
+        persist { prefs ->
+            prefs[prizePoolKey(matchweek)] = pools.serialize()
+        }
+    }
+
+    fun getPrizePoolForMatchweek(matchweek: Int): PrizePools {
+        return prizePoolsCache[matchweek] ?: if (_activeMatchweek.value == matchweek) _activePrizePools.value else PrizePools()
+    }
+
+    fun clearPrizePoolForMatchweek(matchweek: Int) {
+        prizePoolsCache.remove(matchweek)
+        if (_activeMatchweek.value == matchweek) {
+            _activePrizePools.value = PrizePools()
+        }
+        persist { prefs ->
+            prefs.remove(prizePoolKey(matchweek))
         }
     }
 
@@ -143,6 +198,8 @@ object AppSettings {
         _themeStyle.value = "Classic"
         _isAdminLocked.value = false
         _activeMatchweek.value = 11
+        prizePoolsCache.clear()
+        _activePrizePools.value = PrizePools()
         _adminLockedAt.value = null
         _lockedBatchId.value = null
         _currentBatchId.value = null

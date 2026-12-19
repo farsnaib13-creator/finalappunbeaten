@@ -34,6 +34,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -391,16 +392,27 @@ fun CameraQrScanner(
     }
 
     if (hasCameraPermission) {
+        DisposableEffect(Unit) {
+            onDispose {
+                runCatching {
+                    ProcessCameraProvider.getInstance(context).get().unbindAll()
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(240.dp)
-                .background(Color.Black, shape = RoundedCornerShape(12.dp)),
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
                 factory = { ctx ->
-                    val previewView = PreviewView(ctx)
+                    val previewView = PreviewView(ctx).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                    }
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener({
                         val cameraProvider = cameraProviderFuture.get()

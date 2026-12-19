@@ -8,8 +8,10 @@ import androidx.core.content.FileProvider
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.data.activation.ActivationManager
+import com.example.footballpredict.data.db.FixtureWithTeams
 import com.example.footballpredict.data.db.FootballDatabase
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
+import com.example.footballpredict.data.scoring.PrizePools
 import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
@@ -48,6 +50,10 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
 
     val participantPredictions: StateFlow<List<ParticipantPredictionEntity>> = activeMatchweek
         .flatMapLatest { mw -> dao.getParticipantPredictions(mw) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val fixturesForPicks: StateFlow<List<FixtureWithTeams>> = activeMatchweek
+        .flatMapLatest { mw -> dao.getFixturesForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _scanMessage = MutableStateFlow<String?>(null)
@@ -180,6 +186,8 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         }
         val lockedAtTs = AppSettings.adminLockedAt.value ?: System.currentTimeMillis()
         val batch = AppSettings.currentBatchId.value ?: "mw_${mw}_all"
+        val targetMw = picks.firstOrNull()?.matchweek ?: mw
+        val prizePools = AppSettings.getPrizePoolForMatchweek(targetMw)
         return PayloadSigner.signUserPayload(JSONObject().apply {
             put("type", if (effectiveLockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
             put("fromAdmin", false)
@@ -190,7 +198,10 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 put("lockedAt", lockedAtTs)
                 put("batchId", batch)
             }
-            put("matchweek", picks.firstOrNull()?.matchweek ?: mw)
+            if (prizePools.hasAnyPositivePrize()) {
+                put("prizePool", prizePools.toJsonObject())
+            }
+            put("matchweek", targetMw)
             put("allPredictions", arr)
             put("predictions", arr)
             put("exportedAt", System.currentTimeMillis())
@@ -360,6 +371,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                         QrBitmapHelper.createQrBitmap(payloadJson, 768)
                     } else null
 
+                    val prizePools = AppSettings.getPrizePoolForMatchweek(mw)
                     val frames = mutableListOf<Bitmap>()
                     for ((idx, slice) in slices.withIndex()) {
                         val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
@@ -377,6 +389,9 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             put("isLocked", lockAll)
                             if (lockAll) {
                                 put("lockedAt", lockedAtTs)
+                            }
+                            if (prizePools.hasAnyPositivePrize()) {
+                                put("pp", prizePools.toCompactArray())
                             }
                             put("mw", mw)
                             put("batchId", batchTag)
@@ -543,11 +558,19 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         val lockedAt = json.optLong("lockedAt", System.currentTimeMillis())
         val batchId = json.optString("batchId", AppSettings.currentBatchId.value ?: "")
         val fromAdmin = json.optBoolean("fromAdmin", false)
+        val hasMultiUserPredictionsArray = json.optJSONArray("predictions")
+            ?.optJSONObject(0)
+            ?.let { it.has("predictionsJson") || it.has("username") } == true
+        val isAdminAllPicks = fromAdmin && (
+            payloadType == "FP_ALL_PICKS_EXPORT" ||
+                json.has("allPredictions") ||
+                hasMultiUserPredictionsArray
+            )
         val isPeerAdminLockRelay = !fromAdmin &&
             payloadType == "FP_ALL_PICKS_EXPORT" &&
             json.optBoolean("isLocked", false) &&
             json.optBoolean("isAllPicksShare", false)
-        val shouldLockAll = fromAdmin || isPeerAdminLockRelay
+        val shouldLockAll = isAdminAllPicks || isPeerAdminLockRelay
 
         val sigValid = if (fromAdmin) {
             PayloadSigner.verifyAdminPayload(json)
@@ -557,6 +580,11 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         if (!sigValid) {
             _scanMessage.value = "Invalid or tampered picks signature. Import rejected."
             return@withLock
+        }
+
+        val incomingPrizePools = PrizePools.fromPayloadJson(json)
+        if (incomingPrizePools != null && incomingPrizePools.hasAnyPositivePrize()) {
+            AppSettings.setPrizePoolForMatchweek(mw, incomingPrizePools)
         }
 
         val frameKey = "${mw}_${batchId.ifBlank { "default" }}"
@@ -591,7 +619,8 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 if (frameMap.size >= totalFrames || totalFrames <= 1) {
                     val rawCombined = frameMap.toSortedMap().values.flatten()
                     accumulatedPicksFrames.remove(frameKey)
-                    val fixtureLookup = dao.getFixturesForMatchweek(mw).first().associateBy { it.fixtureId }
+                    val orderedFixtures = dao.getFixturesForMatchweek(mw).first()
+                    val fixtureLookup = orderedFixtures.associateBy { it.fixtureId }
                     val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
                     val displayNames = mutableMapOf<Pair<String, String>, String>()
                     rawCombined.forEach { e ->
@@ -603,11 +632,19 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             val rawItem = arrParsed.optJSONObject(idx) ?: continue
                             val fid = rawItem.optInt("fixtureId", rawItem.optInt("id", -1))
                             if (fid == -1 || acc.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
-                                val fix = fixtureLookup[fid]
+                                val fix = fixtureLookup[fid] ?: orderedFixtures.getOrNull(acc.size)
+                                val rawHome = rawItem.optString("home", rawItem.optString("h", "")).trim()
+                                val rawAway = rawItem.optString("away", rawItem.optString("a", "")).trim()
+                                val resolvedHome = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                                    fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                                } else rawHome
+                                val resolvedAway = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                                    fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                                } else rawAway
                                 acc.add(JSONObject().apply {
                                     put("fixtureId", fid)
-                                    put("home", rawItem.optString("home", rawItem.optString("h", fix?.homeTeamName ?: "Home")).ifBlank { fix?.homeTeamName ?: "Home" })
-                                    put("away", rawItem.optString("away", rawItem.optString("a", fix?.awayTeamName ?: "Away")).ifBlank { fix?.awayTeamName ?: "Away" })
+                                    put("home", resolvedHome)
+                                    put("away", resolvedAway)
                                     put("homeScore", rawItem.optInt("homeScore", rawItem.optInt("hs", 0)))
                                     put("awayScore", rawItem.optInt("awayScore", rawItem.optInt("as", 0)))
                                 })
@@ -708,17 +745,26 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                     if (subFrames.size >= totalFrames || totalFrames <= 1) {
                         val merged = subFrames.toSortedMap().values.flatten()
                         accumulatedSingleSubFrames.remove(subKey)
-                        val fixtureLookup = dao.getFixturesForMatchweek(mw).first().associateBy { it.fixtureId }
+                        val orderedFixtures = dao.getFixturesForMatchweek(mw).first()
+                        val fixtureLookup = orderedFixtures.associateBy { it.fixtureId }
                         val deduped = JSONArray()
                         val seenIds = mutableSetOf<Int>()
                         merged.forEach { rawItem ->
                             val fid = rawItem.optInt("fixtureId", rawItem.optInt("id", -1))
                             if (fid == -1 || seenIds.add(fid)) {
-                                val fix = fixtureLookup[fid]
+                                val fix = fixtureLookup[fid] ?: orderedFixtures.getOrNull(deduped.length())
+                                val rawHome = rawItem.optString("home", rawItem.optString("h", "")).trim()
+                                val rawAway = rawItem.optString("away", rawItem.optString("a", "")).trim()
+                                val resolvedHome = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                                    fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                                } else rawHome
+                                val resolvedAway = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                                    fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                                } else rawAway
                                 deduped.put(JSONObject().apply {
                                     put("fixtureId", fid)
-                                    put("home", rawItem.optString("home", rawItem.optString("h", fix?.homeTeamName ?: "Home")).ifBlank { fix?.homeTeamName ?: "Home" })
-                                    put("away", rawItem.optString("away", rawItem.optString("a", fix?.awayTeamName ?: "Away")).ifBlank { fix?.awayTeamName ?: "Away" })
+                                    put("home", resolvedHome)
+                                    put("away", resolvedAway)
                                     put("homeScore", rawItem.optInt("homeScore", rawItem.optInt("hs", 0)))
                                     put("awayScore", rawItem.optInt("awayScore", rawItem.optInt("as", 0)))
                                 })
@@ -732,22 +778,14 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                                     username = username,
                                     deviceId = deviceId,
                                     predictionsJson = deduped.toString(),
-                                    isSharedToAdmin = shouldLockAll
+                                    isSharedToAdmin = false
                                 )
                             )
                         )
-                        if (shouldLockAll) {
-                            dao.markAllMatchweekPredictionsShared(mw)
-                            dao.clearAllDraftPredictions()
+                        if (!AppSettings.isAdminLocked.value && mw != AppSettings.activeMatchweek.value) {
                             AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
-                            AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
-                            _scanMessage.value = "Successfully imported picks for '$username' & locked!"
-                        } else {
-                            if (!AppSettings.isAdminLocked.value && mw != AppSettings.activeMatchweek.value) {
-                                AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
-                            }
-                            _scanMessage.value = "Imported peer picks for '$username' (Game #$mw)."
                         }
+                        _scanMessage.value = "Imported peer picks for '$username' (Game #$mw)."
                         _scanProgressText.value = _scanMessage.value
                         _scanComplete.value = true
                     } else {

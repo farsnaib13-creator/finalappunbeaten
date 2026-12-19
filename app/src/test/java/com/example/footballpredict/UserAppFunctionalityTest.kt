@@ -9,10 +9,13 @@ import androidx.compose.runtime.getValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithTag
+import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -280,8 +283,8 @@ class UserAppFunctionalityTest {
         val pdfUri = standingsVm.exportStandingsPdfUri(app, leaderboard.mapIndexed { i, e -> (i + 1) to e })
         assertNotNull(pdfUri)
 
-        // 5. Receive Admin All-Picks / Results sync -> permanently locks GW 11 on user app
-        val adminExportJson = signAsAdminForTest(JSONObject().apply {
+        // 5a. Receive Admin Results-only sync (NO allPredictions) -> updates results/standings, MUST NOT lock predictions!
+        val adminResultsOnlyJson = signAsAdminForTest(JSONObject().apply {
             put("type", "FP_STANDINGS_RESULTS_EXPORT")
             put("fromAdmin", true)
             put("isLocked", true)
@@ -296,7 +299,38 @@ class UserAppFunctionalityTest {
                 put(JSONObject().apply { put("username", "Bob"); put("deviceId", alicePick.deviceId); put("points", 1); put("exact", 0); put("margin", 0); put("outcome", 1) })
             })
         }).toString()
-        val encodedFnc = Base64.encodeToString(adminExportJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        val encodedResultsOnlyFnc = Base64.encodeToString(adminResultsOnlyJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+
+        standingsVm.processScannedAdminResultsQr(encodedResultsOnlyFnc)
+        waitUntil { standingsVm.scanMessage.value != null }
+        assertFalse("Results-only sync without All Picks must NOT lock predictions", AppSettings.isAdminLocked.value)
+
+        // 5b. Receive Admin All-Picks export -> permanently locks GW 11 on user app
+        val adminAllPicksExportJson = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isAllPicksShare", true)
+            put("batchId", "mw_11_batch_a")
+            put("matchweek", 11)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "Alice"); put("deviceId", alicePick.deviceId)
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 1); put("awayScore", 1) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 2); put("awayScore", 1) })
+                    })
+                })
+                put(JSONObject().apply {
+                    put("username", "Bob"); put("deviceId", alicePick.deviceId)
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 0); put("awayScore", 0) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 1); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+        val encodedFnc = Base64.encodeToString(adminAllPicksExportJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
         standingsVm.processScannedAdminResultsQr(encodedFnc)
         waitUntil { AppSettings.isAdminLocked.value }
@@ -834,7 +868,8 @@ class UserAppFunctionalityTest {
         }
         waitUntil { standingsVm.participantLeaderboard.value.size == 12 }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithText("🏆 500 Nfk").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_icon_Champion1", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("500 Nfk", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
         composeTestRule.onNodeWithText("@Champion12").performScrollTo().assertIsDisplayed()
     }
 
@@ -1689,4 +1724,782 @@ class UserAppFunctionalityTest {
         assertTrue(com.example.footballpredict.util.AllPicksReminderScheduler.hasNotificationBeenSent(app, 15))
         assertEquals(1, shadowNm.size())
     }
+
+    @Test
+    fun allPicksWithPrizes_showsZeroPointStandingsBeforeScoresAndExactSplitsAfterScores(): Unit = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        val picksVm = MyPicksViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+
+        // 1. Load Game #21 fixture
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(21, "mw_21_prizes"))
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(21).first().size == 2 } }
+        val fixtures = db.footballDao().getFixturesForMatchweek(21).first()
+        val f1 = fixtures[0]
+
+        // 2. Import Admin All Picks payload carrying prizePool [500, 300, 200, 100, 50] with NO scores entered yet
+        val allPredsArr = JSONArray().apply {
+            listOf(
+                "T1A" to (2 to 1),
+                "T1B" to (2 to 1),
+                "T1C" to (2 to 1),
+                "T4A" to (3 to 0),
+                "T4B" to (3 to 0)
+            ).forEachIndexed { idx, (uname, score) ->
+                put(JSONObject().apply {
+                    put("username", uname)
+                    put("deviceId", "dev_p_$idx")
+                    put("predictionsJson", JSONArray().apply {
+                        put(JSONObject().apply {
+                            put("fixtureId", f1.fixtureId)
+                            put("home", f1.homeTeamName)
+                            put("away", f1.awayTeamName)
+                            put("homeScore", score.first)
+                            put("awayScore", score.second)
+                        })
+                    }.toString())
+                })
+            }
+        }
+        val adminAllPicksWithPrizes = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isAllPicksShare", true)
+            put("isLocked", true)
+            put("lockedAt", System.currentTimeMillis())
+            put("batchId", "mw_21_prizes")
+            put("matchweek", 21)
+            put("prizePool", JSONObject().apply {
+                put("first", 500)
+                put("second", 300)
+                put("third", 200)
+                put("fourth", 100)
+                put("fifth", 50)
+            })
+            put("allPredictions", allPredsArr)
+        }).toString()
+
+        picksVm.processAdminSyncQr(adminAllPicksWithPrizes)
+        waitUntil {
+            AppSettings.isAdminLocked.value &&
+                AppSettings.activePrizePools.value.first == 500 &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(21).first().size == 5 }
+        }
+
+        // 3. Render StandingsScreen BEFORE any match scores are entered -> all 5 picks must appear with 0 points!
+        composeTestRule.setContent {
+            com.example.footballpredict.ui.theme.FootballPredictTheme(darkTheme = false, themeStyleId = "Classic") {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            standingsVm.participantLeaderboard.value.size == 5
+        }
+        assertTrue(standingsVm.participantLeaderboard.value.all { it.points == 0 })
+        composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
+        composeTestRule.onAllNodesWithText("@T1A", useUnmergedTree = true).onLast().performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithText("@T4B").performScrollTo().assertIsDisplayed()
+
+        // 4. Now enter match score 2-1 -> T1A/T1B/T1C tie for 1st (333.33 Nfk) and T4A/T4B tie for 4th (75.00 Nfk)
+        standingsVm.saveMatchScoresAndCalculateStandingsLocally(
+            resultMap = mapOf(f1.fixtureId to (2 to 1)),
+            statusMap = mapOf(f1.fixtureId to true)
+        )
+        waitUntil {
+            standingsVm.participantLeaderboard.value.any { it.username == "T1A" && it.points == 3 }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_prize_icon_T1A", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_T1A", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("333.33 Nfk")
+        composeTestRule.onNodeWithTag("standings_prize_T4A", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("75.00 Nfk")
+    }
+
+    @Test
+    fun usernameCheck_usesOnlyAllPicksAndResetsWhenMatchesAreUpdated(): Unit = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+
+        // 1. Load Game #22 batch A and submit prediction for "RepeatUser"
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(22, "mw_22_batch_a"))
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(22).first().size == 2 } }
+        val fixturesA = db.footballDao().getFixturesForMatchweek(22).first()
+
+        predictionsVm.updatePredictorIdentity("RepeatUser")
+        predictionsVm.submitPrediction(fixturesA[0], 2, 1)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(22).first().any { it.predictedHomeScore != null } } }
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(22).first().size == 1 } }
+
+        // Save scores so RepeatUser also exists in participant_leaderboard
+        standingsVm.saveMatchScoresAndCalculateStandingsLocally(
+            resultMap = mapOf(fixturesA[0].fixtureId to (2 to 1)),
+            statusMap = mapOf(fixturesA[0].fixtureId to true)
+        )
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(22).first().size == 1 } }
+
+        // 2. Delete RepeatUser from All Picks while leaderboard still has RepeatUser -> MUST ALLOW reusing RepeatUser!
+        val pickId = db.footballDao().getParticipantPredictions(22).first().first().id
+        db.footballDao().deleteParticipantPrediction(pickId)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(22).first().isEmpty() } }
+
+        predictionsVm.updatePredictorIdentity("RepeatUser")
+        predictionsVm.submitPrediction(fixturesA[0], 1, 0)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(22).first().any { it.predictedHomeScore == 1 } } }
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(22).first().size == 1 } }
+
+        // 3. Admin updates matches with a new batch on the SAME Game #22 -> old All Picks & Leaderboard MUST reset!
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(22, "mw_22_batch_b"))
+        waitUntil {
+            AppSettings.currentBatchId.value == "mw_22_batch_b" &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(22).first().isEmpty() } &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(22).first().isEmpty() } &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(22).first().size == 2 }
+        }
+
+        // Now RepeatUser can immediately predict on the updated matches without "already used" error!
+        val fixturesB = db.footballDao().getFixturesForMatchweek(22).first()
+        predictionsVm.updatePredictorIdentity("RepeatUser")
+        predictionsVm.submitPrediction(fixturesB[0], 3, 1)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(22).first().any { it.predictedHomeScore == 3 } } }
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(22).first().size == 1 } }
+        assertEquals("RepeatUser", db.footballDao().getParticipantPredictions(22).first().first().username)
+    }
+
+    @Test
+    fun enlargedScoreSteppers_andQrSpeedStepper_clampBetweenHalfAndDoubleSpeed() {
+        val predictionsVm = PredictionsViewModel(app)
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(25, "mw_25_steppers"))
+        waitUntil {
+            runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(25).first().size == 2 }
+        }
+        val fixtures = runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(25).first() }
+        val f1 = fixtures[0]
+        val f2 = fixtures[1]
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                PredictionsScreen(viewModel = predictionsVm, onNavigateToStandings = {})
+            }
+        }
+        waitUntil {
+            composeTestRule.onAllNodesWithTag("home_stepper_${f1.fixtureId}_plus").fetchSemanticsNodes().isNotEmpty()
+        }
+
+        // Verify enlarged score steppers increment & decrement cleanly
+        composeTestRule.onNodeWithTag("predictions_matches_list")
+            .performScrollToNode(hasTestTag("home_stepper_${f1.fixtureId}_plus"))
+        composeTestRule.onNodeWithTag("home_stepper_${f1.fixtureId}_plus").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_stepper_${f1.fixtureId}_plus").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_stepper_${f1.fixtureId}_value").assertTextContains("2")
+        composeTestRule.onNodeWithTag("home_stepper_${f1.fixtureId}_minus").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("home_stepper_${f1.fixtureId}_value").assertTextContains("1")
+
+        // Submit both fixtures so all fixtures are predicted before locking
+        predictionsVm.submitPrediction(f1, 1, 0)
+        predictionsVm.submitPrediction(f2, 1, 0)
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.footballDao().getFixturesForMatchweek(25).first().count { it.predictedHomeScore != null } == 2
+            }
+        }
+
+        // Lock prediction & open transfer modal to test QR speed stepper (0.5x .. 2.0x)
+        predictionsVm.updatePredictorIdentity("StepperTester")
+        composeTestRule.waitForIdle()
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { predictionsVm.animatedQrBitmaps.value.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("qr_speed_value").performScrollTo().assertTextContains("1x", substring = true)
+        // Decrease twice -> 0.5x (minimum)
+        composeTestRule.onNodeWithTag("qr_speed_decrease").performClick()
+        composeTestRule.onNodeWithTag("qr_speed_decrease").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("qr_speed_value").assertTextContains("0.5x", substring = true)
+        composeTestRule.onNodeWithTag("qr_speed_decrease").assertIsNotEnabled()
+
+        // Increase 6 times -> 2x (maximum)
+        repeat(6) {
+            composeTestRule.onNodeWithTag("qr_speed_increase").performClick()
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("qr_speed_value").assertTextContains("2x", substring = true)
+        composeTestRule.onNodeWithTag("qr_speed_increase").assertIsNotEnabled()
+    }
+
+    @Test
+    fun hotspotQrTransfer_roundtripAndInitialDrawerClosed(): Unit = runBlocking {
+        // 1. Verify Hotspot QR JSON encoding/decoding & live TCP pull roundtrip
+        val payload = """{"type":"FP_PREDICTION_SUBMIT","username":"HotspotHero","matchweek":26}"""
+        val token = "tok_test_1234"
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverJob = launch(Dispatchers.IO) {
+            server.use { srv ->
+                val client = srv.accept()
+                client.use { sock ->
+                    val line = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream())).readLine()
+                    val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(sock.getOutputStream()))
+                    if (line == "PULL $token") {
+                        writer.write("$payload\n")
+                    } else {
+                        writer.write("ERR_TOKEN\n")
+                    }
+                    writer.flush()
+                }
+            }
+        }
+
+        val info = com.example.footballpredict.util.WifiQrInfo(
+            ssid = "AndroidShare_1234",
+            passphrase = "secretpass",
+            host = "127.0.0.1",
+            port = port,
+            token = token,
+            mode = "lan"
+        )
+        val parsed = com.example.footballpredict.util.WifiQrInfo.parse(info.toQrJson())
+        assertNotNull(parsed)
+        assertEquals("AndroidShare_1234", parsed!!.ssid)
+        assertEquals(port, parsed.port)
+        assertEquals(token, parsed.token)
+
+        val fetched = com.example.footballpredict.util.WifiDirectTransferHelper.pullPayloadFromServer(
+            host = parsed.host,
+            port = parsed.port,
+            token = parsed.token
+        )
+        assertTrue(fetched.success)
+        assertEquals(payload, fetched.payload)
+        serverJob.cancelAndJoin()
+
+        // 2. Verify SettingsScreen starts with all dropdowns collapsed (not opened initially)
+        composeTestRule.setContent {
+            MaterialTheme {
+                com.example.footballpredict.ui.settings.SettingsScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertTrue(composeTestRule.onAllNodesWithText("Tigrinya").fetchSemanticsNodes().isEmpty())
+    }
+
+    @Test
+    fun standingsLiveTable_showsSingleLineLabelsStatsRowAndExpandedBreakdown() {
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(3001, "Manchester United", "MUN", ""),
+                    TeamEntity(3002, "Wolverhampton Wanderers", "WOL", "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 3101,
+                        matchweek = 11,
+                        homeTeamId = 3001,
+                        awayTeamId = 3002,
+                        kickoffTimestamp = System.currentTimeMillis() - 7_200_000L,
+                        homeScore = 2,
+                        awayScore = 1,
+                        isFinished = true
+                    )
+                )
+            )
+            db.footballDao().insertParticipantPredictions(
+                listOf(
+                    ParticipantPredictionEntity(
+                        id = 301,
+                        matchweek = 11,
+                        username = "LongPredictorName",
+                        deviceId = "dev-live-table",
+                        predictionsJson = JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("fixtureId", 3101)
+                                put("home", "Manchester United")
+                                put("away", "Wolverhampton Wanderers")
+                                put("homeScore", 2)
+                                put("awayScore", 1)
+                            })
+                        }.toString()
+                    )
+                )
+            )
+            db.footballDao().insertLeaderboardEntries(
+                listOf(
+                    LeaderboardEntity(
+                        id = 301,
+                        matchweek = 11,
+                        username = "LongPredictorName",
+                        deviceId = "dev-live-table",
+                        points = 3,
+                        exactScores = 1,
+                        marginScores = 0,
+                        outcomeScores = 0
+                    )
+                )
+            )
+        }
+        AppSettings.setPrizePoolForMatchweek(11, com.example.footballpredict.data.scoring.PrizePools(first = 500, second = 300, third = 200))
+
+        val standingsVm = StandingsViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        waitUntil { standingsVm.participantLeaderboard.value.isNotEmpty() }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("standings_summary_metrics_row").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_row_LongPredictorName").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_stats_row_LongPredictorName", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_icon_LongPredictorName", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_LongPredictorName", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextEquals("500.00 Nfk")
+
+        // Expand row and verify single-line breakdown row with compact Exact +3 badge
+        composeTestRule.onNodeWithTag("standings_row_LongPredictorName").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_breakdown_row_LongPredictorName_0", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("Exact +3", useUnmergedTree = true).onLast().assertIsDisplayed()
+    }
+
+    @Test
+    fun standingsLegendFindMeAndRankMovement_workCorrectly() {
+        val localDeviceId = ActivationManager(app).getDeviceId()
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(4001, "Arsenal", "ARS", ""),
+                    TeamEntity(4002, "Chelsea", "CHE", ""),
+                    TeamEntity(4003, "Liverpool", "LIV", ""),
+                    TeamEntity(4004, "Man City", "MCI", "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 4101,
+                        matchweek = 11,
+                        homeTeamId = 4001,
+                        awayTeamId = 4002,
+                        kickoffTimestamp = System.currentTimeMillis() - 7_200_000L,
+                        homeScore = 1,
+                        awayScore = 0,
+                        isFinished = true
+                    ),
+                    FixtureEntity(
+                        id = 4102,
+                        matchweek = 11,
+                        homeTeamId = 4003,
+                        awayTeamId = 4004,
+                        kickoffTimestamp = System.currentTimeMillis() - 3_600_000L,
+                        isFinished = false
+                    )
+                )
+            )
+            // Insert 20 participants: Player01 starts #1 (got match 1 exact 1-0, missed match 2),
+            // LocalClimber (this device) starts lower (missed match 1, got match 2 exact 3-1)
+            val preds = (1..20).map { i ->
+                val isLocal = i == 20
+                val name = if (isLocal) "LocalClimber" else "Player${i.toString().padStart(2, '0')}"
+                val dev = if (isLocal) localDeviceId else "remote-dev-$i"
+                val m1Score = if (i == 1) (1 to 0) else if (i <= 5) (2 to 1) else (0 to 2)
+                val m2Score = if (isLocal) (3 to 1) else (0 to 0)
+                ParticipantPredictionEntity(
+                    id = 400 + i,
+                    matchweek = 11,
+                    username = name,
+                    deviceId = dev,
+                    predictionsJson = JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 4101); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", m1Score.first); put("awayScore", m1Score.second) })
+                        put(JSONObject().apply { put("fixtureId", 4102); put("home", "Liverpool"); put("away", "Man City"); put("homeScore", m2Score.first); put("awayScore", m2Score.second) })
+                    }.toString()
+                )
+            }
+            db.footballDao().insertParticipantPredictions(preds)
+        }
+
+        val standingsVm = StandingsViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        waitUntil { standingsVm.participantLeaderboard.value.size == 20 }
+        composeTestRule.waitForIdle()
+
+        // 1. Compact Legend Bar visible
+        composeTestRule.onNodeWithTag("standings_legend_bar").performScrollTo().assertIsDisplayed()
+
+        // 2. Floating "Find Me" pill visible for 20+ players & tapping expands user row
+        composeTestRule.onNodeWithTag("standings_find_me_fab").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_find_me_fab").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_breakdown_row_LocalClimber_0", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+
+        // 3. Enter match 2 final score (3-1) -> LocalClimber climbs up (▲) and Player02 drops down (▼)!
+        standingsVm.saveMatchScoresAndCalculateStandingsLocally(
+            resultMap = mapOf(4101 to (1 to 0), 4102 to (3 to 1)),
+            statusMap = mapOf(4101 to true, 4102 to true)
+        )
+        waitUntil {
+            val deltas = standingsVm.rankDeltas.value
+            (deltas["localclimber"] ?: 0) > 0 && (deltas["player02"] ?: 0) < 0
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("standings_rank_delta_LocalClimber", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("▲", substring = true)
+        composeTestRule.onNodeWithTag("standings_rank_delta_Player02", useUnmergedTree = true)
+            .performScrollTo()
+            .assertIsDisplayed()
+            .assertTextContains("▼", substring = true)
+    }
+
+    @Test
+    fun allPicksOnlyLockRule_onlyAdminAllPicksAndLockedPeerRelayLockPredictions() = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        val myPicksVm = MyPicksViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+
+        // 1. Admin Fixtures sync MUST NOT lock
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(11, "mw_11_lock_rule"))
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(11).first().size == 2 } }
+        assertFalse(AppSettings.isAdminLocked.value)
+
+        // 2. Single-user pick share (even if flagged) MUST NOT lock
+        val singlePickPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_PARTICIPANT_PREDICTION_EXPORT")
+            put("fromAdmin", false)
+            put("isLocked", true)
+            put("matchweek", 11)
+            put("username", "SoloFriend")
+            put("deviceId", "dev-solo-friend")
+            put("predictions", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 0) })
+                put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 1); put("awayScore", 1) })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(singlePickPayload)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().any { it.username == "SoloFriend" } } }
+        assertFalse("Single pick import must NOT lock", AppSettings.isAdminLocked.value)
+
+        // 3. Unlocked peer picks share MUST NOT lock
+        val unlockedPeerPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_PEER_PICKS_SHARE")
+            put("fromAdmin", false)
+            put("isLocked", false)
+            put("isAllPicksShare", false)
+            put("matchweek", 11)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "PeerUnlocked"); put("deviceId", "dev-peer-unlocked")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 1); put("awayScore", 0) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 2); put("awayScore", 2) })
+                    })
+                })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(unlockedPeerPayload)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().any { it.username == "PeerUnlocked" } } }
+        assertFalse("Unlocked peer share must NOT lock", AppSettings.isAdminLocked.value)
+
+        // 4. Admin Results-only sync (no allPredictions) MUST NOT lock
+        val resultsOnlyPayload = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_STANDINGS_RESULTS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("matchweek", 11)
+            put("results", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 0); put("isCanceled", false) })
+            })
+        }).toString()
+        standingsVm.processScannedAdminResultsQr(resultsOnlyPayload)
+        waitUntil { standingsVm.scanMessage.value != null }
+        assertFalse("Results-only sync must NOT lock", AppSettings.isAdminLocked.value)
+
+        // 5. Admin All Picks export DOES lock
+        val adminAllPicksPayload = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isAllPicksShare", true)
+            put("matchweek", 11)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "OfficialPlayer"); put("deviceId", "dev-official")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 0) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 1); put("awayScore", 1) })
+                    })
+                })
+            })
+        }).toString()
+        myPicksVm.processAdminSyncQr(adminAllPicksPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Admin All Picks export MUST lock predictions", AppSettings.isAdminLocked.value)
+
+        // 6. Locked user relays All Picks to another user -> receiver DOES lock
+        myPicksVm.generateAllPicksQrData(shareAllUsers = true)
+        waitUntil { myPicksVm.allPicksPayloadJson.value?.contains("FP_ALL_PICKS_EXPORT") == true }
+        val peerRelayPayload = myPicksVm.allPicksPayloadJson.value!!
+
+        // Reset to simulate a fresh receiver device
+        AppSettings.resetForTesting()
+        assertFalse(AppSettings.isAdminLocked.value)
+        standingsVm.processScannedAdminResultsQr(peerRelayPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Peer-relayed locked All Picks MUST lock receiver", AppSettings.isAdminLocked.value)
+    }
+
+    @Test
+    fun wifiDirectHotspotQr_autoServerMultiClientAndGatewayFallbackWorks() = runBlocking {
+        val samplePayload = """{"type":"FP_ALL_PICKS_EXPORT","matchweek":11,"isLocked":true,"allPredictions":[]}"""
+        val readyState = CompletableDeferred<com.example.footballpredict.util.HotspotQrSessionState>()
+        val deliveredCounts = mutableListOf<Int>()
+
+        val serverJob = launch(Dispatchers.IO) {
+            WifiDirectTransferHelper.startHotspotQrTransferServer(
+                context = app,
+                payloadJson = samplePayload,
+                onStateChanged = { state ->
+                    if (!state.isStarting && !state.qrJson.isNullOrBlank() && !readyState.isCompleted) {
+                        readyState.complete(state)
+                    }
+                    if (state.transferredCount > 0) {
+                        synchronized(deliveredCounts) { deliveredCounts.add(state.transferredCount) }
+                    }
+                },
+                onClientTransferred = { count ->
+                    synchronized(deliveredCounts) { deliveredCounts.add(count) }
+                }
+            )
+        }
+
+        val session = withTimeout(5000L) { readyState.await() }
+        val qrJson = session.qrJson!!
+        assertTrue(com.example.footballpredict.util.WifiQrInfo.isWifiQrPayload(qrJson))
+        val parsedQr = com.example.footballpredict.util.WifiQrInfo.parse(qrJson)
+        assertNotNull(parsedQr)
+        assertTrue(parsedQr!!.port > 0)
+
+        // 1. Direct download via 127.0.0.1 succeeds
+        val client1 = WifiDirectTransferHelper.pullPayloadFromServer(
+            host = "127.0.0.1",
+            port = parsedQr.port,
+            token = parsedQr.token
+        )
+        assertTrue("First client pull should succeed: ${client1.message}", client1.success)
+        assertEquals(samplePayload, client1.payload)
+
+        // 2. Gateway fallback: unreachable first host ("192.0.2.1") falls back to valid gateway ("127.0.0.1")!
+        val client2 = WifiDirectTransferHelper.pullPayloadFromCandidates(
+            hosts = listOf("192.0.2.1", "127.0.0.1"),
+            port = parsedQr.port,
+            token = parsedQr.token,
+            rounds = 1
+        )
+        assertTrue("Candidate fallback pull should succeed: ${client2.message}", client2.success)
+        assertEquals(samplePayload, client2.payload)
+
+        // 3. Invalid token is cleanly rejected
+        val rejected = WifiDirectTransferHelper.pullPayloadFromServer(
+            host = "127.0.0.1",
+            port = parsedQr.port,
+            token = "wrong-token"
+        )
+        assertFalse("Invalid token must be rejected", rejected.success)
+
+        // Verify both successful clients were counted
+        waitUntil { synchronized(deliveredCounts) { deliveredCounts.any { it >= 2 } } }
+        serverJob.cancelAndJoin()
+    }
+
+    @Test
+    fun multiPredictionDevice_showsYouLabelOnAllOwnPicksAndHeadToHeadComparisonSwitchesEntries() {
+        val myPicksVm = MyPicksViewModel(app)
+        val localDeviceId = myPicksVm.localDeviceId
+
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(id = 5001, name = "Arsenal", shortName = "ARS", logoUrl = ""),
+                    TeamEntity(id = 5002, name = "Chelsea", shortName = "CHE", logoUrl = ""),
+                    TeamEntity(id = 5003, name = "Liverpool", shortName = "LIV", logoUrl = ""),
+                    TeamEntity(id = 5004, name = "Man City", shortName = "MCI", logoUrl = "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 5101,
+                        matchweek = 11,
+                        homeTeamId = 5001,
+                        awayTeamId = 5002,
+                        kickoffTimestamp = System.currentTimeMillis() - 7_200_000L,
+                        homeScore = 2,
+                        awayScore = 1,
+                        isFinished = true
+                    ),
+                    FixtureEntity(
+                        id = 5102,
+                        matchweek = 11,
+                        homeTeamId = 5003,
+                        awayTeamId = 5004,
+                        kickoffTimestamp = System.currentTimeMillis() - 3_600_000L,
+                        homeScore = 1,
+                        awayScore = 1,
+                        isFinished = true
+                    )
+                )
+            )
+            // Device placed TWO predictions (MyTicketA & MyTicketB) + 1 opponent (RivalPro)
+            // Match 5101 (FT 2-1): MyTicketA=2-1 (Exact +3), MyTicketB=0-2 (Miss 0), RivalPro=2-1 (Exact +3) -> A matches Rival, B differs!
+            // Match 5102 (FT 1-1): MyTicketA=1-1 (Exact +3), MyTicketB=1-1 (Exact +3), RivalPro=2-0 (Miss 0) -> Both A & B differ from Rival!
+            db.footballDao().insertParticipantPredictions(
+                listOf(
+                    ParticipantPredictionEntity(
+                        id = 501,
+                        matchweek = 11,
+                        username = "MyTicketA",
+                        deviceId = localDeviceId,
+                        predictionsJson = JSONArray().apply {
+                            put(JSONObject().apply { put("fixtureId", 5101); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 2); put("awayScore", 1) })
+                            put(JSONObject().apply { put("fixtureId", 5102); put("home", "Liverpool"); put("away", "Man City"); put("homeScore", 1); put("awayScore", 1) })
+                        }.toString()
+                    ),
+                    ParticipantPredictionEntity(
+                        id = 502,
+                        matchweek = 11,
+                        username = "MyTicketB",
+                        deviceId = localDeviceId,
+                        predictionsJson = JSONArray().apply {
+                            put(JSONObject().apply { put("fixtureId", 5101); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 0); put("awayScore", 2) })
+                            put(JSONObject().apply { put("fixtureId", 5102); put("home", "Liverpool"); put("away", "Man City"); put("homeScore", 1); put("awayScore", 1) })
+                        }.toString()
+                    ),
+                    ParticipantPredictionEntity(
+                        id = 503,
+                        matchweek = 11,
+                        username = "RivalPro",
+                        deviceId = "remote-rival-device",
+                        predictionsJson = JSONArray().apply {
+                            put(JSONObject().apply { put("fixtureId", 5101); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 2); put("awayScore", 1) })
+                            put(JSONObject().apply { put("fixtureId", 5102); put("home", "Liverpool"); put("away", "Man City"); put("homeScore", 2); put("awayScore", 0) })
+                        }.toString()
+                    )
+                )
+            )
+        }
+
+        // Part 1: Verify BOTH device predictions display the "You" badge in All Picks screen
+        val standingsVm = StandingsViewModel(app)
+        val showStandings = androidx.compose.runtime.mutableStateOf(false)
+        composeTestRule.setContent {
+            MaterialTheme {
+                if (!showStandings.value) {
+                    MyPicksScreen(viewModel = myPicksVm)
+                } else {
+                    StandingsScreen(viewModel = standingsVm)
+                }
+            }
+        }
+        waitUntil { myPicksVm.participantPredictions.value.size == 3 }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("my_picks_list")
+            .performScrollToNode(hasText("@MyTicketA"))
+        composeTestRule.onNodeWithTag("mypicks_you_badge_MyTicketA", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("my_picks_list")
+            .performScrollToNode(hasText("@MyTicketB"))
+        composeTestRule.onNodeWithTag("mypicks_you_badge_MyTicketB", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("mypicks_you_badge_RivalPro", useUnmergedTree = true).assertDoesNotExist()
+
+        // Part 2: Switch to Standings (Live Table) -> verify BOTH device entries show the "You" badge!
+        composeTestRule.runOnUiThread { showStandings.value = true }
+        composeTestRule.waitForIdle()
+        waitUntil { standingsVm.participantLeaderboard.value.size == 3 }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("standings_you_badge_MyTicketA", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_you_badge_MyTicketB", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_you_badge_RivalPro", useUnmergedTree = true).assertDoesNotExist()
+
+        // Part 3: Open Head-to-Head comparison against RivalPro
+        composeTestRule.onNodeWithTag("standings_compare_button_RivalPro", useUnmergedTree = true)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("h2h_comparison_dialog").assertIsDisplayed()
+        // Multi-prediction switcher shows BOTH of this device's tickets
+        composeTestRule.onNodeWithTag("h2h_my_entry_chip_MyTicketA").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("h2h_my_entry_chip_MyTicketB").assertIsDisplayed()
+        // Default left entry is best-ranked MyTicketA (6 pts) vs RivalPro (3 pts) -> +3 gap, 1 Same (5101), 1 Different (5102)
+        composeTestRule.onNodeWithTag("h2h_left_username").assertTextEquals("@MyTicketA")
+        composeTestRule.onNodeWithTag("h2h_right_username").assertTextEquals("@RivalPro")
+        composeTestRule.onNodeWithTag("h2h_same_count").assertTextContains("1 Same", substring = true)
+        composeTestRule.onNodeWithTag("h2h_diff_count").assertTextContains("1 Different", substring = true)
+        composeTestRule.onNodeWithTag("h2h_match_row_5101").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("h2h_match_row_5102").performScrollTo().assertIsDisplayed()
+
+        // Toggle "Diffs Only" -> hides identical match 5101 and keeps differing match 5102
+        composeTestRule.onNodeWithTag("h2h_diffs_only_chip").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("h2h_match_row_5101").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("h2h_match_row_5102").performScrollTo().assertIsDisplayed()
+
+        // Switch active device ticket to MyTicketB -> differs on BOTH 5101 and 5102 (0 Same, 2 Different)!
+        composeTestRule.onNodeWithText("Your Entry", substring = true).performScrollTo()
+        composeTestRule.onNodeWithTag("h2h_my_entry_chip_MyTicketB").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("h2h_left_username").performScrollTo().assertTextEquals("@MyTicketB")
+        composeTestRule.onNodeWithTag("h2h_same_count").performScrollTo().assertTextContains("0 Same", substring = true)
+        composeTestRule.onNodeWithTag("h2h_diff_count").performScrollTo().assertTextContains("2 Different", substring = true)
+        composeTestRule.onNodeWithTag("h2h_match_row_5101").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("h2h_match_row_5102").performScrollTo().assertIsDisplayed()
+
+        // Close dialog and test comparing one of your OWN entries (MyTicketA) -> compares MyTicketB vs MyTicketA!
+        composeTestRule.onNodeWithTag("h2h_close_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_compare_button_MyTicketA", useUnmergedTree = true)
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("h2h_left_username").assertTextEquals("@MyTicketB")
+        composeTestRule.onNodeWithTag("h2h_right_username").assertTextEquals("@MyTicketA")
+    }
 }
+
+
+

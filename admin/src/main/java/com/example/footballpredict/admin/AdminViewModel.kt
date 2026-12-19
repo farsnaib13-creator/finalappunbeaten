@@ -87,6 +87,15 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         _statusMessage.value = "Prizes saved for Game #${selectedMatchweek.value}!"
     }
 
+    fun hasSavedPrizes(): Boolean =
+        PrizePools.fromStrings(
+            firstPrize.value,
+            secondPrize.value,
+            thirdPrize.value,
+            fourthPrize.value,
+            fifthPrize.value
+        ).hasAnyPositivePrize()
+
     private val _statusMessage = MutableStateFlow<String?>(null)
     val statusMessage: StateFlow<String?> = _statusMessage.asStateFlow()
 
@@ -1131,6 +1140,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                             }
 
                             val liveFixtures = dao.getFixturesForMatchweekOnce(activeMw)
+                            val liveById = liveFixtures.associateBy { it.id }
                             val liveByPair = liveFixtures.associateBy {
                                 "${it.homeTeamName.trim().lowercase()}|${it.awayTeamName.trim().lowercase()}"
                             }
@@ -1150,13 +1160,17 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                                 for (j in 0 until rawPicksArr.length()) {
                                     val m = rawPicksArr.optJSONObject(j) ?: continue
                                     val oldFid = m.optInt("fixtureId", m.optInt("id", -1))
-                                    val home = m.optString("home", m.optString("h", "")).trim()
-                                    val away = m.optString("away", m.optString("a", "")).trim()
-                                    val liveMatch = liveByPair["${home.lowercase()}|${away.lowercase()}"]
+                                    val rawHome = m.optString("home", m.optString("h", "")).trim()
+                                    val rawAway = m.optString("away", m.optString("a", "")).trim()
+                                    val liveMatch = liveByPair["${rawHome.lowercase()}|${rawAway.lowercase()}"]
+                                        ?: liveById[oldFid]
+                                        ?: liveFixtures.getOrNull(j)
+                                    val resolvedHome = resolveTeamName(rawHome, liveMatch?.homeTeamName, "Home")
+                                    val resolvedAway = resolveTeamName(rawAway, liveMatch?.awayTeamName, "Away")
                                     remapped.put(JSONObject().apply {
                                         put("fixtureId", liveMatch?.id ?: oldFid)
-                                        put("home", liveMatch?.homeTeamName ?: home.ifBlank { "Home" })
-                                        put("away", liveMatch?.awayTeamName ?: away.ifBlank { "Away" })
+                                        put("home", resolvedHome)
+                                        put("away", resolvedAway)
                                         put("homeScore", m.optInt("homeScore", m.optInt("hs", 0)))
                                         put("awayScore", m.optInt("awayScore", m.optInt("as", 0)))
                                     })
@@ -1277,6 +1291,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("predictionsJson", p.predictionsJson)
                     })
                 }
+                val pools = PrizePools.fromStrings(
+                    firstPrize.value,
+                    secondPrize.value,
+                    thirdPrize.value,
+                    fourthPrize.value,
+                    fifthPrize.value
+                )
                 PayloadSigner.signAdminPayload(JSONObject().apply {
                     put("type", "FP_ALL_PICKS_EXPORT")
                     put("fromAdmin", true)
@@ -1284,6 +1305,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     put("lockedAt", AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis())
                     put("batchId", AdminSettings.currentBatchId.value)
                     put("matchweek", mw)
+                    if (pools.hasAnyPositivePrize()) {
+                        put("prizePool", pools.toJsonObject())
+                    }
                     put("allPredictions", arr)
                     put("predictions", arr)
                     put("exportedAt", System.currentTimeMillis())
@@ -1357,6 +1381,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                val pools = PrizePools.fromStrings(
+                    firstPrize.value,
+                    secondPrize.value,
+                    thirdPrize.value,
+                    fourthPrize.value,
+                    fifthPrize.value
+                )
                 val bitmaps = mutableListOf<Bitmap>()
                 slices.forEachIndexed { idx, slice ->
                     val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
@@ -1376,6 +1407,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("mw", mw)
                         put("f", idx + 1)
                         put("total", slices.size)
+                        if (pools.hasAnyPositivePrize()) {
+                            put("pp", pools.toCompactArray())
+                        }
                         put("allPredictions", entryArr)
                     }).toString()
                     val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
@@ -1670,6 +1704,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val frameIdx = json.optInt("f", 1)
             val totalFrames = json.optInt("total", 1)
             val batchKey = "${matchweek}_${json.optString("batchId", "default")}"
+            val orderedFixtures = dao.getFixturesForMatchweekOnce(matchweek)
+            val fixtureLookup = orderedFixtures.associateBy { it.id }
 
             when {
                 json.has("allPredictions") -> {
@@ -1698,7 +1734,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         accumulatedAdminPicksFrames.remove(batchKey)
                         val grouped = linkedMapOf<Pair<String, String>, MutableList<JSONObject>>()
                         val displayNames = mutableMapOf<Pair<String, String>, String>()
-                        val fixtureLookup = dao.getFixturesForMatchweekOnce(matchweek).associateBy { it.id }
                         allCombined.forEach { entity ->
                             val k = entity.deviceId to entity.username.lowercase()
                             displayNames.putIfAbsent(k, entity.username)
@@ -1708,11 +1743,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                                 val rawItem = arrParsed.optJSONObject(idx) ?: continue
                                 val fid = rawItem.optInt("fixtureId", rawItem.optInt("id", -1))
                                 if (fid == -1 || listForUser.none { it.optInt("fixtureId", it.optInt("id", -1)) == fid }) {
-                                    val fix = fixtureLookup[fid]
+                                    val fix = fixtureLookup[fid] ?: orderedFixtures.getOrNull(listForUser.size)
+                                    val rawHome = rawItem.optString("home", rawItem.optString("h", ""))
+                                    val rawAway = rawItem.optString("away", rawItem.optString("a", ""))
                                     val normalizedItem = JSONObject().apply {
                                         put("fixtureId", fid)
-                                        put("home", rawItem.optString("home", rawItem.optString("h", fix?.homeTeamName ?: "Home")).ifBlank { fix?.homeTeamName ?: "Home" })
-                                        put("away", rawItem.optString("away", rawItem.optString("a", fix?.awayTeamName ?: "Away")).ifBlank { fix?.awayTeamName ?: "Away" })
+                                        put("home", resolveTeamName(rawHome, fix?.homeTeamName, "Home"))
+                                        put("away", resolveTeamName(rawAway, fix?.awayTeamName, "Away"))
                                         put("homeScore", rawItem.optInt("homeScore", rawItem.optInt("hs", 0)))
                                         put("awayScore", rawItem.optInt("awayScore", rawItem.optInt("as", 0)))
                                     }
@@ -1746,15 +1783,17 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val msg = if (firstObj != null && firstObj.has("predictionsJson")) {
                         val candidates = (0 until rawPreds.length()).map { i ->
                             val obj = rawPreds.getJSONObject(i)
+                            val parsed = runCatching { JSONArray(obj.optString("predictionsJson", "[]")) }.getOrNull()
+                            val normalized = normalizePredictionsArray(parsed, fixtureLookup, orderedFixtures)
                             Triple(
                                 obj.optString("username", "Predictor"),
                                 obj.optString("deviceId", "DEV"),
-                                obj.optString("predictionsJson", "[]")
+                                normalized.toString()
                             )
                         }
                         insertValidatedEntries(matchweek, candidates)
                     } else {
-                        val normalized = normalizePredictionsArray(rawPreds)
+                        val normalized = normalizePredictionsArray(rawPreds, fixtureLookup, orderedFixtures)
                         insertValidatedEntries(
                             matchweek,
                             listOf(Triple(uname, devId, normalized.toString()))
@@ -1770,10 +1809,16 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val arr = json.getJSONArray("predictions")
                     val candidates = (0 until arr.length()).map { i ->
                         val obj = arr.getJSONObject(i)
+                        val rawPicksArr = when {
+                            obj.has("predictionsJson") -> runCatching { JSONArray(obj.optString("predictionsJson", "[]")) }.getOrNull()
+                            obj.has("predictions") -> obj.optJSONArray("predictions")
+                            else -> null
+                        }
+                        val normalized = normalizePredictionsArray(rawPicksArr, fixtureLookup, orderedFixtures)
                         Triple(
                             obj.optString("username", obj.optString("u", "Predictor")),
                             obj.optString("deviceId", obj.optString("d", "DEV")),
-                            obj.optString("predictionsJson", obj.optJSONArray("predictions")?.toString() ?: "[]")
+                            normalized.toString()
                         )
                     }
                     val msg = insertValidatedEntries(matchweek, candidates)
@@ -1787,7 +1832,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val deviceId = json.optString("deviceId", json.optString("d", "DEV"))
                     val username = json.optString("username", json.optString("u", "Predictor"))
                     val rawPredsArray = json.optJSONArray("predictions") ?: json.optJSONArray("p")
-                    val normalizedPredsArray = normalizePredictionsArray(rawPredsArray)
+                    val normalizedPredsArray = normalizePredictionsArray(rawPredsArray, fixtureLookup, orderedFixtures)
                     if (totalFrames > 1) {
                         val subKey = "${matchweek}_${deviceId}_${username}_${json.optString("batchId", json.optString("b", "sub"))}"
                         val subMap = accumulatedSubFrames.getOrPut(subKey) { mutableMapOf() }
@@ -1806,6 +1851,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                                 val obj = chunkArr.getJSONObject(i)
                                 val fId = obj.optInt("fixtureId")
                                 if (seenFixtureIds.add(fId)) {
+                                    val fix = fixtureLookup[fId] ?: orderedFixtures.getOrNull(combinedArray.length())
+                                    val rawHome = obj.optString("home", obj.optString("h", ""))
+                                    val rawAway = obj.optString("away", obj.optString("a", ""))
+                                    obj.put("home", resolveTeamName(rawHome, fix?.homeTeamName, "Home"))
+                                    obj.put("away", resolveTeamName(rawAway, fix?.awayTeamName, "Away"))
                                     combinedArray.put(obj)
                                 }
                             }
@@ -1845,15 +1895,32 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    private fun normalizePredictionsArray(rawPredsArray: JSONArray?): JSONArray {
+    private fun resolveTeamName(raw: String, fallback: String?, defaultLabel: String): String {
+        val cleaned = raw.trim()
+        val isPlaceholder = cleaned.isEmpty() ||
+            cleaned.equals("Home", ignoreCase = true) ||
+            cleaned.equals("Away", ignoreCase = true)
+        if (!isPlaceholder) return cleaned
+        return fallback?.trim()?.takeIf { it.isNotEmpty() } ?: defaultLabel
+    }
+
+    private fun normalizePredictionsArray(
+        rawPredsArray: JSONArray?,
+        fixtureLookup: Map<Int, AdminFixtureEntity> = emptyMap(),
+        orderedFixtures: List<AdminFixtureEntity> = emptyList()
+    ): JSONArray {
         val normalizedPredsArray = JSONArray()
         if (rawPredsArray != null) {
             for (i in 0 until rawPredsArray.length()) {
                 val obj = rawPredsArray.getJSONObject(i)
+                val fid = obj.optInt("fixtureId", obj.optInt("id"))
+                val fix = fixtureLookup[fid] ?: orderedFixtures.getOrNull(i)
+                val rawHome = obj.optString("home", obj.optString("h", ""))
+                val rawAway = obj.optString("away", obj.optString("a", ""))
                 val normalized = JSONObject().apply {
-                    put("fixtureId", obj.optInt("fixtureId", obj.optInt("id")))
-                    put("home", obj.optString("home", obj.optString("h")))
-                    put("away", obj.optString("away", obj.optString("a")))
+                    put("fixtureId", fid)
+                    put("home", resolveTeamName(rawHome, fix?.homeTeamName, "Home"))
+                    put("away", resolveTeamName(rawAway, fix?.awayTeamName, "Away"))
                     put("homeScore", obj.optInt("homeScore", obj.optInt("hs")))
                     put("awayScore", obj.optInt("awayScore", obj.optInt("as")))
                 }
@@ -1932,11 +1999,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
             val ranked = PrizeCalculator.sortAndRankLeaderboard(leaderboardRowsList)
             val sharesByRank = PrizeCalculator.computePrizeShares(ranked, pools)
-            val share1 = sharesByRank[1] ?: 0
-            val share2 = sharesByRank[2] ?: 0
-            val share3 = sharesByRank[3] ?: 0
-            val share4 = sharesByRank[4] ?: 0
-            val share5 = sharesByRank[5] ?: 0
+            val share1 = sharesByRank[1] ?: 0.0
+            val share2 = sharesByRank[2] ?: 0.0
+            val share3 = sharesByRank[3] ?: 0.0
+            val share4 = sharesByRank[4] ?: 0.0
+            val share5 = sharesByRank[5] ?: 0.0
 
             val scoresJsonArray = JSONArray()
             resolvedResults.forEach { r ->
@@ -1950,7 +2017,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
             val leaderboardJsonArray = JSONArray()
             ranked.forEach { (rank, row) ->
-                val prizeShare = sharesByRank[rank] ?: 0
+                val prizeShare = sharesByRank[rank] ?: 0.0
                 val prizeStr = PrizeCalculator.formatPrizeShareText(rank, prizeShare)
                 leaderboardJsonArray.put(
                     JSONObject().apply {
@@ -1962,7 +2029,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("outcome", row.outcome)
                         put("rank", rank)
                         put("prize", prizeStr)
-                        put("prizeAmount", prizeShare)
+                        put("prizeAmount", prizeShare.toInt())
+                        put("prizeAmountDecimal", PrizeCalculator.formatAmount(prizeShare))
                     }
                 )
             }
@@ -1987,12 +2055,15 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 put("results", scoresJsonArray)
                 put("leaderboard", leaderboardJsonArray)
                 put("allPredictions", allPredictionsArray)
+                if (pools.hasAnyPositivePrize()) {
+                    put("prizePool", pools.toJsonObject())
+                }
                 put("prizes", JSONObject().apply {
-                    put("firstPlacePool", "${pools.first} Nakfa (Share: $share1 Nfk each)")
-                    put("secondPlacePool", "${pools.second} Nakfa (Share: $share2 Nfk each)")
-                    put("thirdPlacePool", "${pools.third} Nakfa (Share: $share3 Nfk each)")
-                    put("fourthPlacePool", "${pools.fourth} Nakfa (Share: $share4 Nfk each)")
-                    put("fifthPlacePool", "${pools.fifth} Nakfa (Share: $share5 Nfk each)")
+                    put("firstPlacePool", "${pools.first} Nakfa (Share: ${PrizeCalculator.formatAmount(share1)} Nfk each)")
+                    put("secondPlacePool", "${pools.second} Nakfa (Share: ${PrizeCalculator.formatAmount(share2)} Nfk each)")
+                    put("thirdPlacePool", "${pools.third} Nakfa (Share: ${PrizeCalculator.formatAmount(share3)} Nfk each)")
+                    put("fourthPlacePool", "${pools.fourth} Nakfa (Share: ${PrizeCalculator.formatAmount(share4)} Nfk each)")
+                    put("fifthPlacePool", "${pools.fifth} Nakfa (Share: ${PrizeCalculator.formatAmount(share5)} Nfk each)")
                 })
                 put("exportedAt", System.currentTimeMillis())
             })

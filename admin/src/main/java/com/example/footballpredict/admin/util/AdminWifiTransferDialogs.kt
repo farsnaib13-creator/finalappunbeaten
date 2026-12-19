@@ -1,30 +1,60 @@
 package com.example.footballpredict.admin.util
 
 import android.Manifest
-import android.os.Build
+import android.annotation.SuppressLint
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.Preview as CameraPreview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.QrCode
+import androidx.compose.material.icons.filled.QrCodeScanner
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material.icons.filled.Send
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material.icons.filled.WifiTethering
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mlkit.vision.barcode.BarcodeScanning
+import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 @Composable
 fun AdminWifiDirectSendDialog(
@@ -36,38 +66,70 @@ fun AdminWifiDirectSendDialog(
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
+
+    var sessionKey by remember { mutableStateOf(0) }
+    var hotspotState by remember { mutableStateOf(HotspotQrSessionState()) }
+    var hotspotQrBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var showManualFallback by remember { mutableStateOf(false) }
+
+    // Manual IP fallback state
     var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
     var targetIp by remember { mutableStateOf("192.168.49.1") }
-    var isSending by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Tap a discovered participant device or enter their Receiver IP.") }
-    var sendSuccess by remember { mutableStateOf(false) }
-    var p2pPeers by remember { mutableStateOf<List<WifiDirectDevicePeer>>(emptyList()) }
-    var scanTrigger by remember { mutableStateOf(0) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            kotlinx.coroutines.delay(2000L)
-            localIp = WifiDirectTransferHelper.getLocalIpAddress()
-        }
-    }
-
+    var isSendingManual by remember { mutableStateOf(false) }
+    var manualStatus by remember { mutableStateOf("Tap a discovered participant device or enter their Receiver IP.") }
+    var manualSuccess by remember { mutableStateOf(false) }
     val nsdPeers by WifiDirectTransferHelper.discoverNsdPeers(context).collectAsState(initial = emptyList())
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
-        if (granted) scanTrigger++
-        else statusText = "Nearby Wi-Fi permission declined — direct IP transfer still works."
+        if (granted) {
+            sessionKey++
+        } else {
+            hotspotState = hotspotState.copy(
+                statusMessage = "Nearby Wi-Fi permission declined — same-Wi-Fi QR & manual IP still work."
+            )
+        }
     }
 
-    DisposableEffect(scanTrigger) {
-        val cleanup = WifiDirectTransferHelper.startWifiDirectDiscovery(
+    LaunchedEffect(Unit) {
+        if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
+            permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
+        }
+    }
+
+    // Automatically open Hotspot + TCP server & publish single crisp Hotspot QR code
+    LaunchedEffect(payloadJson, sessionKey) {
+        WifiDirectTransferHelper.startHotspotQrTransferServer(
             context = context,
-            onPeersUpdated = { p2pPeers = it },
-            onGroupOwnerIp = { goIp -> targetIp = goIp },
-            onStatus = { statusText = it }
+            payloadJson = payloadJson,
+            onStateChanged = { newState ->
+                hotspotState = newState
+            },
+            onClientTransferred = { count ->
+                onSentSuccess("Sent via Wi-Fi Hotspot QR to $count participant${if (count == 1) "" else "s"}!")
+            }
         )
-        onDispose { cleanup() }
+    }
+
+    LaunchedEffect(hotspotState.qrJson) {
+        val raw = hotspotState.qrJson
+        hotspotQrBitmap = if (!raw.isNullOrBlank()) {
+            withContext(Dispatchers.Default) {
+                QrBitmapHelper.createQrBitmap(raw, 640)
+            }
+        } else {
+            null
+        }
+    }
+
+    LaunchedEffect(showManualFallback) {
+        if (showManualFallback) {
+            while (true) {
+                localIp = WifiDirectTransferHelper.getLocalIpAddress()
+                delay(2000L)
+            }
+        }
     }
 
     AlertDialog(
@@ -79,11 +141,11 @@ fun AdminWifiDirectSendDialog(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi Direct", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.WifiTethering, contentDescription = "Wi-Fi Hotspot QR", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(title, fontWeight = FontWeight.Bold, fontSize = 16.sp)
                 }
-                IconButton(onClick = onDismiss, modifier = Modifier.size(48.dp)) {
+                IconButton(onClick = onDismiss) {
                     Icon(Icons.Default.Close, contentDescription = "Close")
                 }
             }
@@ -93,142 +155,503 @@ fun AdminWifiDirectSendDialog(
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalScroll(rememberScrollState()),
+                horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(subtitle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
 
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceVariant,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Admin IP: $localIp", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        val modeLabel = when (hotspotState.mode) {
+                            "hotspot" -> "Auto Hotspot Active: ${hotspotState.ssid}"
+                            "p2p" -> "Wi-Fi Direct Group: ${hotspotState.ssid}"
+                            "lan" -> "Same Wi-Fi Mode (${hotspotState.hostIp}:${hotspotState.port})"
+                            else -> "Opening Hotspot..."
+                        }
                         Text(
-                            statusText,
+                            text = modeLabel,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.testTag("admin_wifi_hotspot_mode")
+                        )
+                        if (hotspotState.ssid.isNotBlank() && hotspotState.passphrase.isNotBlank()) {
+                            Text(
+                                text = "Password: ${hotspotState.passphrase} • ${hotspotState.hostIp}:${hotspotState.port}",
+                                fontSize = 10.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = hotspotState.errorMessage ?: hotspotState.statusMessage,
                             fontSize = 11.sp,
-                            color = if (sendSuccess) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (hotspotState.transferredCount > 0) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.testTag("admin_wifi_hotspot_status")
                         )
                     }
                 }
 
-                OutlinedTextField(
-                    value = targetIp,
-                    onValueChange = { targetIp = it },
-                    label = { Text("Participant Receiver IP") },
-                    placeholder = { Text("192.168.49.x") },
-                    singleLine = true,
+                // Single Crisp Hotspot QR Code
+                Surface(
+                    color = Color.White,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("admin_wifi_target_ip_input"),
-                    shape = RoundedCornerShape(12.dp)
-                )
-
-                OutlinedButton(
-                    onClick = {
-                        if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
-                            permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
-                        } else {
-                            scanTrigger++
-                        }
-                    },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .testTag("admin_wifi_scan_peers_button"),
-                    shape = RoundedCornerShape(10.dp)
+                        .size(236.dp)
+                        .testTag("admin_wifi_hotspot_qr_container")
                 ) {
-                    Icon(Icons.Default.Refresh, contentDescription = "Scan Peers", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Scan Nearby Devices (Wi-Fi Direct / NSD)", fontSize = 11.sp)
+                    Box(
+                        contentAlignment = Alignment.Center,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(10.dp)
+                    ) {
+                        when {
+                            hotspotState.isStarting || hotspotQrBitmap == null -> {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                    Text("Opening Hotspot & QR...", fontSize = 11.sp, color = Color(0xFF334155))
+                                }
+                            }
+                            else -> {
+                                Image(
+                                    bitmap = hotspotQrBitmap!!.asImageBitmap(),
+                                    contentDescription = "Admin Hotspot Transfer QR Code",
+                                    filterQuality = FilterQuality.None,
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .testTag("admin_wifi_hotspot_qr_image")
+                                )
+                            }
+                        }
+                    }
                 }
 
-                if (nsdPeers.isNotEmpty() || p2pPeers.isNotEmpty()) {
-                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("Discovered Devices:", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        nsdPeers.forEach { peer ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        targetIp = peer.hostAddress
-                                        statusText = "Selected ${peer.serviceName} (${peer.hostAddress})"
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = "Users tap Wi-Fi Direct → Scan Hotspot QR. Multiple users can scan this same QR one after another!",
+                    fontSize = 10.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center
+                )
+
+                TextButton(
+                    onClick = { showManualFallback = !showManualFallback },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_wifi_toggle_manual_fallback")
+                ) {
+                    Text(
+                        text = if (showManualFallback) "Hide Manual IP Fallback" else "Advanced: Send by Manual IP",
+                        fontSize = 11.sp
+                    )
+                }
+
+                if (showManualFallback) {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text("Admin IP: $localIp • $manualStatus", fontSize = 10.sp, color = if (manualSuccess) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedTextField(
+                            value = targetIp,
+                            onValueChange = { targetIp = it },
+                            label = { Text("Participant Receiver IP") },
+                            placeholder = { Text("192.168.49.x") },
+                            singleLine = true,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_wifi_target_ip_input"),
+                            shape = RoundedCornerShape(12.dp)
+                        )
+                        if (nsdPeers.isNotEmpty()) {
+                            nsdPeers.forEach { peer ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable {
+                                            targetIp = peer.hostAddress
+                                            manualStatus = "Selected ${peer.serviceName} (${peer.hostAddress})"
+                                        }
                                 ) {
-                                    Text(peer.serviceName, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    Text(peer.hostAddress, fontSize = 11.sp)
+                                    Row(
+                                        modifier = Modifier.padding(10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(peer.serviceName, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                        Text(peer.hostAddress, fontSize = 11.sp)
+                                    }
                                 }
                             }
                         }
-                        p2pPeers.forEach { p2p ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.secondaryContainer,
-                                shape = RoundedCornerShape(8.dp),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable {
-                                        WifiDirectTransferHelper.connectToWifiDirectPeer(context, p2p.deviceAddress) {
-                                            statusText = it
-                                        }
-                                    }
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(10.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(p2p.deviceName, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                    Text(p2p.statusLabel, fontSize = 10.sp)
+                        OutlinedButton(
+                            onClick = {
+                                isSendingManual = true
+                                manualSuccess = false
+                                coroutineScope.launch {
+                                    val res = WifiDirectTransferHelper.sendDataToIpWithStatus(
+                                        ip = targetIp,
+                                        port = WifiDirectTransferHelper.DEFAULT_PORT,
+                                        jsonData = payloadJson
+                                    )
+                                    isSendingManual = false
+                                    manualSuccess = res.success
+                                    manualStatus = res.message
+                                    if (res.success) onSentSuccess(res.message)
                                 }
-                            }
+                            },
+                            enabled = !isSendingManual,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("admin_wifi_manual_send_button"),
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(if (isSendingManual) "Sending..." else "Send to IP", fontWeight = FontWeight.Bold)
                         }
                     }
                 }
             }
         },
         confirmButton = {
-            Button(
-                onClick = {
-                    isSending = true
-                    sendSuccess = false
-                    coroutineScope.launch {
-                        val res = WifiDirectTransferHelper.sendDataToIpWithStatus(
-                            ip = targetIp,
-                            port = WifiDirectTransferHelper.DEFAULT_PORT,
-                            jsonData = payloadJson
-                        )
-                        isSending = false
-                        sendSuccess = res.success
-                        statusText = res.message
-                        if (res.success) {
-                            onSentSuccess(res.message)
-                        }
-                    }
-                },
-                enabled = !isSending,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 48.dp)
-                    .testTag("admin_wifi_send_button"),
-                shape = RoundedCornerShape(12.dp)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                if (isSending) {
-                    CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = Color.White)
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Text("Sending...", fontWeight = FontWeight.Bold)
-                } else {
-                    Icon(Icons.Default.Send, contentDescription = "Send via Wi-Fi Direct", modifier = Modifier.size(16.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Send via Wi-Fi Direct", fontWeight = FontWeight.Bold)
+                OutlinedButton(
+                    onClick = {
+                        if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
+                            permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
+                        } else {
+                            sessionKey++
+                        }
+                    },
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_wifi_send_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = "Refresh Hotspot QR", modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Refresh QR", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                }
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_wifi_done_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text("Done", fontSize = 12.sp, fontWeight = FontWeight.Bold)
                 }
             }
         }
     )
+}
+
+@Composable
+fun AdminWifiDirectReceiveQrDialog(
+    initialQrRaw: String? = null,
+    onDismiss: () -> Unit,
+    onPayloadReceived: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
+    var isConnecting by remember { mutableStateOf(false) }
+    var receivedOk by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Scan a participant's Wi-Fi Hotspot QR code to auto-connect & receive their prediction.") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    fun handleQr(raw: String) {
+        if (isConnecting || receivedOk) return
+        val qrInfo = WifiQrInfo.parse(raw)
+        if (qrInfo == null) {
+            errorText = "Not a Wi-Fi Hotspot QR. Ask the participant to open the Wi-Fi Direct tab on their prediction."
+            return
+        }
+        isConnecting = true
+        errorText = null
+        coroutineScope.launch {
+            val result = WifiDirectTransferHelper.connectAndFetchFromWifiQr(
+                context = context,
+                qrInfo = qrInfo,
+                onStatus = { statusText = it }
+            )
+            isConnecting = false
+            if (result.success && !result.payload.isNullOrBlank()) {
+                receivedOk = true
+                statusText = result.message
+                onPayloadReceived(result.payload)
+            } else {
+                errorText = result.message
+                statusText = "Scan the participant's Hotspot QR again to retry."
+            }
+        }
+    }
+
+    LaunchedEffect(initialQrRaw) {
+        if (!initialQrRaw.isNullOrBlank()) {
+            handleQr(initialQrRaw)
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 24.dp)
+                .widthIn(max = 460.dp)
+                .testTag("admin_wifi_receive_qr_dialog"),
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surface,
+            tonalElevation = 2.dp
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            Icons.Default.QrCodeScanner,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(22.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Receive via Hotspot QR", fontWeight = FontWeight.Bold, fontSize = 17.sp)
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    if (!isConnecting && !receivedOk) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(220.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color(0xFF090D16)),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AdminWifiQrCameraScanner(onQrScanned = { handleQr(it) })
+                            Box(
+                                modifier = Modifier
+                                    .size(164.dp)
+                                    .border(
+                                        width = 2.dp,
+                                        color = Color.White.copy(alpha = 0.75f),
+                                        shape = RoundedCornerShape(16.dp)
+                                    )
+                            )
+                        }
+                    } else {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                if (receivedOk) {
+                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF00C853), modifier = Modifier.size(40.dp))
+                                } else {
+                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                }
+                                Text(
+                                    text = statusText,
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    color = if (receivedOk) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = errorText ?: statusText,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = when {
+                                receivedOk -> Color(0xFF00C853)
+                                errorText != null -> MaterialTheme.colorScheme.error
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            },
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+
+                Button(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Text(if (receivedOk) "Done" else "Close", fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AdminWifiQrCameraScanner(
+    onQrScanned: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var hasCameraPermission by remember {
+        mutableStateOf(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        )
+    }
+
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission(),
+        onResult = { granted -> hasCameraPermission = granted }
+    )
+
+    LaunchedEffect(Unit) {
+        if (!hasCameraPermission) {
+            launcher.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    if (hasCameraPermission) {
+        DisposableEffect(Unit) {
+            onDispose {
+                runCatching {
+                    ProcessCameraProvider.getInstance(context).get().unbindAll()
+                }
+            }
+        }
+        AndroidView(
+            factory = { ctx ->
+                val previewView = PreviewView(ctx).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                }
+                val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
+                cameraProviderFuture.addListener({
+                    val cameraProvider = cameraProviderFuture.get()
+                    val preview = CameraPreview.Builder().build().also {
+                        it.setSurfaceProvider(previewView.surfaceProvider)
+                    }
+                    val barcodeScanner = BarcodeScanning.getClient()
+                    val executor = Executors.newSingleThreadExecutor()
+                    val isProcessing = AtomicBoolean(false)
+                    var lastRaw = ""
+                    var lastAt = 0L
+
+                    @SuppressLint("UnsafeOptInUsageError")
+                    val imageAnalysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build().also { analysis ->
+                            analysis.setAnalyzer(executor) { imageProxy ->
+                                val mediaImage = imageProxy.image
+                                if (mediaImage != null && isProcessing.compareAndSet(false, true)) {
+                                    val image = InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
+                                    barcodeScanner.process(image)
+                                        .addOnSuccessListener { barcodes ->
+                                            val now = System.currentTimeMillis()
+                                            for (barcode in barcodes) {
+                                                barcode.rawValue?.let { raw ->
+                                                    if (raw != lastRaw || now - lastAt >= 800L) {
+                                                        lastRaw = raw
+                                                        lastAt = now
+                                                        onQrScanned(raw)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        .addOnCompleteListener {
+                                            isProcessing.set(false)
+                                            imageProxy.close()
+                                        }
+                                } else {
+                                    imageProxy.close()
+                                }
+                            }
+                        }
+
+                    try {
+                        cameraProvider.unbindAll()
+                        cameraProvider.bindToLifecycle(
+                            lifecycleOwner,
+                            CameraSelector.DEFAULT_BACK_CAMERA,
+                            preview,
+                            imageAnalysis
+                        )
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                }, ContextCompat.getMainExecutor(context))
+                previewView
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .clip(RoundedCornerShape(16.dp))
+        )
+    } else {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Icon(Icons.Default.QrCode, contentDescription = null, tint = Color.White, modifier = Modifier.size(32.dp))
+            Spacer(modifier = Modifier.height(8.dp))
+            Text("Camera permission is required to scan Hotspot QR.", color = Color.White, fontSize = 12.sp, textAlign = TextAlign.Center)
+            Spacer(modifier = Modifier.height(8.dp))
+            Button(
+                onClick = { launcher.launch(Manifest.permission.CAMERA) },
+                modifier = Modifier.heightIn(min = 48.dp)
+            ) {
+                Text("Grant Camera Permission", fontSize = 12.sp)
+            }
+        }
+    }
 }

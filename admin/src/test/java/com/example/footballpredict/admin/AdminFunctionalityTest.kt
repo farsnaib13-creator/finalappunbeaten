@@ -1091,11 +1091,34 @@ class AdminFunctionalityTest {
 
         val pools = PrizePools(first = 1000, second = 500, third = 250, fourth = 150, fifth = 100)
         val shares = PrizeCalculator.computePrizeShares(ranked, pools)
-        assertEquals(500, shares[1]) // 1000 / 2
-        assertEquals(0, shares[2])   // #2 skipped under 1224
-        assertEquals(250, shares[3]) // full 3rd
-        assertEquals(75, shares[4])  // 150 / 2
-        assertEquals(0, shares[5])   // #5 skipped when 2 tie at #4
+        // Absorbed-position rule:
+        // 2 tied at 1st absorb 1st+2nd => (1000 + 500) / 2 = 750.00
+        assertEquals(750.0, shares[1]!!, 0.001)
+        assertNull(shares[2])
+        // 1 at 3rd gets 3rd => 250.00
+        assertEquals(250.0, shares[3]!!, 0.001)
+        // 2 tied at 4th absorb 4th+5th => (150 + 100) / 2 = 125.00
+        assertEquals(125.0, shares[4]!!, 0.001)
+        assertNull(shares[5])
+        // 6th place is out of bounds => 0.00
+        assertEquals(0.0, shares[6]!!, 0.001)
+
+        // Exact user-specified verification example:
+        // prizePool = [500, 300, 200, 100, 50], 3 tie for 1st -> 333.33 each; 2 tie for 4th -> 75.00 each
+        val exampleRows = listOf(
+            LeaderboardRow("T1A", "e1", points = 10, exact = 2, margin = 2, outcome = 0, predictionRows = emptyList()),
+            LeaderboardRow("T1B", "e2", points = 10, exact = 2, margin = 2, outcome = 0, predictionRows = emptyList()),
+            LeaderboardRow("T1C", "e3", points = 10, exact = 2, margin = 2, outcome = 0, predictionRows = emptyList()),
+            LeaderboardRow("T4A", "e4", points = 6, exact = 1, margin = 1, outcome = 1, predictionRows = emptyList()),
+            LeaderboardRow("T4B", "e5", points = 6, exact = 1, margin = 1, outcome = 1, predictionRows = emptyList())
+        )
+        val exampleRanked = PrizeCalculator.sortAndRankLeaderboard(exampleRows)
+        val examplePools = PrizePools(first = 500, second = 300, third = 200, fourth = 100, fifth = 50)
+        val exampleShares = PrizeCalculator.computePrizeShares(exampleRanked, examplePools)
+        assertEquals(333.33, exampleShares[1]!!, 0.0001)
+        assertEquals(75.00, exampleShares[4]!!, 0.0001)
+        assertEquals("333.33", PrizeCalculator.formatAmount(exampleShares[1]!!))
+        assertEquals("75.00", PrizeCalculator.formatAmount(exampleShares[4]!!))
 
         // 2. ViewModel + AdminSettings persistence + Sync JSON + PDF export with 1st-5th slots
         val viewModel = AdminViewModel(app)
@@ -1105,11 +1128,11 @@ class AdminFunctionalityTest {
         val fId = viewModel.publishedFixtures.value.first()["id"] as Int
 
         listOf(
-            "P1_Exact" to (2 to 1),  // 3 pts
-            "P2_Margin" to (1 to 0), // 2 pts
-            "P3_OutA" to (3 to 0),   // 1 pt
-            "P4_OutB" to (4 to 0),   // 1 pt
-            "P5_Miss" to (0 to 2)    // 0 pts
+            "P1_Exact" to (2 to 1),  // 3 pts -> 1st (1000)
+            "P2_Margin" to (1 to 0), // 2 pts -> 2nd (500)
+            "P3_OutA" to (3 to 0),   // 1 pt  -> tied 3rd (absorbs 3rd+4th = (250+150)/2 = 200.00)
+            "P4_OutB" to (4 to 0),   // 1 pt  -> tied 3rd (200.00)
+            "P5_Miss" to (0 to 2)    // 0 pts -> 5th (100.00)
         ).forEach { (name, score) ->
             val d = CompletableDeferred<Boolean>()
             viewModel.placeAdminPrediction(name, mapOf(fId to score)) { ok, _ -> d.complete(ok) }
@@ -1145,11 +1168,11 @@ class AdminFunctionalityTest {
         val p3 = rows.first { it.getString("username") == "P3_OutA" }
         val p4 = rows.first { it.getString("username") == "P4_OutB" }
         val p5 = rows.first { it.getString("username") == "P5_Miss" }
-        assertEquals(1000, p1.getInt("prizeAmount"))
-        assertEquals(500, p2.getInt("prizeAmount"))
-        assertEquals(125, p3.getInt("prizeAmount")) // #3 split 250 / 2
-        assertEquals(125, p4.getInt("prizeAmount")) // #3 split 250 / 2
-        assertEquals(100, p5.getInt("prizeAmount")) // #5 gets full 5th place 100 Nfk!
+        assertEquals(1000.0, p1.getDouble("prizeAmountDecimal"), 0.001)
+        assertEquals(500.0, p2.getDouble("prizeAmountDecimal"), 0.001)
+        assertEquals(200.0, p3.getDouble("prizeAmountDecimal"), 0.001) // #3 absorbs 3rd+4th = (250+150)/2
+        assertEquals(200.0, p4.getDouble("prizeAmountDecimal"), 0.001)
+        assertEquals(100.0, p5.getDouble("prizeAmountDecimal"), 0.001) // #5 gets full 5th place 100 Nfk
 
         val pdfUri = PdfGenerator.generateStandingsPdf(
             context = app,
@@ -2205,7 +2228,251 @@ class AdminFunctionalityTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_payment_row_${unpaidUser.id}").assertDoesNotExist()
     }
+
+    @Test
+    fun adminPredictionScan_resolvesFixtureTeamNamesInsteadOfHomeAndAway() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(29)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(29).first().size == 1 } }
+        val fixture = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(29).first().first() }
+
+        // Ultra-compact user QR payload (omits home/away names, sending only id/hs/as)
+        val compactQr = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB")
+            put("d", "dev_qr_01")
+            put("u", "CompactUser")
+            put("mw", 29)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", fixture.id)
+                    put("hs", 2)
+                    put("as", 1)
+                })
+            })
+        }).toString()
+
+        viewModel.processScannedQrCode(compactQr)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(29).first().size == 1 } }
+
+        val savedPred = runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(29).first().first() }
+        assertTrue(savedPred.predictionsJson.contains("Arsenal"))
+        assertTrue(savedPred.predictionsJson.contains("Chelsea"))
+
+        val fixturesList = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(29).first() }
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminPredictionCard(
+                    pred = savedPred,
+                    fixtures = fixturesList
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Arsenal vs Chelsea").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Home vs Away").assertDoesNotExist()
+    }
+
+    @Test
+    fun adminShareAllPicks_warnsBeforeSharingWithoutPrizesAndShowsPrizeNearPointsInStandings(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(30)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(30).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(30).first().first().id }
+
+        // 3 players tie for 1st (2-1 exact), 2 players tie for 4th (3-0 outcome)
+        listOf(
+            "Tie1A" to (2 to 1),
+            "Tie1B" to (2 to 1),
+            "Tie1C" to (2 to 1),
+            "Tie4A" to (3 to 0),
+            "Tie4B" to (3 to 0)
+        ).forEach { (name, score) ->
+            val d = CompletableDeferred<Boolean>()
+            viewModel.placeAdminPrediction(name, mapOf(fId to score)) { ok, _ -> d.complete(ok) }
+            waitUntil { d.isCompleted }
+            assertTrue(d.await())
+        }
+        viewModel.lockMatchweekPermanently()
+
+        val calcDone = CompletableDeferred<Boolean>()
+        viewModel.saveResultsAndCalculateStandings(
+            listOf(AdminMatchResultEntity(fixtureId = fId, matchweek = 30, homeScore = 2, awayScore = 1, isPending = false))
+        ) { calcDone.complete(true) }
+        waitUntil { calcDone.isCompleted }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        waitUntil { viewModel.allPredictions.value.size == 5 }
+        composeTestRule.waitForIdle()
+
+        // Navigate to Preds tab and tap Share QR WITHOUT saved prizes -> warning dialog must show!
+        composeTestRule.onNodeWithText("Preds (5)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_share_all_qr_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_missing_prize_warning_dialog").assertIsDisplayed()
+
+        // Tap "Enter Prizes First" -> navigates directly to Standings tab
+        composeTestRule.onNodeWithTag("admin_warning_go_to_prizes_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_list").assertIsDisplayed()
+
+        // Save prizes [500, 300, 200, 100, 50]
+        viewModel.setPrizes("500", "300", "200", "100", "50")
+        composeTestRule.waitForIdle()
+
+        // Verify Admin Standings displays live total pool banner and 333.33 Nfk / 75.00 Nfk with trophy IconButtons right of points
+        composeTestRule.onNodeWithTag("admin_prize_total_banner", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_row_Tie1A"))
+        composeTestRule.onNodeWithTag("admin_standings_prize_icon_Tie1A", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_standings_prize_Tie1A", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("333.33 Nfk", substring = false)
+
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_row_Tie4A"))
+        composeTestRule.onNodeWithTag("admin_standings_prize_icon_Tie4A", useUnmergedTree = true)
+            .assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_standings_prize_Tie4A", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextContains("75.00 Nfk", substring = false)
+
+        // Verify All Picks export payload now embeds prizePool for User app transfer!
+        val allPicksPayload = JSONObject(viewModel.generateAllPredictionsExportPayloadJson()!!)
+        val ppObj = allPicksPayload.getJSONObject("prizePool")
+        assertEquals(500, ppObj.getInt("first"))
+        assertEquals(300, ppObj.getInt("second"))
+        assertEquals(200, ppObj.getInt("third"))
+        assertEquals(100, ppObj.getInt("fourth"))
+        assertEquals(50, ppObj.getInt("fifth"))
+    }
+
+    @Test
+    fun adminHotspotQrTransfer_roundtripAndScanUserQrButtonVisible(): Unit = runBlocking {
+        // 1. Verify Admin WifiQrInfo & TCP pull roundtrip
+        val payload = """{"type":"FP_GAMEWEEK_FIXTURES_EXPORT","matchweek":31}"""
+        val token = "adm_tok_9876"
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverJob = launch(Dispatchers.IO) {
+            server.use { srv ->
+                val client = srv.accept()
+                client.use { sock ->
+                    val line = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream())).readLine()
+                    val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(sock.getOutputStream()))
+                    if (line == "PULL $token") {
+                        writer.write("$payload\n")
+                    } else {
+                        writer.write("ERR_TOKEN\n")
+                    }
+                    writer.flush()
+                }
+            }
+        }
+
+        val info = com.example.footballpredict.admin.util.WifiQrInfo(
+            ssid = "AdminHotspot_77",
+            passphrase = "adminpass",
+            host = "127.0.0.1",
+            port = port,
+            token = token,
+            mode = "lan"
+        )
+        val parsed = com.example.footballpredict.admin.util.WifiQrInfo.parse(info.toQrJson())
+        assertNotNull(parsed)
+        assertEquals("AdminHotspot_77", parsed!!.ssid)
+        assertEquals(port, parsed.port)
+
+        val fetched = WifiDirectTransferHelper.pullPayloadFromServer(
+            host = parsed.host,
+            port = parsed.port,
+            token = parsed.token
+        )
+        assertTrue(fetched.success)
+        assertEquals(payload, fetched.payload)
+        serverJob.cancelAndJoin()
+
+        // 2. Verify Predictions tab renders Scan User Hotspot QR button
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(31)
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Preds (0)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_wifi_scan_user_qr_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun adminHotspotQrServer_concurrentMultiClientAndGatewayFallbackWorks() = runBlocking {
+        val samplePayload = """{"type":"FP_GAMEWEEK_FIXTURES_EXPORT","matchweek":31,"fixtures":[]}"""
+        val readyState = CompletableDeferred<com.example.footballpredict.admin.util.HotspotQrSessionState>()
+        val deliveredCounts = mutableListOf<Int>()
+
+        val serverJob = launch(Dispatchers.IO) {
+            WifiDirectTransferHelper.startHotspotQrTransferServer(
+                context = app,
+                payloadJson = samplePayload,
+                onStateChanged = { state ->
+                    if (!state.isStarting && !state.qrJson.isNullOrBlank() && !readyState.isCompleted) {
+                        readyState.complete(state)
+                    }
+                    if (state.transferredCount > 0) {
+                        synchronized(deliveredCounts) { deliveredCounts.add(state.transferredCount) }
+                    }
+                },
+                onClientTransferred = { count ->
+                    synchronized(deliveredCounts) { deliveredCounts.add(count) }
+                }
+            )
+        }
+
+        val session = withTimeout(5000L) { readyState.await() }
+        val qrJson = session.qrJson!!
+        assertTrue(com.example.footballpredict.admin.util.WifiQrInfo.isWifiQrPayload(qrJson))
+        val parsed = com.example.footballpredict.admin.util.WifiQrInfo.parse(qrJson)!!
+
+        // Concurrent downloads from 2 clients (including candidate gateway fallback)
+        val first = WifiDirectTransferHelper.pullPayloadFromServer("127.0.0.1", parsed.port, parsed.token)
+        assertTrue(first.success)
+        assertEquals(samplePayload, first.payload)
+
+        val fallback = WifiDirectTransferHelper.pullPayloadFromCandidates(
+            hosts = listOf("192.0.2.1", "127.0.0.1"),
+            port = parsed.port,
+            token = parsed.token,
+            rounds = 1
+        )
+        assertTrue(fallback.success)
+        assertEquals(samplePayload, fallback.payload)
+
+        val badToken = WifiDirectTransferHelper.pullPayloadFromServer("127.0.0.1", parsed.port, "bad_tok")
+        assertFalse(badToken.success)
+
+        waitUntil { synchronized(deliveredCounts) { deliveredCounts.any { it >= 2 } } }
+        serverJob.cancelAndJoin()
+    }
 }
+
 
 
 

@@ -54,8 +54,8 @@ fun AppNavigation() {
     val startDestination = Routes.MATCHES
     val navBackStackEntry by navController.currentBackStackEntryAsState()
 
-    val currentRoute = navBackStackEntry?.destination?.route
-    val showNavElements = currentRoute in listOf(Routes.MATCHES, Routes.MY_PICKS, Routes.STANDINGS, Routes.SETTINGS)
+    val currentRoute = navBackStackEntry?.destination?.route ?: startDestination
+    val showNavElements = true
 
     val currentScreenTitle = when (currentRoute) {
         Routes.MATCHES -> AppStrings.get("matches")
@@ -68,14 +68,19 @@ fun AppNavigation() {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
 
+    LaunchedEffect(Unit) {
+        if (drawerState.isOpen) {
+            drawerState.snapTo(DrawerValue.Closed)
+        }
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         gesturesEnabled = showNavElements,
         drawerContent = {
-            if (showNavElements) {
-                ModalDrawerSheet(
-                    drawerContainerColor = MaterialTheme.colorScheme.surface
-                ) {
+            ModalDrawerSheet(
+                drawerContainerColor = MaterialTheme.colorScheme.surface
+            ) {
                     Column(
                         modifier = Modifier
                             .fillMaxHeight()
@@ -167,7 +172,6 @@ fun AppNavigation() {
                             )
                         }
                     }
-                }
             }
         }
     ) {
@@ -175,32 +179,40 @@ fun AppNavigation() {
             topBar = {
                 if (showNavElements) {
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = RoundedCornerShape(bottomStart = 14.dp, bottomEnd = 14.dp),
-                        tonalElevation = 4.dp,
-                        shadowElevation = 4.dp,
+                        color = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
                         modifier = Modifier.testTag("app_compact_top_bar")
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .windowInsetsPadding(WindowInsets.statusBars)
-                                .height(48.dp)
-                                .padding(horizontal = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            IconButton(
-                                onClick = { coroutineScope.launch { drawerState.open() } },
-                                modifier = Modifier.size(48.dp)
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.statusBars)
+                                    .height(52.dp)
+                                    .padding(horizontal = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Menu, contentDescription = AppStrings.get("nav_menu"))
+                                IconButton(
+                                    onClick = { coroutineScope.launch { drawerState.open() } },
+                                    modifier = Modifier.size(48.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Menu,
+                                        contentDescription = AppStrings.get("nav_menu"),
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                                Text(
+                                    text = currentScreenTitle,
+                                    style = MaterialTheme.typography.titleLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
                             }
-                            Text(
-                                text = currentScreenTitle,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 17.sp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                maxLines = 1
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                             )
                         }
                     }
@@ -210,60 +222,67 @@ fun AppNavigation() {
                 if (showNavElements) {
                     Surface(
                         color = MaterialTheme.colorScheme.surface,
-                        tonalElevation = 8.dp,
-                        shadowElevation = 8.dp,
+                        tonalElevation = 0.dp,
+                        shadowElevation = 0.dp,
                         modifier = Modifier.testTag("app_compact_bottom_bar")
                     ) {
-                        val navItems = listOf(
-                            Triple(Routes.MATCHES, AppStrings.get("matches"), Icons.Default.SportsSoccer),
-                            Triple(Routes.MY_PICKS, AppStrings.get("all_picks"), Icons.Default.List),
-                            Triple(Routes.STANDINGS, AppStrings.get("live_table"), Icons.Default.BarChart),
-                            Triple(Routes.SETTINGS, AppStrings.get("settings"), Icons.Default.Settings)
-                        )
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                                .height(56.dp)
-                                .padding(horizontal = 4.dp),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            navItems.forEach { (route, label, icon) ->
-                                val selected = currentRoute == route
-                                val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                                Surface(
-                                    onClick = {
-                                        if (currentRoute != route) {
-                                            if (route == Routes.MATCHES) {
-                                                navController.navigate(Routes.MATCHES) {
-                                                    popUpTo(Routes.MATCHES) { inclusive = true }
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            HorizontalDivider(
+                                thickness = 1.dp,
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            )
+                            val navItems = listOf(
+                                Triple(Routes.MATCHES, AppStrings.get("matches"), Icons.Default.SportsSoccer),
+                                Triple(Routes.MY_PICKS, AppStrings.get("all_picks"), Icons.Default.List),
+                                Triple(Routes.STANDINGS, AppStrings.get("live_table"), Icons.Default.BarChart),
+                                Triple(Routes.SETTINGS, AppStrings.get("settings"), Icons.Default.Settings)
+                            )
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                                    .height(60.dp)
+                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.SpaceEvenly,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                navItems.forEach { (route, label, icon) ->
+                                    val selected = currentRoute == route
+                                    val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                    Surface(
+                                        onClick = {
+                                            if (currentRoute != route) {
+                                                if (route == Routes.MATCHES) {
+                                                    navController.navigate(Routes.MATCHES) {
+                                                        popUpTo(Routes.MATCHES) { inclusive = true }
+                                                    }
+                                                } else {
+                                                    navController.navigate(route)
                                                 }
-                                            } else {
-                                                navController.navigate(route)
                                             }
-                                        }
-                                    },
-                                    color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                        .padding(horizontal = 2.dp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
+                                        },
+                                        color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .padding(horizontal = 3.dp)
                                     ) {
-                                        Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(18.dp))
-                                        Text(
-                                            text = label,
-                                            fontSize = 10.sp,
-                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-                                            color = tint,
-                                            maxLines = 1
-                                        )
+                                        Column(
+                                            modifier = Modifier.fillMaxSize(),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(19.dp))
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = label,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                                color = tint,
+                                                maxLines = 1
+                                            )
+                                        }
                                     }
                                 }
                             }

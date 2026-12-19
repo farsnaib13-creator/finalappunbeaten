@@ -127,7 +127,7 @@ object PdfGenerator {
                     leaderboard.take(20).forEach { (rank, row) ->
                         if (startY > 780f) return@forEach
 
-                        val share = sharesByRank[rank] ?: 0
+                        val share = sharesByRank[rank] ?: 0.0
                         paint.color = Color.parseColor("#0F172A")
                         canvas.drawText("#$rank", 40f, startY, paint)
                         canvas.drawText("@${row.username}", 85f, startY, paint)
@@ -139,8 +139,8 @@ object PdfGenerator {
                         paint.color = Color.parseColor("#0284C7")
                         canvas.drawText("${row.points} Pts", 390f, startY, paint)
 
-                        paint.color = if (share > 0) Color.parseColor("#16A34A") else Color.parseColor("#64748B")
-                        canvas.drawText(if (share > 0) "$share Nfk" else "-", 460f, startY, paint)
+                        paint.color = if (share > 0.0) Color.parseColor("#16A34A") else Color.parseColor("#64748B")
+                        canvas.drawText(if (share > 0.0) "${PrizeCalculator.formatAmount(share)} Nfk" else "-", 460f, startY, paint)
 
                         paint.isFakeBoldText = false
                         paint.color = Color.parseColor("#E2E8F0")
@@ -749,15 +749,15 @@ object PdfGenerator {
         matchweek: Int,
         leaderboard: List<Pair<Int, LeaderboardRow>>,
         pools: PrizePools,
-        sharesByRank: Map<Int, Int>
+        sharesByRank: Map<Int, Double>
     ) {
         val lines = buildList {
             add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Official Standings")
             add("Prizes: 1st=${pools.first} | 2nd=${pools.second} | 3rd=${pools.third} | 4th=${pools.fourth} | 5th=${pools.fifth} Nfk")
             add("Rank | Username | EX | MG | OT | Points | Prize")
             leaderboard.take(20).forEach { (rank, row) ->
-                val share = sharesByRank[rank] ?: 0
-                val prizeStr = if (share > 0) "$share Nfk" else "-"
+                val share = sharesByRank[rank] ?: 0.0
+                val prizeStr = if (share > 0.0) "${PrizeCalculator.formatAmount(share)} Nfk" else "-"
                 add("#$rank | @${row.username} | ${row.exact} | ${row.margin} | ${row.outcome} | ${row.points} Pts | $prizeStr")
             }
         }

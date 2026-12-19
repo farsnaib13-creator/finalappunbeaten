@@ -90,6 +90,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
@@ -109,6 +110,7 @@ import coil.compose.AsyncImage
 import com.example.footballpredict.admin.activation.AdminActivationManager
 import com.example.footballpredict.admin.activation.AdminActivationScreen
 import com.example.footballpredict.admin.api.PremierLeagueApiRepository
+import com.example.footballpredict.admin.db.AdminFixtureEntity
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminPredictionEntity
 import com.example.footballpredict.admin.scoring.PrizeCalculator
@@ -237,6 +239,7 @@ fun AdminAppContent(
     val selectedMatchweek by viewModel.selectedMatchweek.collectAsState()
     val allPredictions by viewModel.allPredictions.collectAsState()
     val currentMatchResults by viewModel.currentMatchResults.collectAsState()
+    val currentFixtures by viewModel.currentFixtures.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val duplicateWarningMessage by viewModel.duplicateWarningMessage.collectAsState()
     val resultsQrBitmap by viewModel.resultsQrBitmap.collectAsState()
@@ -259,6 +262,8 @@ fun AdminAppContent(
         }
     }
     var showSmsImportDialog by remember { mutableStateOf(false) }
+    var showAdminWifiReceiveQrDialog by remember { mutableStateOf(false) }
+    var pendingAdminWifiQrRaw by remember { mutableStateOf<String?>(null) }
     var wifiStatusText by remember { mutableStateOf("Listening on port ${WifiDirectTransferHelper.DEFAULT_PORT}") }
     var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
 
@@ -278,11 +283,64 @@ fun AdminAppContent(
     var pendingAfterLockAction by remember { mutableStateOf<(() -> Unit)?>(null) }
 
     // Share All Predictions & Backup Window state
+    val coroutineScope = rememberCoroutineScope()
     var isGeneratingAllPicksQr by remember { mutableStateOf(false) }
     var animatedAllPicksQrBitmaps by remember { mutableStateOf<List<Bitmap>>(emptyList()) }
     var wifiAllPicksPayload by remember { mutableStateOf<String?>(null) }
+    var pendingAllPicksShareAction by remember { mutableStateOf<String?>(null) }
     var showBackupRestoreWindow by remember { mutableStateOf(false) }
     var predictionPendingDelete by remember { mutableStateOf<AdminPredictionEntity?>(null) }
+
+    fun executeAllPicksShare(action: String) {
+        when (action) {
+            "QR" -> {
+                coroutineScope.launch {
+                    isGeneratingAllPicksQr = true
+                    try {
+                        val bitmaps = viewModel.generateAllPredictionsAnimatedQrBitmaps()
+                        if (bitmaps.isNotEmpty()) {
+                            animatedAllPicksQrBitmaps = bitmaps
+                        }
+                    } finally {
+                        isGeneratingAllPicksQr = false
+                    }
+                }
+            }
+            "FILE" -> {
+                coroutineScope.launch {
+                    val uri = viewModel.generateAllPredictionsExportFile(context)
+                    uri?.let {
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "*/*"
+                            putExtra(Intent.EXTRA_STREAM, it)
+                            putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${selectedMatchweek}_All_Predictions.fnc")
+                            clipData = android.content.ClipData.newRawUri("All Picks FNC", it)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        runCatching {
+                            context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
+                        }
+                    }
+                }
+            }
+            "WIFI" -> {
+                coroutineScope.launch {
+                    val payload = viewModel.generateAllPredictionsExportPayloadJson()
+                    if (payload != null) {
+                        wifiAllPicksPayload = payload
+                    }
+                }
+            }
+        }
+    }
+
+    fun requestAllPicksShare(action: String) {
+        if (!viewModel.hasSavedPrizes()) {
+            pendingAllPicksShareAction = action
+        } else {
+            executeAllPicksShare(action)
+        }
+    }
 
     val deviceCredentialLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
@@ -334,7 +392,6 @@ fun AdminAppContent(
     }
 
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
-    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     LaunchedEffect(statusMessage) {
@@ -630,7 +687,8 @@ fun AdminAppContent(
                             viewModel = viewModel,
                             selectedMatchweek = selectedMatchweek,
                             allPredictions = allPredictions,
-                            currentMatchResults = currentMatchResults
+                            currentMatchResults = currentMatchResults,
+                            fixtures = currentFixtures
                         )
                     }
                     3 -> {
@@ -798,19 +856,7 @@ fun AdminAppContent(
                                                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                                                 ) {
                                                     Button(
-                                                        onClick = {
-                                                            coroutineScope.launch {
-                                                                isGeneratingAllPicksQr = true
-                                                                try {
-                                                                    val bitmaps = viewModel.generateAllPredictionsAnimatedQrBitmaps()
-                                                                    if (bitmaps.isNotEmpty()) {
-                                                                        animatedAllPicksQrBitmaps = bitmaps
-                                                                    }
-                                                                } finally {
-                                                                    isGeneratingAllPicksQr = false
-                                                                }
-                                                            }
-                                                        },
+                                                        onClick = { requestAllPicksShare("QR") },
                                                         enabled = !isGeneratingAllPicksQr,
                                                         modifier = Modifier
                                                             .weight(1f)
@@ -832,23 +878,7 @@ fun AdminAppContent(
                                                     }
 
                                                     Button(
-                                                        onClick = {
-                                                            coroutineScope.launch {
-                                                                val uri = viewModel.generateAllPredictionsExportFile(context)
-                                                                uri?.let {
-                                                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                                                        type = "*/*"
-                                                                        putExtra(Intent.EXTRA_STREAM, it)
-                                                                        putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${selectedMatchweek}_All_Predictions.fnc")
-                                                                        clipData = android.content.ClipData.newRawUri("All Picks FNC", it)
-                                                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                                    }
-                                                                    runCatching {
-                                                                        context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
-                                                                    }
-                                                                }
-                                                            }
-                                                        },
+                                                        onClick = { requestAllPicksShare("FILE") },
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .heightIn(min = 48.dp)
@@ -863,14 +893,7 @@ fun AdminAppContent(
                                                     }
 
                                                     Button(
-                                                        onClick = {
-                                                            coroutineScope.launch {
-                                                                val payload = viewModel.generateAllPredictionsExportPayloadJson()
-                                                                if (payload != null) {
-                                                                    wifiAllPicksPayload = payload
-                                                                }
-                                                            }
-                                                        },
+                                                        onClick = { requestAllPicksShare("WIFI") },
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .heightIn(min = 48.dp)
@@ -976,27 +999,47 @@ fun AdminAppContent(
 
                                         Surface(
                                             color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = RoundedCornerShape(8.dp),
+                                            shape = RoundedCornerShape(10.dp),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Row(
+                                            Column(
                                                 modifier = Modifier.padding(10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi Direct Receiver", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
-                                                Column {
-                                                    Text(
-                                                        text = if (isMatchweekLocked) "Wi-Fi Direct Receiver Paused (Locked)" else wifiStatusText,
-                                                        fontSize = 11.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                                    )
-                                                    Text(
-                                                        text = "Admin IP: $localIp:${WifiDirectTransferHelper.DEFAULT_PORT}",
-                                                        fontSize = 10.sp,
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    Icon(Icons.Default.Wifi, contentDescription = "Wi-Fi Direct Receiver", modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.primary)
+                                                    Column {
+                                                        Text(
+                                                            text = if (isMatchweekLocked) "Wi-Fi Direct Receiver Paused (Locked)" else wifiStatusText,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                        )
+                                                        Text(
+                                                            text = "Manual Fallback IP: $localIp:${WifiDirectTransferHelper.DEFAULT_PORT}",
+                                                            fontSize = 10.sp,
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                    }
+                                                }
+                                                Button(
+                                                    onClick = {
+                                                        pendingAdminWifiQrRaw = null
+                                                        showAdminWifiReceiveQrDialog = true
+                                                    },
+                                                    enabled = !isMatchweekLocked,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = 48.dp)
+                                                        .testTag("admin_wifi_scan_user_qr_button"),
+                                                    shape = RoundedCornerShape(10.dp)
+                                                ) {
+                                                    Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan User Hotspot QR", modifier = Modifier.size(18.dp))
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                    Text("Scan User Hotspot QR (Wi-Fi Direct)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                                 }
                                             }
                                         }
@@ -1223,6 +1266,7 @@ fun AdminAppContent(
                                 items(filteredPredictions, key = { it.id }) { pred ->
                                     AdminPredictionCard(
                                         pred = pred,
+                                        fixtures = currentFixtures,
                                         isLocked = isMatchweekLocked,
                                         entryFee = feePerPlayer,
                                         onTogglePaid = { viewModel.togglePredictionPaid(pred) },
@@ -1295,6 +1339,58 @@ fun AdminAppContent(
                     modifier = Modifier.testTag("admin_delete_prediction_cancel")
                 ) {
                     Text("Cancel")
+                }
+            }
+        )
+    }
+
+    pendingAllPicksShareAction?.let { actionToRun ->
+        AlertDialog(
+            onDismissRequest = { pendingAllPicksShareAction = null },
+            modifier = Modifier.testTag("admin_missing_prize_warning_dialog"),
+            icon = {
+                Icon(
+                    Icons.Default.Warning,
+                    contentDescription = "Missing Prizes Warning",
+                    tint = Color(0xFFF59E0B)
+                )
+            },
+            title = {
+                Text(
+                    text = "Prizes Not Set Yet",
+                    fontWeight = FontWeight.Bold
+                )
+            },
+            text = {
+                Text(
+                    text = "You haven't entered and saved the prizes for Game #$selectedMatchweek yet.\n\nIf you enter and save prizes first, they will be transferred automatically with All Picks so users can see the live prize splits on their Standings screen.",
+                    fontSize = 13.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        pendingAllPicksShareAction = null
+                        selectedTab = 2
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_warning_go_to_prizes_button")
+                ) {
+                    Text("Enter Prizes First", fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        pendingAllPicksShareAction = null
+                        executeAllPicksShare(actionToRun)
+                    },
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("admin_warning_share_anyway_button")
+                ) {
+                    Text("Share Anyway")
                 }
             }
         )
@@ -1479,10 +1575,13 @@ fun AdminAppContent(
     if (animatedAllPicksQrBitmaps.isNotEmpty()) {
         var frameIdx by remember(animatedAllPicksQrBitmaps) { mutableStateOf(0) }
         var isPlaying by remember(animatedAllPicksQrBitmaps) { mutableStateOf(true) }
-        LaunchedEffect(isPlaying, animatedAllPicksQrBitmaps) {
+        var speedSteps by remember(animatedAllPicksQrBitmaps) { mutableStateOf(4) } // 2..8 -> 0.5x..2.0x
+        val qrSpeed = speedSteps * 0.25f
+        val qrFrameDelayMs = (750.0 / qrSpeed).toLong().coerceIn(300L, 2000L)
+        LaunchedEffect(isPlaying, animatedAllPicksQrBitmaps, qrFrameDelayMs) {
             if (isPlaying && animatedAllPicksQrBitmaps.size > 1) {
                 while (true) {
-                    delay(750L)
+                    delay(qrFrameDelayMs)
                     frameIdx = (frameIdx + 1) % animatedAllPicksQrBitmaps.size
                 }
             }
@@ -1517,7 +1616,11 @@ fun AdminAppContent(
                             )
                         }
                     }
-                    Text("Frame ${(frameIdx % animatedAllPicksQrBitmaps.size) + 1} of ${animatedAllPicksQrBitmaps.size}", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Frame ${(frameIdx % animatedAllPicksQrBitmaps.size) + 1} of ${animatedAllPicksQrBitmaps.size} • ⏱ ${String.format(java.util.Locale.US, "%.2f", qrFrameDelayMs / 1000.0)}s",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                     if (animatedAllPicksQrBitmaps.size > 1) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -1544,6 +1647,52 @@ fun AdminAppContent(
                                 }
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Frame")
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Animation Speed",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { if (speedSteps > 2) speedSteps-- },
+                                        enabled = speedSteps > 2,
+                                        modifier = Modifier.testTag("admin_allpicks_qr_speed_decrease")
+                                    ) {
+                                        Text("−", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                    Text(
+                                        text = "${String.format(java.util.Locale.US, "%.2f", qrSpeed).trimEnd('0').trimEnd('.')}x",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .testTag("admin_allpicks_qr_speed_value")
+                                    )
+                                    IconButton(
+                                        onClick = { if (speedSteps < 8) speedSteps++ },
+                                        enabled = speedSteps < 8,
+                                        modifier = Modifier.testTag("admin_allpicks_qr_speed_increase")
+                                    ) {
+                                        Text("+", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1594,7 +1743,14 @@ fun AdminAppContent(
                         AdminQrScanner(
                             onQrCodeScanned = { raw ->
                                 if (!isMatchweekLocked) {
-                                    viewModel.processScannedQrCode(raw)
+                                    if (com.example.footballpredict.admin.util.WifiQrInfo.isWifiQrPayload(raw)) {
+                                        viewModel.resetScanCompletion()
+                                        showAdminScanner = false
+                                        pendingAdminWifiQrRaw = raw
+                                        showAdminWifiReceiveQrDialog = true
+                                    } else {
+                                        viewModel.processScannedQrCode(raw)
+                                    }
                                 }
                             }
                         )
@@ -1627,6 +1783,21 @@ fun AdminAppContent(
                 ) {
                     Text("Close")
                 }
+            }
+        )
+    }
+
+    if (showAdminWifiReceiveQrDialog && !isMatchweekLocked) {
+        com.example.footballpredict.admin.util.AdminWifiDirectReceiveQrDialog(
+            initialQrRaw = pendingAdminWifiQrRaw,
+            onDismiss = {
+                showAdminWifiReceiveQrDialog = false
+                pendingAdminWifiQrRaw = null
+            },
+            onPayloadReceived = { raw ->
+                viewModel.processScannedQrCode(raw)
+                showAdminWifiReceiveQrDialog = false
+                pendingAdminWifiQrRaw = null
             }
         )
     }
@@ -1798,12 +1969,16 @@ fun AdminStandingsTab(
     viewModel: AdminViewModel,
     selectedMatchweek: Int,
     allPredictions: List<AdminPredictionEntity>,
-    currentMatchResults: List<AdminMatchResultEntity>
+    currentMatchResults: List<AdminMatchResultEntity>,
+    fixtures: List<AdminFixtureEntity> = emptyList()
 ) {
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val matchResultsMap = remember(currentMatchResults) {
         currentMatchResults.filter { !it.isPending }.associateBy { it.fixtureId }
+    }
+    val fixturesById = remember(fixtures) {
+        fixtures.associateBy { it.id }
     }
     var expandedUserKey by remember { mutableStateOf<String?>(null) }
     var searchQuery by remember { mutableStateOf("") }
@@ -1835,7 +2010,7 @@ fun AdminStandingsTab(
 
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val calculatedLeaderboard = remember(allPredictions, currentMatchResults) {
+    val calculatedLeaderboard = remember(allPredictions, currentMatchResults, fixtures) {
         val list = mutableListOf<LeaderboardRow>()
         allPredictions.forEach { pred ->
             try {
@@ -1849,8 +2024,19 @@ fun AdminStandingsTab(
                 for (i in 0 until pArray.length()) {
                     val pObj = pArray.getJSONObject(i)
                     val fixtureId = pObj.optInt("fixtureId", pObj.optInt("id"))
-                    val home = pObj.optString("home", "Home")
-                    val away = pObj.optString("away", "Away")
+                    val fixture = fixturesById[fixtureId] ?: fixtures.getOrNull(i)
+                    val rawHome = pObj.optString("home", pObj.optString("h", "")).trim()
+                    val rawAway = pObj.optString("away", pObj.optString("a", "")).trim()
+                    val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                        fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                    } else {
+                        rawHome
+                    }
+                    val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                        fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                    } else {
+                        rawAway
+                    }
                     val pHome = pObj.optInt("homeScore", pObj.optInt("hs"))
                     val pAway = pObj.optInt("awayScore", pObj.optInt("as"))
 
@@ -1944,7 +2130,7 @@ fun AdminStandingsTab(
                     "#$rank".equals(q, ignoreCase = true) ||
                     rank.toString() == qNoPrefix ||
                     "${row.points} pts".contains(q, ignoreCase = true) ||
-                    (sharesByRank[rank]?.takeIf { it > 0 }?.let { "$it nfk".contains(q, ignoreCase = true) } == true)
+                    (sharesByRank[rank]?.takeIf { it > 0.0 }?.let { "${PrizeCalculator.formatAmount(it)} nfk".contains(q, ignoreCase = true) } == true)
             }
         }
     }
@@ -1962,123 +2148,228 @@ fun AdminStandingsTab(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
-                // Prize Input Card (1st - 5th)
+                val isDarkCardSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                val adminPrizeColor = if (isDarkCardSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
+                val p1Val = tempFirst.toIntOrNull() ?: 0
+                val p2Val = tempSecond.toIntOrNull() ?: 0
+                val p3Val = tempThird.toIntOrNull() ?: 0
+                val p4Val = tempFourth.toIntOrNull() ?: 0
+                val p5Val = tempFifth.toIntOrNull() ?: 0
+                val liveTotalPool = p1Val + p2Val + p3Val + p4Val + p5Val
+                val hasAnyText = listOf(tempFirst, tempSecond, tempThird, tempFourth, tempFifth).any { it.isNotBlank() }
+
+                // Prize Pool Setup Card (1st - 5th)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                    shape = RoundedCornerShape(20.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                "🏆 Top Five Prizes Pool (Nakfa / Nfk)",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
+                            Surface(
+                                color = Color(0xFFFFC107),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.size(40.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        imageVector = Icons.Default.EmojiEvents,
+                                        contentDescription = "Prize Pool",
+                                        tint = Color.Black,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Prize Pool Setup",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Game #$selectedMatchweek • Nakfa (Nfk)",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                             if (hasUnsavedPrizeEdits) {
                                 Surface(
                                     color = Color(0xFFF59E0B),
-                                    shape = RoundedCornerShape(6.dp)
+                                    shape = RoundedCornerShape(8.dp)
                                 ) {
                                     Text(
                                         text = "UNSAVED",
-                                        fontSize = 9.sp,
+                                        fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
                                         color = Color.White,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            } else if (savedPools.hasAnyPositivePrize()) {
+                                Surface(
+                                    color = adminPrizeColor.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, adminPrizeColor.copy(alpha = 0.4f))
+                                ) {
+                                    Text(
+                                        text = "SAVED",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = adminPrizeColor,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
                             }
                         }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = tempFirst,
-                                onValueChange = { tempFirst = it.filter { c -> c.isDigit() } },
-                                label = { Text("1st Nfk") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_prize_1st_input"),
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 12.sp)
-                            )
-                            OutlinedTextField(
-                                value = tempSecond,
-                                onValueChange = { tempSecond = it.filter { c -> c.isDigit() } },
-                                label = { Text("2nd Nfk") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_prize_2nd_input"),
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 12.sp)
-                            )
-                            OutlinedTextField(
-                                value = tempThird,
-                                onValueChange = { tempThird = it.filter { c -> c.isDigit() } },
-                                label = { Text("3rd Nfk") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_prize_3rd_input"),
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 12.sp)
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = tempFourth,
-                                onValueChange = { tempFourth = it.filter { c -> c.isDigit() } },
-                                label = { Text("4th Nfk") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_prize_4th_input"),
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 12.sp)
-                            )
-                            OutlinedTextField(
-                                value = tempFifth,
-                                onValueChange = { tempFifth = it.filter { c -> c.isDigit() } },
-                                label = { Text("5th Nfk") },
-                                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .testTag("admin_prize_5th_input"),
-                                singleLine = true,
-                                textStyle = TextStyle(fontSize = 12.sp)
-                            )
-                        }
-                        Text(
-                            text = "Equal ranks split that rank's pool equally (1224). Leave any unused slot empty or 0.",
-                            fontSize = 10.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = {
-                                showConfirmDialog = true
-                            },
+
+                        // Live Total Pool Summary Bar
+                        Surface(
+                            color = adminPrizeColor.copy(alpha = 0.12f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, adminPrizeColor.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("admin_save_prizes_button"),
-                            shape = RoundedCornerShape(10.dp)
+                                .testTag("admin_prize_total_banner")
                         ) {
-                            Text("Save / Update Prizes", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Total Prize Pool",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "$liveTotalPool Nfk",
+                                    fontSize = 16.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = adminPrizeColor,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        }
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            AdminPrizeTierInputRow(
+                                rankNumber = 1,
+                                placeLabel = "1st Place",
+                                badgeColor = Color(0xFFFFD700),
+                                badgeTextColor = Color.Black,
+                                value = tempFirst,
+                                onValueChange = { tempFirst = it },
+                                totalPool = liveTotalPool,
+                                inputTestTag = "admin_prize_1st_input"
+                            )
+                            AdminPrizeTierInputRow(
+                                rankNumber = 2,
+                                placeLabel = "2nd Place",
+                                badgeColor = Color(0xFFC0D0D0),
+                                badgeTextColor = Color.Black,
+                                value = tempSecond,
+                                onValueChange = { tempSecond = it },
+                                totalPool = liveTotalPool,
+                                inputTestTag = "admin_prize_2nd_input"
+                            )
+                            AdminPrizeTierInputRow(
+                                rankNumber = 3,
+                                placeLabel = "3rd Place",
+                                badgeColor = Color(0xFFCD7F32),
+                                badgeTextColor = Color.White,
+                                value = tempThird,
+                                onValueChange = { tempThird = it },
+                                totalPool = liveTotalPool,
+                                inputTestTag = "admin_prize_3rd_input"
+                            )
+                            AdminPrizeTierInputRow(
+                                rankNumber = 4,
+                                placeLabel = "4th Place",
+                                badgeColor = Color(0xFF10B981),
+                                badgeTextColor = Color.White,
+                                value = tempFourth,
+                                onValueChange = { tempFourth = it },
+                                totalPool = liveTotalPool,
+                                inputTestTag = "admin_prize_4th_input"
+                            )
+                            AdminPrizeTierInputRow(
+                                rankNumber = 5,
+                                placeLabel = "5th Place",
+                                badgeColor = Color(0xFF38BDF8),
+                                badgeTextColor = Color.Black,
+                                value = tempFifth,
+                                onValueChange = { tempFifth = it },
+                                totalPool = liveTotalPool,
+                                inputTestTag = "admin_prize_5th_input"
+                            )
+                        }
+
+                        Text(
+                            text = "Tied players split combined absorbed prizes equally (rounded down to 2 decimals). Leave unused tiers empty or 0.",
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    tempFirst = ""
+                                    tempSecond = ""
+                                    tempThird = ""
+                                    tempFourth = ""
+                                    tempFifth = ""
+                                },
+                                enabled = hasAnyText,
+                                modifier = Modifier
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_clear_prizes_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text("Clear", fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            }
+                            Button(
+                                onClick = {
+                                    showConfirmDialog = true
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_save_prizes_button"),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Check,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Save Prizes", fontWeight = FontWeight.Bold, fontSize = 13.sp)
+                            }
                         }
                     }
                 }
@@ -2285,7 +2576,7 @@ fun AdminStandingsTab(
                                     items(topFive) { pair ->
                                         val rank = pair.first
                                         val row = pair.second
-                                        val share = sharesByRank[rank] ?: 0
+                                        val share = sharesByRank[rank] ?: 0.0
                                         val badgeColor = when (rank) {
                                             1 -> Color(0xFFFFD700)
                                             2 -> Color(0xFFC0D0D0)
@@ -2294,7 +2585,8 @@ fun AdminStandingsTab(
                                             5 -> Color(0xFF38BDF8)
                                             else -> Color.Gray
                                         }
-                                        AdminPodiumItem(rank = rank, row = row, prize = "$share Nfk", badgeColor = badgeColor)
+                                        val prizeLabel = if (share > 0.0) "${PrizeCalculator.formatAmount(share)} Nfk" else "0.00 Nfk"
+                                        AdminPodiumItem(rank = rank, row = row, prize = prizeLabel, badgeColor = badgeColor)
                                     }
                                 }
                             }
@@ -2343,93 +2635,201 @@ fun AdminStandingsTab(
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
+                        val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+                        val rowPrizeColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
+                        val shareNearPoints = sharesByRank[rank] ?: 0.0
+                        val rankBadgeColor = when (rank) {
+                            1 -> Color(0xFFFFD700)
+                            2 -> Color(0xFFC0D0D0)
+                            3 -> Color(0xFFCD7F32)
+                            4 -> Color(0xFF10B981)
+                            5 -> Color(0xFF38BDF8)
+                            else -> MaterialTheme.colorScheme.surfaceVariant
+                        }
+                        val rankTextColor = when (rank) {
+                            1, 2, 5 -> Color.Black
+                            3, 4 -> Color.White
+                            else -> MaterialTheme.colorScheme.onSurface
+                        }
+
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(16.dp),
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            // Row 1: Rank badge + Username + Points + Prize Share (right of points, matching User App) + Expand Chevron
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f)
+                                Surface(
+                                    color = rankBadgeColor,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(36.dp)
                                 ) {
-                                    Text(
-                                        text = "#$rank",
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 16.sp,
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.width(36.dp)
-                                    )
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            Text(
-                                                text = item.username,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f, fill = false)
-                                            )
-                                            if (item.isDuplicateUsername) {
-                                                Surface(
-                                                    color = Color(0xFFF59E0B),
-                                                    shape = RoundedCornerShape(4.dp)
-                                                ) {
-                                                    Text(
-                                                        text = "DUP • ${item.deviceId.takeLast(4).uppercase()}",
-                                                        fontSize = 9.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = Color.White,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                        val share = sharesByRank[rank] ?: 0
+                                    Box(contentAlignment = Alignment.Center) {
                                         Text(
-                                            text = if (share > 0) "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome} • Prize: $share Nfk" else "EX: ${item.exact} • MG: ${item.margin} • OT: ${item.outcome}",
-                                            fontSize = 10.sp,
-                                            color = if (share > 0) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurfaceVariant,
-                                            fontWeight = if (share > 0) FontWeight.Bold else FontWeight.Normal,
+                                            text = "#$rank",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = if (rank >= 100) 10.sp else 12.sp,
+                                            color = rankTextColor,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            softWrap = false
                                         )
                                     }
                                 }
 
-                                Spacer(modifier = Modifier.width(8.dp))
+                                Row(
+                                    modifier = Modifier.weight(1f),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Text(
+                                        text = item.username,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
+                                    )
+                                    if (item.isDuplicateUsername) {
+                                        Surface(
+                                            color = Color(0xFFF59E0B),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "DUP • ${item.deviceId.takeLast(4).uppercase()}",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                }
 
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary,
-                                        shape = RoundedCornerShape(8.dp)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+                                    shape = RoundedCornerShape(10.dp)
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
                                     ) {
                                         Text(
-                                            text = "${item.points} Pts",
-                                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                            text = "${item.points}",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 15.sp,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = "PTS",
+                                            fontSize = 9.sp,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp,
-                                            color = Color.White
+                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
                                     }
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Icon(
-                                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurface
+                                }
+
+                                if (shareNearPoints > 0.0) {
+                                    val prizeShareLabel = "${PrizeCalculator.formatAmount(shareNearPoints)} Nfk"
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        IconButton(
+                                            onClick = {
+                                                expandedUserKey = rowKey
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "${item.username} • #$rank • $prizeShareLabel"
+                                                    )
+                                                }
+                                            },
+                                            modifier = Modifier.testTag("admin_standings_prize_icon_${item.username}")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.EmojiEvents,
+                                                contentDescription = "Prize share: $prizeShareLabel",
+                                                tint = rowPrizeColor,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Surface(
+                                            color = rowPrizeColor.copy(alpha = 0.14f),
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, rowPrizeColor.copy(alpha = 0.45f))
+                                        ) {
+                                            Text(
+                                                text = prizeShareLabel,
+                                                modifier = Modifier
+                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
+                                                    .testTag("admin_standings_prize_${item.username}"),
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 10.sp,
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                color = rowPrizeColor
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Icon(
+                                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                    contentDescription = if (isExpanded) "Collapse breakdown" else "Expand breakdown",
+                                    tint = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+
+                            // Row 2: Single-line color-coded accuracy chips (matching User App)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(color = Color(0xFF15803D), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = "EX: ${item.exact}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Surface(color = Color(0xFF7C3AED), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = "MG: ${item.margin}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Surface(color = Color(0xFF0284C7), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = "OT: ${item.outcome}",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
                                     )
                                 }
                             }
@@ -2562,24 +2962,78 @@ fun AdminStandingsTab(
     }
 
     if (showConfirmDialog) {
-        val p1 = tempFirst.ifBlank { "0" }
-        val p2 = tempSecond.ifBlank { "0" }
-        val p3 = tempThird.ifBlank { "0" }
-        val p4 = tempFourth.ifBlank { "0" }
-        val p5 = tempFifth.ifBlank { "0" }
+        val p1 = tempFirst.toIntOrNull() ?: 0
+        val p2 = tempSecond.toIntOrNull() ?: 0
+        val p3 = tempThird.toIntOrNull() ?: 0
+        val p4 = tempFourth.toIntOrNull() ?: 0
+        val p5 = tempFifth.toIntOrNull() ?: 0
+        val confirmTotal = p1 + p2 + p3 + p4 + p5
+        val confirmTiers = listOf(
+            Triple(1, "1st Place", p1) to Pair(Color(0xFFFFD700), Color.Black),
+            Triple(2, "2nd Place", p2) to Pair(Color(0xFFC0D0D0), Color.Black),
+            Triple(3, "3rd Place", p3) to Pair(Color(0xFFCD7F32), Color.White),
+            Triple(4, "4th Place", p4) to Pair(Color(0xFF10B981), Color.White),
+            Triple(5, "5th Place", p5) to Pair(Color(0xFF38BDF8), Color.Black)
+        )
         AlertDialog(
             onDismissRequest = { showConfirmDialog = false },
-            title = { Text("Confirm Prize Amounts", fontWeight = FontWeight.Bold) },
-            text = {
-                Text(
-                    "Save prizes for Game #$selectedMatchweek?\n\n" +
-                        "🥇 1st Place: $p1 Nfk\n" +
-                        "🥈 2nd Place: $p2 Nfk\n" +
-                        "🥉 3rd Place: $p3 Nfk\n" +
-                        "4️⃣ 4th Place: $p4 Nfk\n" +
-                        "5️⃣ 5th Place: $p5 Nfk",
-                    fontSize = 13.sp
+            icon = {
+                Icon(
+                    imageVector = Icons.Default.EmojiEvents,
+                    contentDescription = null,
+                    tint = Color(0xFFD97706)
                 )
+            },
+            title = { Text("Confirm Prize Pool", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "Save these prize amounts for Game #$selectedMatchweek?",
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    confirmTiers.forEach { (tier, colors) ->
+                        val (rankNum, label, amount) = tier
+                        val (bg, fg) = colors
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Surface(color = bg, shape = CircleShape, modifier = Modifier.size(24.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("$rankNum", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = fg)
+                                    }
+                                }
+                                Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            }
+                            Text(
+                                text = "$amount Nfk",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (amount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    HorizontalDivider()
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Total Pool", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "$confirmTotal Nfk",
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
             },
             confirmButton = {
                 Button(
@@ -2592,7 +3046,7 @@ fun AdminStandingsTab(
                     },
                     modifier = Modifier.testTag("admin_confirm_save_prizes_button")
                 ) {
-                    Text("Yes, Save Prizes", fontWeight = FontWeight.Bold)
+                    Text("Save Prizes", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -2613,6 +3067,105 @@ fun AdminStandingsTab(
                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
             }
         )
+    }
+}
+
+@Composable
+private fun AdminPrizeTierInputRow(
+    rankNumber: Int,
+    placeLabel: String,
+    badgeColor: Color,
+    badgeTextColor: Color,
+    value: String,
+    onValueChange: (String) -> Unit,
+    totalPool: Int,
+    inputTestTag: String
+) {
+    val amount = value.toIntOrNull() ?: 0
+    val shareSubtitle = if (amount > 0 && totalPool > 0) {
+        val pct = (amount * 100) / totalPool
+        "$pct% of pool"
+    } else {
+        "Optional"
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+        shape = RoundedCornerShape(14.dp),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Surface(
+                color = badgeColor,
+                shape = CircleShape,
+                modifier = Modifier.size(32.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text(
+                        text = "$rankNumber",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 13.sp,
+                        color = badgeTextColor,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+            }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = placeLabel,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = shareSubtitle,
+                    fontSize = 11.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            OutlinedTextField(
+                value = value,
+                onValueChange = { onValueChange(it.filter { c -> c.isDigit() }) },
+                placeholder = {
+                    Text(
+                        text = "0",
+                        fontSize = 13.sp,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                },
+                suffix = {
+                    Text(
+                        text = "Nfk",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                textStyle = TextStyle(
+                    fontSize = 14.sp,
+                    fontWeight = FontWeight.Bold,
+                    textAlign = TextAlign.End
+                ),
+                modifier = Modifier
+                    .width(136.dp)
+                    .testTag(inputTestTag)
+            )
+        }
     }
 }
 
@@ -3939,11 +4492,14 @@ fun AdminFixturePublisherTab(
     if (animatedFixturesBitmaps.isNotEmpty()) {
         var currentFrameIndex by remember(animatedFixturesBitmaps) { mutableStateOf(0) }
         var isPlaying by remember(animatedFixturesBitmaps) { mutableStateOf(true) }
+        var speedSteps by remember(animatedFixturesBitmaps) { mutableStateOf(4) } // 2..8 -> 0.5x..2.0x
+        val qrSpeed = speedSteps * 0.25f
+        val qrFrameDelayMs = (750.0 / qrSpeed).toLong().coerceIn(300L, 2000L)
 
-        LaunchedEffect(isPlaying, animatedFixturesBitmaps) {
+        LaunchedEffect(isPlaying, animatedFixturesBitmaps, qrFrameDelayMs) {
             if (isPlaying && animatedFixturesBitmaps.size > 1) {
                 while (true) {
-                    delay(750L)
+                    delay(qrFrameDelayMs)
                     currentFrameIndex = (currentFrameIndex + 1) % animatedFixturesBitmaps.size
                 }
             }
@@ -3975,7 +4531,11 @@ fun AdminFixturePublisherTab(
                             )
                         }
                     }
-                    Text("Frame ${(currentFrameIndex % animatedFixturesBitmaps.size) + 1} of ${animatedFixturesBitmaps.size} • ⏱ 0.75s", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    Text(
+                        "Frame ${(currentFrameIndex % animatedFixturesBitmaps.size) + 1} of ${animatedFixturesBitmaps.size} • ⏱ ${String.format(java.util.Locale.US, "%.2f", qrFrameDelayMs / 1000.0)}s",
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                     if (animatedFixturesBitmaps.size > 1) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -4002,6 +4562,52 @@ fun AdminFixturePublisherTab(
                                 }
                             ) {
                                 Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Next Frame")
+                            }
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Animation Speed",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(start = 6.dp)
+                                )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { if (speedSteps > 2) speedSteps-- },
+                                        enabled = speedSteps > 2,
+                                        modifier = Modifier.testTag("admin_fixtures_qr_speed_decrease")
+                                    ) {
+                                        Text("−", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                    Text(
+                                        text = "${String.format(java.util.Locale.US, "%.2f", qrSpeed).trimEnd('0').trimEnd('.')}x",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .testTag("admin_fixtures_qr_speed_value")
+                                    )
+                                    IconButton(
+                                        onClick = { if (speedSteps < 8) speedSteps++ },
+                                        enabled = speedSteps < 8,
+                                        modifier = Modifier.testTag("admin_fixtures_qr_speed_increase")
+                                    ) {
+                                        Text("+", fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
+                                    }
+                                }
                             }
                         }
                     }
@@ -5287,6 +5893,7 @@ fun AdminSelfPredictTab(
 @Composable
 fun AdminPredictionCard(
     pred: AdminPredictionEntity,
+    fixtures: List<AdminFixtureEntity> = emptyList(),
     isLocked: Boolean = false,
     entryFee: Int = 0,
     onTogglePaid: (() -> Unit)? = null,
@@ -5296,14 +5903,30 @@ fun AdminPredictionCard(
         UsernameUtils.initials(pred.username)
     }
 
-    val parsedPredictions = remember(pred.predictionsJson) {
+    val fixturesById = remember(fixtures) {
+        fixtures.associateBy { it.id }
+    }
+
+    val parsedPredictions = remember(pred.predictionsJson, fixtures) {
         val list = mutableListOf<Pair<String, String>>()
         try {
             val arr = JSONArray(pred.predictionsJson)
             for (i in 0 until arr.length()) {
                 val obj = arr.getJSONObject(i)
-                val home = obj.optString("home", obj.optString("h", "Home")).ifBlank { "Home" }
-                val away = obj.optString("away", obj.optString("a", "Away")).ifBlank { "Away" }
+                val fixtureId = obj.optInt("fixtureId", obj.optInt("id", -1))
+                val fixture = fixturesById[fixtureId] ?: fixtures.getOrNull(i)
+                val rawHome = obj.optString("home", obj.optString("h", "")).trim()
+                val rawAway = obj.optString("away", obj.optString("a", "")).trim()
+                val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                    fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                } else {
+                    rawHome
+                }
+                val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                    fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                } else {
+                    rawAway
+                }
                 val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
                 val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
                 list.add("$home vs $away" to "$hScore - $aScore")
@@ -5869,16 +6492,27 @@ fun AdminQrScanner(
     }
 
     if (hasCameraPermission) {
+        DisposableEffect(Unit) {
+            onDispose {
+                runCatching {
+                    ProcessCameraProvider.getInstance(context).get().unbindAll()
+                }
+            }
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(280.dp)
-                .background(Color.Black, shape = RoundedCornerShape(12.dp)),
+                .height(260.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color.Black),
             contentAlignment = Alignment.Center
         ) {
             AndroidView(
                 factory = { ctx ->
-                    val previewView = PreviewView(ctx)
+                    val previewView = PreviewView(ctx).apply {
+                        implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                        scaleType = PreviewView.ScaleType.FILL_CENTER
+                    }
                     val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                     cameraProviderFuture.addListener({
                         val cameraProvider = cameraProviderFuture.get()

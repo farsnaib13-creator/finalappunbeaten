@@ -15,6 +15,7 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview as CameraPreview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -48,6 +49,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.asImageBitmap
@@ -66,6 +68,7 @@ import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
 import com.example.footballpredict.util.AllPicksPdfGenerator
 import com.example.footballpredict.util.UsernameUtils
+import com.example.footballpredict.util.WifiQrInfo
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.delay
@@ -83,6 +86,8 @@ fun MyPicksScreen(
     val context = LocalContext.current
     val activeMatchweek by viewModel.activeMatchweek.collectAsState()
     val participantPredictions by viewModel.participantPredictions.collectAsState()
+    val fixturesForPicks by viewModel.fixturesForPicks.collectAsState()
+    val fixturesById = remember(fixturesForPicks) { fixturesForPicks.associateBy { it.fixtureId } }
     val currentUsername by viewModel.currentUsername.collectAsState()
     val scanMessage by viewModel.scanMessage.collectAsState()
     val animatedQrBitmaps by viewModel.animatedQrBitmaps.collectAsState()
@@ -106,7 +111,7 @@ fun MyPicksScreen(
             }
             .sortedWith(
                 compareByDescending<com.example.footballpredict.data.db.ParticipantPredictionEntity> {
-                    it.deviceId == localDeviceId
+                    localDeviceId.isNotBlank() && it.deviceId.equals(localDeviceId, ignoreCase = true)
                 }.thenBy { it.username }
             )
     }
@@ -124,6 +129,7 @@ fun MyPicksScreen(
     var showTransferModal by remember { mutableStateOf(false) }
     var transferInitialTab by remember { mutableStateOf(0) }
     var showWifiReceiveDialog by remember { mutableStateOf(false) }
+    var pendingWifiQrRaw by remember { mutableStateOf<String?>(null) }
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
 
@@ -172,12 +178,13 @@ fun MyPicksScreen(
                 Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
             ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(20.dp),
+                        .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Row(
@@ -187,8 +194,7 @@ fun MyPicksScreen(
                     ) {
                         Text(
                             text = AppStrings.format("all_picks_header", activeMatchweek),
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 20.sp,
+                            style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         if (isAdminLocked) {
@@ -198,7 +204,7 @@ fun MyPicksScreen(
                             ) {
                                 Text(
                                     text = AppStrings.get("admin_locked_badge"),
-                                    fontSize = 10.sp,
+                                    style = MaterialTheme.typography.labelSmall,
                                     fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.onErrorContainer,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -211,8 +217,8 @@ fun MyPicksScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        // EXPORT Button (Yellow/Gold) - Exports real A4 PDF
-                        Button(
+                        // EXPORT Button - Exports real A4 PDF
+                        FilledTonalButton(
                             onClick = {
                                 val pdfUri = AllPicksPdfGenerator.generateAllPicksPdf(context, activeMatchweek, participantPredictions)
                                 if (pdfUri != null) {
@@ -228,14 +234,19 @@ fun MyPicksScreen(
                                     }
                                 }
                             },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp),
                             shape = RoundedCornerShape(12.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFC107), contentColor = Color.Black)
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            )
                         ) {
-                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(14.dp))
+                            Icon(Icons.Default.Download, contentDescription = null, modifier = Modifier.size(15.dp))
                             Spacer(modifier = Modifier.width(3.dp))
-                            Text(AppStrings.get("export_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            Text(AppStrings.get("export_caps"), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                         }
 
                         if (isAdminLocked) {
@@ -251,14 +262,17 @@ fun MyPicksScreen(
                                     .testTag("mypicks_share_peers_button"),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853), contentColor = Color.White)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(AppStrings.get("share_to_peers_caps"), fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
+                                Text(AppStrings.get("share_to_peers_caps"), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
                         } else {
-                            Button(
+                            FilledTonalButton(
                                 onClick = {
                                     transferInitialTab = 0
                                     viewModel.generateAllPicksQrData(shareAllUsers = false)
@@ -270,11 +284,14 @@ fun MyPicksScreen(
                                     .testTag("mypicks_share_button"),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFFC107), contentColor = Color.Black)
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(3.dp))
-                                Text(AppStrings.get("share_caps"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                Text(AppStrings.get("share_caps"), style = MaterialTheme.typography.labelMedium, maxLines = 1)
                             }
 
                             Button(
@@ -350,20 +367,28 @@ fun MyPicksScreen(
                             UsernameUtils.initials(item.username)
                         }
                         val isThisDevice = remember(item.deviceId, localDeviceId) {
-                            item.deviceId == localDeviceId
+                            localDeviceId.isNotBlank() && item.deviceId.equals(localDeviceId, ignoreCase = true)
                         }
                         val isDupName = remember(item.username, duplicateBaseNames) {
                             item.username.substringBefore(" (").trim().lowercase() in duplicateBaseNames
                         }
 
-                        val parsedPredictions = remember(item.predictionsJson) {
+                        val parsedPredictions = remember(item.predictionsJson, fixturesForPicks) {
                             val list = mutableListOf<Pair<String, String>>()
                             try {
                                 val arr = JSONArray(item.predictionsJson)
                                 for (i in 0 until arr.length()) {
                                     val obj = arr.getJSONObject(i)
-                                    val home = obj.optString("home", obj.optString("h", "Home")).ifBlank { "Home" }
-                                    val away = obj.optString("away", obj.optString("a", "Away")).ifBlank { "Away" }
+                                    val fid = obj.optInt("fixtureId", obj.optInt("id", -1))
+                                    val fix = fixturesById[fid] ?: fixturesForPicks.getOrNull(i)
+                                    val rawHome = obj.optString("home", obj.optString("h", "")).trim()
+                                    val rawAway = obj.optString("away", obj.optString("a", "")).trim()
+                                    val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                                        fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                                    } else rawHome
+                                    val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                                        fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                                    } else rawAway
                                     val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
                                     val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
                                     list.add("$home vs $away" to "$hScore - $aScore")
@@ -507,14 +532,37 @@ fun MyPicksScreen(
                                             }
                                         }
                                         Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = "@${item.username}",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp,
-                                                color = MaterialTheme.colorScheme.onSurface,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                Text(
+                                                    text = "@${item.username}",
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 15.sp,
+                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier.weight(1f, fill = false)
+                                                )
+                                                if (isThisDevice) {
+                                                    Surface(
+                                                        color = MaterialTheme.colorScheme.primary,
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        modifier = Modifier.testTag("mypicks_you_badge_${item.username}")
+                                                    ) {
+                                                        Text(
+                                                            text = AppStrings.get("you_suffix").trim('(', ')'),
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            color = MaterialTheme.colorScheme.onPrimary,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        )
+                                                    }
+                                                }
+                                            }
                                             Row(
                                                 horizontalArrangement = Arrangement.spacedBy(4.dp),
                                                 modifier = Modifier.padding(top = 2.dp)
@@ -721,8 +769,13 @@ fun MyPicksScreen(
             title = AppStrings.get("receive_picks_wifi_title"),
             subtitle = AppStrings.get("receive_picks_wifi_subtitle"),
             serviceLabel = "Unbeaten-AllPicks",
-            onDismiss = { showWifiReceiveDialog = false },
+            initialQrRaw = pendingWifiQrRaw,
+            onDismiss = {
+                pendingWifiQrRaw = null
+                showWifiReceiveDialog = false
+            },
             onDataReceived = { raw ->
+                pendingWifiQrRaw = null
                 viewModel.processAdminSyncQr(raw)
                 showWifiReceiveDialog = false
             }
@@ -820,13 +873,21 @@ fun MyPicksScreen(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(280.dp)
-                            .background(Color.Black, shape = RoundedCornerShape(12.dp)),
+                            .height(240.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(Color(0xFF090D16)),
                         contentAlignment = Alignment.Center
                     ) {
                         AndroidCameraScannerView(
                             onQrScanned = { raw ->
-                                viewModel.processAdminSyncQr(raw)
+                                if (WifiQrInfo.isWifiQrPayload(raw)) {
+                                    viewModel.resetScanCompletion()
+                                    showScannerDialog = false
+                                    pendingWifiQrRaw = raw
+                                    showWifiReceiveDialog = true
+                                } else {
+                                    viewModel.processAdminSyncQr(raw)
+                                }
                             }
                         )
                     }
@@ -881,11 +942,14 @@ fun PredictionTransferModal(
     var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
     var currentFrameIndex by remember(animatedBitmaps) { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
+    var speedSteps by remember { mutableStateOf(4) } // 2..8 -> 0.50x..2.00x in 0.25x steps (4 = 1.0x)
+    val qrSpeed = speedSteps * 0.25f
+    val qrFrameDelayMs = (750.0 / qrSpeed).toLong().coerceIn(300L, 2000L)
 
-    LaunchedEffect(isPlaying, animatedBitmaps, selectedTab) {
+    LaunchedEffect(isPlaying, animatedBitmaps, selectedTab, qrFrameDelayMs) {
         if (selectedTab == 0 && isPlaying && animatedBitmaps.size > 1) {
             while (true) {
-                delay(750L)
+                delay(qrFrameDelayMs)
                 currentFrameIndex = (currentFrameIndex + 1) % animatedBitmaps.size
             }
         }
@@ -901,17 +965,16 @@ fun PredictionTransferModal(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(Icons.Default.Wifi, contentDescription = null, tint = Color(0xFF38BDF8), modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Wifi, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
                         text = if (username.startsWith("@")) username else "@$username",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = Color.White
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
                 }
                 IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = AppStrings.get("close"), tint = Color.White)
+                    Icon(Icons.Default.Close, contentDescription = AppStrings.get("close"), tint = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         },
@@ -930,15 +993,15 @@ fun PredictionTransferModal(
                         2 -> AppStrings.get("transfer_hint_file_all")
                         else -> AppStrings.get("transfer_hint_qr")
                     },
-                    fontSize = 11.sp,
-                    color = Color.Gray,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     textAlign = TextAlign.Center
                 )
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .background(Color(0xFF0F172A), RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(12.dp))
                         .padding(4.dp)
                         .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -975,26 +1038,27 @@ fun PredictionTransferModal(
                 if (selectedTab == 4) {
                     val hasSmsText = smsText.isNotBlank()
                     Column(
-                        modifier = Modifier.fillMaxWidth().padding(8.dp),
+                        modifier = Modifier.fillMaxWidth().padding(4.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
                             text = AppStrings.get("sms_send_prompt"),
-                            fontSize = 12.sp,
-                            color = Color.White,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
                             textAlign = TextAlign.Center
                         )
                         Surface(
-                            color = Color(0xFF0F172A),
-                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = if (hasSmsText) smsText else AppStrings.get("no_scored_device_sms"),
                                 fontSize = 11.sp,
                                 fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
-                                color = if (hasSmsText) Color(0xFF38BDF8) else Color(0xFF94A3B8),
+                                color = if (hasSmsText) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier
                                     .padding(12.dp)
                                     .testTag("mypicks_sms_text")
@@ -1011,27 +1075,25 @@ fun PredictionTransferModal(
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("mypicks_send_sms_button"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(AppStrings.get("send_sms"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                Text(AppStrings.get("send_sms"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
 
-                            Button(
+                            FilledTonalButton(
                                 onClick = onCopySmsText,
                                 enabled = hasSmsText,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
                                     .testTag("mypicks_copy_sms_button"),
-                                shape = RoundedCornerShape(10.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                                shape = RoundedCornerShape(12.dp)
                             ) {
-                                Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
-                                Text(AppStrings.get("copy_text"), fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White)
+                                Text(AppStrings.get("copy_text"), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
                         }
                     }
@@ -1043,8 +1105,9 @@ fun PredictionTransferModal(
                     )
                 } else if (selectedTab == 2) {
                     Surface(
-                        color = Color(0xFF0F172A),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("mypicks_file_tab_content")
@@ -1059,19 +1122,18 @@ fun PredictionTransferModal(
                             Icon(
                                 Icons.Default.FolderOpen,
                                 contentDescription = AppStrings.get("signed_offline_file"),
-                                tint = Color(0xFF38BDF8),
-                                modifier = Modifier.size(40.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(38.dp)
                             )
                             Text(
                                 text = AppStrings.get("signed_offline_file"),
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp,
-                                color = Color.White
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
                                 text = AppStrings.get("signed_file_allpicks_desc"),
-                                fontSize = 11.sp,
-                                color = Color(0xFF94A3B8),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
                             )
                             Button(
@@ -1080,8 +1142,7 @@ fun PredictionTransferModal(
                                     .fillMaxWidth()
                                     .heightIn(min = 48.dp)
                                     .testTag("mypicks_file_export_button"),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7), contentColor = Color.White)
+                                shape = RoundedCornerShape(12.dp)
                             ) {
                                 Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
@@ -1097,14 +1158,14 @@ fun PredictionTransferModal(
                             ) {
                                 Icon(Icons.Default.CopyAll, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(AppStrings.get("copy_signed_payload"), fontSize = 12.sp, color = Color.White)
+                                Text(AppStrings.get("copy_signed_payload"), fontSize = 12.sp)
                             }
                         }
                     }
                 } else {
                     if (selectedTab == 0) {
                         Surface(
-                            color = Color(0xFF1E293B),
+                            color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(12.dp)
                         ) {
                             Row(
@@ -1115,9 +1176,8 @@ fun PredictionTransferModal(
                                 Box(modifier = Modifier.size(8.dp).background(Color(0xFF00C853), RoundedCornerShape(50)))
                                 Text(
                                     text = AppStrings.format("frame_of_total", (currentFrameIndex % maxOf(1, animatedBitmaps.size)) + 1, animatedBitmaps.size),
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFFCBD5E1)
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
                         }
@@ -1126,6 +1186,7 @@ fun PredictionTransferModal(
                     Surface(
                         color = Color.White,
                         shape = RoundedCornerShape(16.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                         modifier = Modifier.size(264.dp)
                     ) {
                         Box(
@@ -1143,8 +1204,8 @@ fun PredictionTransferModal(
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        CircularProgressIndicator(color = Color(0xFF0284C7))
-                                        Text(AppStrings.get("generating_qr"), color = Color.Black, fontSize = 12.sp)
+                                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                        Text(AppStrings.get("generating_qr"), color = Color(0xFF0F172A), fontSize = 12.sp)
                                     }
                                 }
                                 displayBmp != null -> {
@@ -1175,41 +1236,88 @@ fun PredictionTransferModal(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(onClick = { currentFrameIndex = (currentFrameIndex - 1 + animatedBitmaps.size) % animatedBitmaps.size }) {
-                                Icon(Icons.Default.FastRewind, contentDescription = AppStrings.get("prev_frame"), tint = Color.White)
+                                Icon(Icons.Default.FastRewind, contentDescription = AppStrings.get("prev_frame"), tint = MaterialTheme.colorScheme.onSurface)
                             }
                             IconButton(
-                                onClick = { isPlaying = !isPlaying },
-                                modifier = Modifier
-                                    .background(Color(0xFF38BDF8), RoundedCornerShape(50))
-                                    .size(42.dp)
+                                onClick = { isPlaying = !isPlaying }
                             ) {
-                                Icon(
-                                    imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
-                                    contentDescription = AppStrings.get("play_pause"),
-                                    tint = Color.Black
-                                )
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primary,
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                                            contentDescription = AppStrings.get("play_pause"),
+                                            tint = MaterialTheme.colorScheme.onPrimary
+                                        )
+                                    }
+                                }
                             }
                             IconButton(onClick = { currentFrameIndex = (currentFrameIndex + 1) % animatedBitmaps.size }) {
-                                Icon(Icons.Default.FastForward, contentDescription = AppStrings.get("next_frame"), tint = Color.White)
+                                Icon(Icons.Default.FastForward, contentDescription = AppStrings.get("next_frame"), tint = MaterialTheme.colorScheme.onSurface)
                             }
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Surface(
-                                color = Color(0xFF334155),
-                                shape = RoundedCornerShape(8.dp)
+                        }
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceVariant,
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "⏱ 0.75s",
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    color = Color(0xFF38BDF8),
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    text = "Speed",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.padding(start = 6.dp)
                                 )
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    IconButton(
+                                        onClick = { if (speedSteps > 2) speedSteps-- },
+                                        enabled = speedSteps > 2,
+                                        modifier = Modifier.testTag("qr_speed_decrease")
+                                    ) {
+                                        Text(
+                                            text = "−",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (speedSteps > 2) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                        )
+                                    }
+                                    Text(
+                                        text = "${String.format(java.util.Locale.US, "%.2f", qrSpeed).trimEnd('0').trimEnd('.')}x (${String.format(java.util.Locale.US, "%.2f", qrFrameDelayMs / 1000.0)}s)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier
+                                            .padding(horizontal = 4.dp)
+                                            .testTag("qr_speed_value")
+                                    )
+                                    IconButton(
+                                        onClick = { if (speedSteps < 8) speedSteps++ },
+                                        enabled = speedSteps < 8,
+                                        modifier = Modifier.testTag("qr_speed_increase")
+                                    ) {
+                                        Text(
+                                            text = "+",
+                                            fontSize = 18.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (speedSteps < 8) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                                        )
+                                    }
+                                }
                             }
                         }
                         Text(
                             text = AppStrings.get("qr_scan_instruction"),
-                            fontSize = 10.sp,
-                            color = Color.Gray,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -1248,13 +1356,16 @@ fun PredictionTransferModal(
                         .heightIn(min = 48.dp)
                         .testTag("mypicks_transfer_close_button"),
                     shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary, contentColor = Color.White)
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    )
                 ) {
                     Text(AppStrings.get("close"), fontWeight = FontWeight.Bold, fontSize = 13.sp)
                 }
             }
         },
-        containerColor = Color(0xFF1E293B)
+        containerColor = MaterialTheme.colorScheme.surface
     )
 }
 
@@ -1281,10 +1392,21 @@ fun AndroidCameraScannerView(
         }
     }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            runCatching {
+                ProcessCameraProvider.getInstance(context).get().unbindAll()
+            }
+        }
+    }
+
     if (hasCameraPermission) {
         AndroidView(
             factory = { ctx ->
-                val previewView = PreviewView(ctx)
+                val previewView = PreviewView(ctx).apply {
+                    implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                    scaleType = PreviewView.ScaleType.FILL_CENTER
+                }
                 val cameraProviderFuture = ProcessCameraProvider.getInstance(ctx)
                 cameraProviderFuture.addListener({
                     val cameraProvider = cameraProviderFuture.get()

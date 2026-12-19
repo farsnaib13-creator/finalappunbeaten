@@ -75,8 +75,13 @@ object StandingsPdfGenerator {
                         paint.color = Color.parseColor("#0284C7")
                         canvas.drawText("${row.points} Pts", 390f, startY, paint)
 
-                        paint.color = if (row.prizeAmount > 0) Color.parseColor("#16A34A") else Color.parseColor("#64748B")
-                        canvas.drawText(if (row.prizeAmount > 0) "${row.prizeAmount} Nfk" else "-", 460f, startY, paint)
+                        val prizeDisplay = when {
+                            row.prizeText.isNotBlank() -> row.prizeText.substringBefore(" (").replace("Nakfa", "Nfk")
+                            row.prizeAmount > 0 -> "${row.prizeAmount} Nfk"
+                            else -> "-"
+                        }
+                        paint.color = if (prizeDisplay != "-") Color.parseColor("#16A34A") else Color.parseColor("#64748B")
+                        canvas.drawText(prizeDisplay, 460f, startY, paint)
 
                         paint.isFakeBoldText = false
                         paint.color = Color.parseColor("#E2E8F0")
@@ -126,7 +131,11 @@ object StandingsPdfGenerator {
             add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Standings")
             add("Rank | Username | EX | MG | OT | Points | Prize")
             rankedLeaderboard.take(25).forEach { (rank, row) ->
-                val prizeStr = if (row.prizeAmount > 0) "${row.prizeAmount} Nfk" else "-"
+                val prizeStr = when {
+                    row.prizeText.isNotBlank() -> row.prizeText.substringBefore(" (").replace("Nakfa", "Nfk")
+                    row.prizeAmount > 0 -> "${row.prizeAmount} Nfk"
+                    else -> "-"
+                }
                 add("#$rank | @${row.username} | ${row.exactScores} | ${row.marginScores} | ${row.outcomeScores} | ${row.points} Pts | $prizeStr")
             }
         }

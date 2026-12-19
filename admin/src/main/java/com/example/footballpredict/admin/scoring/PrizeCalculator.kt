@@ -1,6 +1,11 @@
 package com.example.footballpredict.admin.scoring
 
 import com.example.footballpredict.admin.LeaderboardRow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.math.BigDecimal
+import java.math.RoundingMode
+import java.util.Locale
 
 data class PrizePools(
     val first: Int = 0,
@@ -9,6 +14,8 @@ data class PrizePools(
     val fourth: Int = 0,
     val fifth: Int = 0
 ) {
+    fun asList(): List<Int> = listOf(first, second, third, fourth, fifth)
+
     fun poolForRank(rank: Int): Int = when (rank) {
         1 -> first
         2 -> second
@@ -20,6 +27,22 @@ data class PrizePools(
 
     fun hasAnyPositivePrize(): Boolean =
         first > 0 || second > 0 || third > 0 || fourth > 0 || fifth > 0
+
+    fun toJsonObject(): JSONObject = JSONObject().apply {
+        put("first", first)
+        put("second", second)
+        put("third", third)
+        put("fourth", fourth)
+        put("fifth", fifth)
+    }
+
+    fun toCompactArray(): JSONArray = JSONArray().apply {
+        put(first)
+        put(second)
+        put(third)
+        put(fourth)
+        put(fifth)
+    }
 
     companion object {
         fun fromStrings(
@@ -71,20 +94,51 @@ object PrizeCalculator {
     }
 
     /**
-     * Computes per-player integer Nakfa shares for ranks 1..5 using 1224 competition ranking:
-     * all players tied at rank R split rank R's prize pool equally (pool[R] / countAtRank[R]).
+     * Computes per-player payouts using absorbed-position prize splitting:
+     * - Groups consecutive entries in [ranked] that share the same score/rank.
+     * - If a tied group of k entries starts at 1-based position r, sums prizePool indices
+     *   (r - 1) through (r + k - 2), treating out-of-bounds indices as 0.
+     * - Divides that combined sum equally by k and rounds DOWN to 2 decimal places so total
+     *   payouts never exceed the prize pool.
+     * - Advances the position counter by k (skipping absorbed positions) for the next group.
      */
     fun computePrizeShares(
         ranked: List<Pair<Int, LeaderboardRow>>,
         pools: PrizePools
-    ): Map<Int, Int> {
-        val shares = mutableMapOf<Int, Int>()
-        for (rank in 1..5) {
-            val pool = pools.poolForRank(rank)
-            val count = ranked.count { it.first == rank }
-            shares[rank] = if (count > 0 && pool > 0) pool / count else 0
+    ): Map<Int, Double> {
+        val prizePool = pools.asList()
+        val shares = mutableMapOf<Int, Double>()
+        var i = 0
+        var position = 1
+        while (i < ranked.size) {
+            val groupRank = ranked[i].first
+            var j = i
+            while (j < ranked.size && ranked[j].first == groupRank) {
+                j++
+            }
+            val k = j - i
+            var combinedSum = 0L
+            for (idx in (position - 1)..(position + k - 2)) {
+                if (idx in prizePool.indices) {
+                    combinedSum += prizePool[idx].toLong()
+                }
+            }
+            val payout = if (combinedSum > 0L && k > 0) {
+                BigDecimal.valueOf(combinedSum)
+                    .divide(BigDecimal.valueOf(k.toLong()), 2, RoundingMode.DOWN)
+                    .toDouble()
+            } else {
+                0.0
+            }
+            shares[groupRank] = payout
+            position += k
+            i = j
         }
         return shares
+    }
+
+    fun formatAmount(amount: Double): String {
+        return String.format(Locale.US, "%.2f", amount.coerceAtLeast(0.0))
     }
 
     fun ordinalRankLabel(rank: Int): String = when (rank) {
@@ -96,8 +150,8 @@ object PrizeCalculator {
         else -> "${rank}th"
     }
 
-    fun formatPrizeShareText(rank: Int, share: Int): String {
-        if (share <= 0) return ""
-        return "$share Nakfa (${ordinalRankLabel(rank)} Place Share)"
+    fun formatPrizeShareText(rank: Int, share: Double): String {
+        if (share <= 0.0) return ""
+        return "${formatAmount(share)} Nakfa (${ordinalRankLabel(rank)} Place Share)"
     }
 }
