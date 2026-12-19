@@ -63,6 +63,7 @@ import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material.icons.filled.EmojiEvents
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.KeyboardArrowDown
@@ -84,6 +85,8 @@ import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -289,6 +292,7 @@ fun AdminAppContent(
     var wifiAllPicksPayload by remember { mutableStateOf<String?>(null) }
     var pendingAllPicksShareAction by remember { mutableStateOf<String?>(null) }
     var showBackupRestoreWindow by remember { mutableStateOf(false) }
+    var showSendAppUpdateDialog by remember { mutableStateOf(false) }
     var predictionPendingDelete by remember { mutableStateOf<AdminPredictionEntity?>(null) }
 
     fun executeAllPicksShare(action: String) {
@@ -486,6 +490,17 @@ fun AdminAppContent(
                         }
                     )
 
+                    NavigationDrawerItem(
+                        icon = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
+                        label = { Text("Send User App Update") },
+                        selected = false,
+                        modifier = Modifier.testTag("admin_drawer_send_update"),
+                        onClick = {
+                            coroutineScope.launch { drawerState.close() }
+                            showSendAppUpdateDialog = true
+                        }
+                    )
+
                     Spacer(modifier = Modifier.height(16.dp))
 
                     HorizontalDivider()
@@ -561,36 +576,76 @@ fun AdminAppContent(
                     )
 
                     NavigationBarItem(
-                        icon = { Icon(Icons.Default.SportsSoccer, contentDescription = null) },
-                        label = { Text("Fixtures", maxLines = 1, fontSize = 10.sp) },
+                        icon = { Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        label = {
+                            Text(
+                                "Fixtures",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 10.sp
+                            )
+                        },
                         selected = selectedTab == 0,
                         colors = navColors,
                         onClick = { selectedTab = 0 }
                     )
                     NavigationBarItem(
-                        icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null) },
-                        label = { Text("Results", maxLines = 1, fontSize = 10.sp) },
+                        icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        label = {
+                            Text(
+                                "Results",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 10.sp
+                            )
+                        },
                         selected = selectedTab == 1,
                         colors = navColors,
                         onClick = { selectedTab = 1 }
                     )
                     NavigationBarItem(
-                        icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
-                        label = { Text("Standings", maxLines = 1, fontSize = 10.sp) },
+                        icon = { Icon(Icons.Default.BarChart, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        label = {
+                            Text(
+                                "Standings",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 10.sp
+                            )
+                        },
                         selected = selectedTab == 2,
                         colors = navColors,
                         onClick = { selectedTab = 2 }
                     )
                     NavigationBarItem(
-                        icon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                        label = { Text("Predict", maxLines = 1, fontSize = 10.sp) },
+                        icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        label = {
+                            Text(
+                                "Predict",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 10.sp
+                            )
+                        },
                         selected = selectedTab == 3,
                         colors = navColors,
                         onClick = { selectedTab = 3 }
                     )
                     NavigationBarItem(
-                        icon = { Icon(Icons.Default.Star, contentDescription = null) },
-                        label = { Text("Preds (${allPredictions.size})", maxLines = 1, fontSize = 10.sp) },
+                        icon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                        label = {
+                            Text(
+                                "Preds (${allPredictions.size})",
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                fontSize = 10.sp
+                            )
+                        },
                         selected = selectedTab == 4,
                         colors = navColors,
                         onClick = { selectedTab = 4 }
@@ -1811,6 +1866,12 @@ fun AdminAppContent(
         )
     }
 
+    if (showSendAppUpdateDialog) {
+        com.example.footballpredict.admin.util.AdminAppUpdateDialog(
+            onDismiss = { showSendAppUpdateDialog = false }
+        )
+    }
+
     duplicateWarningMessage?.let { dupMsg ->
         AlertDialog(
             onDismissRequest = { viewModel.clearDuplicateWarning() },
@@ -1960,9 +2021,66 @@ data class LeaderboardRow(
     val exact: Int,
     val margin: Int,
     val outcome: Int,
-    val predictionRows: List<Triple<String, String, ScoringCalculator.AccuracyType?>>,
-    val isDuplicateUsername: Boolean = false
+    val predictionRows: List<Triple<String, String, ScoringCalculator.AccuracyType?>> = emptyList(),
+    val isDuplicateUsername: Boolean = false,
+    val predictionsJson: String = ""
 )
+
+private fun parseAdminPredictionBreakdownRows(
+    predictionsJson: String,
+    matchResultsMap: Map<Int, AdminMatchResultEntity>,
+    fixturesById: Map<Int, AdminFixtureEntity>,
+    fixtures: List<AdminFixtureEntity>
+): List<Triple<String, String, ScoringCalculator.AccuracyType?>> {
+    if (predictionsJson.isBlank()) return emptyList()
+    val predRows = mutableListOf<Triple<String, String, ScoringCalculator.AccuracyType?>>()
+    try {
+        val pArray = JSONArray(predictionsJson)
+        for (i in 0 until pArray.length()) {
+            val pObj = pArray.getJSONObject(i)
+            val fixtureId = pObj.optInt("fixtureId", pObj.optInt("id"))
+            val fixture = fixturesById[fixtureId] ?: fixtures.getOrNull(i)
+            val rawHome = pObj.optString("home", pObj.optString("h", "")).trim()
+            val rawAway = pObj.optString("away", pObj.optString("a", "")).trim()
+            val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+            } else {
+                rawHome
+            }
+            val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+            } else {
+                rawAway
+            }
+            val pHome = pObj.optInt("homeScore", pObj.optInt("hs"))
+            val pAway = pObj.optInt("awayScore", pObj.optInt("as"))
+            val actual = matchResultsMap[fixtureId]
+            val accuracyType = if (actual != null) {
+                ScoringCalculator.getAccuracyType(
+                    predHome = pHome,
+                    predAway = pAway,
+                    actualHome = actual.homeScore,
+                    actualAway = actual.awayScore,
+                    isCanceled = actual.isCanceled
+                )
+            } else {
+                null
+            }
+            val label = when (accuracyType) {
+                ScoringCalculator.AccuracyType.EXACT -> "Exact +3"
+                ScoringCalculator.AccuracyType.MARGIN -> "Margin +2"
+                ScoringCalculator.AccuracyType.OUTCOME -> "Outcome +1"
+                ScoringCalculator.AccuracyType.MISS -> "Miss 0"
+                ScoringCalculator.AccuracyType.CANCELED -> "Canceled"
+                null -> "Pending"
+            }
+            predRows.add(Triple("$home|$pHome-$pAway|$away", label, accuracyType))
+        }
+    } catch (e: Exception) {
+        e.printStackTrace()
+    }
+    return predRows
+}
 
 @Composable
 fun AdminStandingsTab(
@@ -1988,127 +2106,63 @@ fun AdminStandingsTab(
     val thirdPrize by viewModel.thirdPrize.collectAsState()
     val fourthPrize by viewModel.fourthPrize.collectAsState()
     val fifthPrize by viewModel.fifthPrize.collectAsState()
+    val prizeMode by viewModel.prizeMode.collectAsState()
 
     var tempFirst by remember(selectedMatchweek, firstPrize) { mutableStateOf(firstPrize) }
     var tempSecond by remember(selectedMatchweek, secondPrize) { mutableStateOf(secondPrize) }
     var tempThird by remember(selectedMatchweek, thirdPrize) { mutableStateOf(thirdPrize) }
     var tempFourth by remember(selectedMatchweek, fourthPrize) { mutableStateOf(fourthPrize) }
     var tempFifth by remember(selectedMatchweek, fifthPrize) { mutableStateOf(fifthPrize) }
+    var tempPrizeMode by remember(selectedMatchweek, prizeMode) { mutableStateOf(prizeMode) }
     var showConfirmDialog by remember { mutableStateOf(false) }
     var wifiStandingsPayload by remember { mutableStateOf<String?>(null) }
 
     val hasUnsavedPrizeEdits = remember(
-        tempFirst, tempSecond, tempThird, tempFourth, tempFifth,
-        firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize
+        tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode,
+        firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode
     ) {
         tempFirst != firstPrize ||
             tempSecond != secondPrize ||
             tempThird != thirdPrize ||
             tempFourth != fourthPrize ||
-            tempFifth != fifthPrize
+            tempFifth != fifthPrize ||
+            tempPrizeMode != prizeMode
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
+    val precomputedStandings by viewModel.precomputedStandings.collectAsState()
+    val usesPrecomputed = precomputedStandings.sourcePredictions === allPredictions &&
+        precomputedStandings.sourceResults === currentMatchResults
 
-    val calculatedLeaderboard = remember(allPredictions, currentMatchResults, fixtures) {
-        val list = mutableListOf<LeaderboardRow>()
-        allPredictions.forEach { pred ->
-            try {
-                val pArray = JSONArray(pred.predictionsJson)
-                var userPoints = 0
-                var exacts = 0
-                var margins = 0
-                var outcomes = 0
-                val predRows = mutableListOf<Triple<String, String, ScoringCalculator.AccuracyType?>>()
-
-                for (i in 0 until pArray.length()) {
-                    val pObj = pArray.getJSONObject(i)
-                    val fixtureId = pObj.optInt("fixtureId", pObj.optInt("id"))
-                    val fixture = fixturesById[fixtureId] ?: fixtures.getOrNull(i)
-                    val rawHome = pObj.optString("home", pObj.optString("h", "")).trim()
-                    val rawAway = pObj.optString("away", pObj.optString("a", "")).trim()
-                    val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                        fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-                    } else {
-                        rawHome
-                    }
-                    val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                        fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-                    } else {
-                        rawAway
-                    }
-                    val pHome = pObj.optInt("homeScore", pObj.optInt("hs"))
-                    val pAway = pObj.optInt("awayScore", pObj.optInt("as"))
-
-                    val actual = matchResultsMap[fixtureId]
-                    val accuracyType = if (actual != null) {
-                        ScoringCalculator.getAccuracyType(
-                            predHome = pHome,
-                            predAway = pAway,
-                            actualHome = actual.homeScore,
-                            actualAway = actual.awayScore,
-                            isCanceled = actual.isCanceled
-                        )
-                    } else {
-                        null
-                    }
-
-                    val pts = if (actual != null) {
-                        ScoringCalculator.calculatePoints(
-                            predHome = pHome,
-                            predAway = pAway,
-                            actualHome = actual.homeScore,
-                            actualAway = actual.awayScore,
-                            isCanceled = actual.isCanceled
-                        )
-                    } else {
-                        0
-                    }
-                    userPoints += pts
-                    if (actual != null && !actual.isCanceled) {
-                        when (pts) {
-                            3 -> exacts++
-                            2 -> margins++
-                            1 -> outcomes++
-                        }
-                    }
-
-                    val label = when (accuracyType) {
-                        ScoringCalculator.AccuracyType.EXACT -> "Exact +3"
-                        ScoringCalculator.AccuracyType.MARGIN -> "Margin +2"
-                        ScoringCalculator.AccuracyType.OUTCOME -> "Outcome +1"
-                        ScoringCalculator.AccuracyType.MISS -> "Miss 0"
-                        ScoringCalculator.AccuracyType.CANCELED -> "Canceled"
-                        null -> "Pending"
-                    }
-                    predRows.add(Triple("$home|$pHome-$pAway|$away", label, accuracyType))
+    val fallbackRankedLeaderboard by produceState<List<Pair<Int, LeaderboardRow>>>(
+        initialValue = if (!usesPrecomputed && allPredictions.size <= 40) {
+            AdminViewModel.computeRankedStandings(allPredictions, currentMatchResults)
+        } else {
+            emptyList()
+        },
+        key1 = usesPrecomputed,
+        key2 = allPredictions,
+        key3 = currentMatchResults
+    ) {
+        if (!usesPrecomputed) {
+            value = if (allPredictions.size <= 40) {
+                AdminViewModel.computeRankedStandings(allPredictions, currentMatchResults)
+            } else {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                    AdminViewModel.computeRankedStandings(allPredictions, currentMatchResults)
                 }
-
-                list.add(
-                    LeaderboardRow(
-                        username = pred.username,
-                        deviceId = pred.deviceId,
-                        points = userPoints,
-                        exact = exacts,
-                        margin = margins,
-                        outcome = outcomes,
-                        predictionRows = predRows,
-                        isDuplicateUsername = pred.isDuplicateUsername
-                    )
-                )
-            } catch (e: Exception) {
-                e.printStackTrace()
             }
         }
-        list.sortedWith(PrizeCalculator.leaderboardComparator)
     }
 
-    val rankedLeaderboard = remember(calculatedLeaderboard) {
-        PrizeCalculator.sortAndRankLeaderboard(calculatedLeaderboard)
+    val rankedLeaderboard = if (usesPrecomputed) {
+        precomputedStandings.rankedLeaderboard
+    } else {
+        fallbackRankedLeaderboard
     }
 
-    val savedPools = remember(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize) {
-        PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize)
+    val savedPools = remember(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode) {
+        PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode)
     }
 
     val sharesByRank = remember(rankedLeaderboard, savedPools) {
@@ -2119,7 +2173,7 @@ fun AdminStandingsTab(
         rankedLeaderboard.filter { entry -> entry.first <= 5 }
     }
 
-    val filteredLeaderboard = remember(rankedLeaderboard, searchQuery, sharesByRank) {
+    val filteredLeaderboard = remember(rankedLeaderboard, searchQuery, sharesByRank, savedPools) {
         val q = searchQuery.trim()
         if (q.isBlank()) {
             rankedLeaderboard
@@ -2130,7 +2184,9 @@ fun AdminStandingsTab(
                     "#$rank".equals(q, ignoreCase = true) ||
                     rank.toString() == qNoPrefix ||
                     "${row.points} pts".contains(q, ignoreCase = true) ||
-                    (sharesByRank[rank]?.takeIf { it > 0.0 }?.let { "${PrizeCalculator.formatAmount(it)} nfk".contains(q, ignoreCase = true) } == true)
+                    (sharesByRank[rank]?.takeIf { it > 0.0 }?.let {
+                        PrizeCalculator.formatShareBadge(it, savedPools.isPercentMode).contains(q, ignoreCase = true)
+                    } == true)
             }
         }
     }
@@ -2139,24 +2195,35 @@ fun AdminStandingsTab(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = Color.Transparent
     ) { innerPadding ->
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
+        val isWideRow = maxWidth >= 458.dp
+        val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val rowPrizeColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .widthIn(max = 720.dp)
                 .testTag("admin_standings_list"),
-            contentPadding = PaddingValues(16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item {
+            item(key = "admin_prize_setup") {
                 val isDarkCardSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
                 val adminPrizeColor = if (isDarkCardSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
-                val p1Val = tempFirst.toIntOrNull() ?: 0
-                val p2Val = tempSecond.toIntOrNull() ?: 0
-                val p3Val = tempThird.toIntOrNull() ?: 0
-                val p4Val = tempFourth.toIntOrNull() ?: 0
-                val p5Val = tempFifth.toIntOrNull() ?: 0
+                val isPercentInputMode = tempPrizeMode == PrizePools.MODE_PERCENT
+                val p1Val = tempFirst.toDoubleOrNull() ?: 0.0
+                val p2Val = tempSecond.toDoubleOrNull() ?: 0.0
+                val p3Val = tempThird.toDoubleOrNull() ?: 0.0
+                val p4Val = tempFourth.toDoubleOrNull() ?: 0.0
+                val p5Val = tempFifth.toDoubleOrNull() ?: 0.0
                 val liveTotalPool = p1Val + p2Val + p3Val + p4Val + p5Val
                 val hasAnyText = listOf(tempFirst, tempSecond, tempThird, tempFourth, tempFifth).any { it.isNotBlank() }
+                val isOver100Percent = isPercentInputMode && liveTotalPool > 100.001
 
                 // Prize Pool Setup Card (1st - 5th)
                 Card(
@@ -2166,7 +2233,7 @@ fun AdminStandingsTab(
                     elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
+                        modifier = Modifier.padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
@@ -2177,14 +2244,14 @@ fun AdminStandingsTab(
                             Surface(
                                 color = Color(0xFFFFC107),
                                 shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.size(40.dp)
+                                modifier = Modifier.size(38.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = Icons.Default.EmojiEvents,
                                         contentDescription = "Prize Pool",
                                         tint = Color.Black,
-                                        modifier = Modifier.size(22.dp)
+                                        modifier = Modifier.size(20.dp)
                                     )
                                 }
                             }
@@ -2198,7 +2265,11 @@ fun AdminStandingsTab(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = "Game #$selectedMatchweek • Nakfa (Nfk)",
+                                    text = if (isPercentInputMode) {
+                                        "Game #$selectedMatchweek • Percent (%)"
+                                    } else {
+                                        "Game #$selectedMatchweek • Nakfa (Nfk)"
+                                    },
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2239,11 +2310,53 @@ fun AdminStandingsTab(
                             }
                         }
 
+                        // Mode Toggle: Nakfa (Nfk) vs Percent (%)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !isPercentInputMode,
+                                onClick = { tempPrizeMode = PrizePools.MODE_NAKFA },
+                                label = {
+                                    Text(
+                                        "Nakfa (Nfk)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_prize_mode_nakfa")
+                            )
+                            FilterChip(
+                                selected = isPercentInputMode,
+                                onClick = { tempPrizeMode = PrizePools.MODE_PERCENT },
+                                label = {
+                                    Text(
+                                        "Percent (%)",
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_prize_mode_percent")
+                            )
+                        }
+
                         // Live Total Pool Summary Bar
+                        val bannerAccent = if (isOver100Percent) MaterialTheme.colorScheme.error else adminPrizeColor
                         Surface(
-                            color = adminPrizeColor.copy(alpha = 0.12f),
+                            color = bannerAccent.copy(alpha = 0.12f),
                             shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, adminPrizeColor.copy(alpha = 0.35f)),
+                            border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.35f)),
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("admin_prize_total_banner")
@@ -2256,20 +2369,36 @@ fun AdminStandingsTab(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Total Prize Pool",
+                                    text = if (isPercentInputMode) "Total Allocated" else "Total Prize Pool",
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
                                 Text(
-                                    text = "$liveTotalPool Nfk",
-                                    fontSize = 16.sp,
+                                    text = if (isPercentInputMode) {
+                                        PrizeCalculator.formatPercent(liveTotalPool)
+                                    } else {
+                                        "${liveTotalPool.toInt()} Nfk"
+                                    },
+                                    fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold,
-                                    color = adminPrizeColor,
+                                    color = bannerAccent,
                                     maxLines = 1,
                                     softWrap = false
                                 )
                             }
+                        }
+
+                        if (isOver100Percent) {
+                            Text(
+                                text = "Total percentages exceed 100%. Adjust tiers so total is 100% or less.",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.error,
+                                fontWeight = FontWeight.Medium
+                            )
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2281,6 +2410,7 @@ fun AdminStandingsTab(
                                 value = tempFirst,
                                 onValueChange = { tempFirst = it },
                                 totalPool = liveTotalPool,
+                                isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_1st_input"
                             )
                             AdminPrizeTierInputRow(
@@ -2291,6 +2421,7 @@ fun AdminStandingsTab(
                                 value = tempSecond,
                                 onValueChange = { tempSecond = it },
                                 totalPool = liveTotalPool,
+                                isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_2nd_input"
                             )
                             AdminPrizeTierInputRow(
@@ -2301,6 +2432,7 @@ fun AdminStandingsTab(
                                 value = tempThird,
                                 onValueChange = { tempThird = it },
                                 totalPool = liveTotalPool,
+                                isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_3rd_input"
                             )
                             AdminPrizeTierInputRow(
@@ -2311,6 +2443,7 @@ fun AdminStandingsTab(
                                 value = tempFourth,
                                 onValueChange = { tempFourth = it },
                                 totalPool = liveTotalPool,
+                                isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_4th_input"
                             )
                             AdminPrizeTierInputRow(
@@ -2321,12 +2454,13 @@ fun AdminStandingsTab(
                                 value = tempFifth,
                                 onValueChange = { tempFifth = it },
                                 totalPool = liveTotalPool,
+                                isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_5th_input"
                             )
                         }
 
                         Text(
-                            text = "Tied players split combined absorbed prizes equally (rounded down to 2 decimals). Leave unused tiers empty or 0.",
+                            text = "User app displays percentage shares only (never the Nakfa total). Tied players split absorbed tiers equally.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2356,6 +2490,7 @@ fun AdminStandingsTab(
                                 onClick = {
                                     showConfirmDialog = true
                                 },
+                                enabled = !isOver100Percent,
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp)
@@ -2375,127 +2510,191 @@ fun AdminStandingsTab(
                 }
             }
 
-            item {
+            item(key = "admin_standings_actions_bar") {
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(16.dp),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("admin_standings_share_export_card")
                 ) {
                     Column(
-                        modifier = Modifier.padding(16.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text(
-                            text = "Game #$selectedMatchweek Calculated Standings",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            textAlign = TextAlign.Center
-                        )
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    if (hasUnsavedPrizeEdits) {
-                                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth)
-                                    }
-                                    val uri = viewModel.generateGameweekSyncJsonFile(context)
-                                    if (uri != null) {
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "application/json"
-                                            putExtra(Intent.EXTRA_STREAM, uri)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                        }
-                                        context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
-                                    } else {
-                                        snackbarHostState.showSnackbar("Please enter and save at least one prize amount before sharing the standings!")
-                                    }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share Standings FNC", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, color = Color.White)
+                            Text(
+                                text = "Game #$selectedMatchweek Standings",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Surface(
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                shape = RoundedCornerShape(8.dp)
+                            ) {
+                                Text(
+                                    text = "${rankedLeaderboard.size} players",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
                         }
 
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    if (hasUnsavedPrizeEdits) {
-                                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth)
-                                    }
-                                    val effectiveP1 = if (hasUnsavedPrizeEdits) tempFirst else firstPrize
-                                    val effectiveP2 = if (hasUnsavedPrizeEdits) tempSecond else secondPrize
-                                    val effectiveP3 = if (hasUnsavedPrizeEdits) tempThird else thirdPrize
-                                    val effectiveP4 = if (hasUnsavedPrizeEdits) tempFourth else fourthPrize
-                                    val effectiveP5 = if (hasUnsavedPrizeEdits) tempFifth else fifthPrize
-                                    val uri = PdfGenerator.generateStandingsPdf(
-                                        context = context,
-                                        matchweek = selectedMatchweek,
-                                        leaderboard = rankedLeaderboard,
-                                        firstPrize = effectiveP1,
-                                        secondPrize = effectiveP2,
-                                        thirdPrize = effectiveP3,
-                                        fourthPrize = effectiveP4,
-                                        fifthPrize = effectiveP5
-                                    )
-                                    uri?.let {
-                                        viewModel.markStandingsPdfSaved()
-                                        val intent = Intent(Intent.ACTION_SEND).apply {
-                                            type = "application/pdf"
-                                            putExtra(Intent.EXTRA_STREAM, it)
-                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_standings_compact_actions_row"),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        if (hasUnsavedPrizeEdits) {
+                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
                                         }
-                                        context.startActivity(Intent.createChooser(intent, "Share Standings PDF"))
-                                    } ?: snackbarHostState.showSnackbar("Unable to export Standings PDF file.")
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("admin_export_standings_pdf_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
-                        ) {
-                            Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Export Standings PDF", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, color = Color.White)
-                        }
-
-                        Spacer(modifier = Modifier.height(8.dp))
-                        Button(
-                            onClick = {
-                                coroutineScope.launch {
-                                    val payload = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)?.toString()
-                                    if (payload != null) {
-                                        wifiStandingsPayload = payload
-                                    } else {
-                                        snackbarHostState.showSnackbar("Unable to prepare standings payload.")
+                                        val uri = viewModel.generateGameweekSyncJsonFile(context)
+                                        if (uri != null) {
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/json"
+                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
+                                        } else {
+                                            snackbarHostState.showSnackbar("Please enter and save at least one prize amount before sharing the standings!")
+                                        }
                                     }
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .heightIn(min = 48.dp)
-                                .testTag("admin_share_standings_wifi_button"),
-                            shape = RoundedCornerShape(14.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
-                        ) {
-                            Icon(Icons.Default.Wifi, contentDescription = "Share Standings via Wi-Fi Direct", modifier = Modifier.size(16.dp), tint = Color.White)
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Share Standings via Wi-Fi Direct", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1, color = Color.White)
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_share_standings_fnc_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                            ) {
+                                Icon(Icons.Default.Share, contentDescription = "Share Standings FNC", modifier = Modifier.size(15.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Share FNC",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = Color.White
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        if (hasUnsavedPrizeEdits) {
+                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
+                                        }
+                                        val effectiveP1 = if (hasUnsavedPrizeEdits) tempFirst else firstPrize
+                                        val effectiveP2 = if (hasUnsavedPrizeEdits) tempSecond else secondPrize
+                                        val effectiveP3 = if (hasUnsavedPrizeEdits) tempThird else thirdPrize
+                                        val effectiveP4 = if (hasUnsavedPrizeEdits) tempFourth else fourthPrize
+                                        val effectiveP5 = if (hasUnsavedPrizeEdits) tempFifth else fifthPrize
+                                        val effectiveMode = if (hasUnsavedPrizeEdits) tempPrizeMode else prizeMode
+                                        val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            PdfGenerator.generateStandingsPdf(
+                                                context = context,
+                                                matchweek = selectedMatchweek,
+                                                leaderboard = rankedLeaderboard,
+                                                firstPrize = effectiveP1,
+                                                secondPrize = effectiveP2,
+                                                thirdPrize = effectiveP3,
+                                                fourthPrize = effectiveP4,
+                                                fifthPrize = effectiveP5,
+                                                prizeMode = effectiveMode
+                                            )
+                                        }
+                                        uri?.let {
+                                            viewModel.markStandingsPdfSaved()
+                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                type = "application/pdf"
+                                                putExtra(Intent.EXTRA_STREAM, it)
+                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            }
+                                            context.startActivity(Intent.createChooser(intent, "Share Standings PDF"))
+                                        } ?: snackbarHostState.showSnackbar("Unable to export Standings PDF file.")
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_export_standings_pdf_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                            ) {
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Standings PDF", modifier = Modifier.size(15.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Export PDF",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = Color.White
+                                )
+                            }
+
+                            Button(
+                                onClick = {
+                                    coroutineScope.launch {
+                                        val payload = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)?.toString()
+                                        if (payload != null) {
+                                            wifiStandingsPayload = payload
+                                        } else {
+                                            snackbarHostState.showSnackbar("Unable to prepare standings payload.")
+                                        }
+                                    }
+                                },
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 48.dp)
+                                    .testTag("admin_share_standings_wifi_button"),
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
+                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                            ) {
+                                Icon(Icons.Default.Wifi, contentDescription = "Share Standings via Wi-Fi Direct", modifier = Modifier.size(15.dp), tint = Color.White)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    text = "Wi-Fi",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = Color.White
+                                )
+                            }
                         }
                     }
                 }
             }
 
-            if (calculatedLeaderboard.isEmpty()) {
+            if (rankedLeaderboard.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -2585,11 +2784,39 @@ fun AdminStandingsTab(
                                             5 -> Color(0xFF38BDF8)
                                             else -> Color.Gray
                                         }
-                                        val prizeLabel = if (share > 0.0) "${PrizeCalculator.formatAmount(share)} Nfk" else "0.00 Nfk"
+                                        val prizeLabel = if (share > 0.0) {
+                                            PrizeCalculator.formatShareBadge(share, savedPools.isPercentMode)
+                                        } else {
+                                            if (savedPools.isPercentMode) "0%" else "0.00 Nfk"
+                                        }
                                         AdminPodiumItem(rank = rank, row = row, prize = prizeLabel, badgeColor = badgeColor)
                                     }
                                 }
                             }
+                        }
+                    }
+                }
+
+                // Slim 1-line color circle accuracy legend
+                item {
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("admin_standings_legend_bar")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            horizontalArrangement = Arrangement.SpaceEvenly,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AdminAccuracyLegendDot(Color(0xFF15803D), "Exact +3")
+                            AdminAccuracyLegendDot(Color(0xFF7C3AED), "Margin +2")
+                            AdminAccuracyLegendDot(Color(0xFF0284C7), "Out +1")
+                            AdminAccuracyLegendDot(Color(0xFFE11D48), "Miss 0")
                         }
                     }
                 }
@@ -2615,7 +2842,8 @@ fun AdminStandingsTab(
 
                 items(
                     items = filteredLeaderboard,
-                    key = { pair -> "${pair.first}_${pair.second.deviceId}_${pair.second.username}" }
+                    key = { pair -> "${pair.first}_${pair.second.deviceId}_${pair.second.username}" },
+                    contentType = { "admin_standing_row" }
                 ) { pair ->
                     val rank = pair.first
                     val item = pair.second
@@ -2635,8 +2863,6 @@ fun AdminStandingsTab(
                         ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                     ) {
-                        val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-                        val rowPrizeColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
                         val shareNearPoints = sharesByRank[rank] ?: 0.0
                         val rankBadgeColor = when (rank) {
                             1 -> Color(0xFFFFD700)
@@ -2651,6 +2877,11 @@ fun AdminStandingsTab(
                             3, 4 -> Color.White
                             else -> MaterialTheme.colorScheme.onSurface
                         }
+                        val prizeShareLabel = if (shareNearPoints > 0.0) {
+                            PrizeCalculator.formatShareBadge(shareNearPoints, savedPools.isPercentMode)
+                        } else {
+                            ""
+                        }
 
                         Column(
                             modifier = Modifier
@@ -2658,295 +2889,242 @@ fun AdminStandingsTab(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            // Row 1: Rank badge + Username + Points + Prize Share (right of points, matching User App) + Expand Chevron
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    color = rankBadgeColor,
-                                    shape = CircleShape,
-                                    modifier = Modifier.size(36.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Text(
-                                            text = "#$rank",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = if (rank >= 100) 10.sp else 12.sp,
-                                            color = rankTextColor,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                    }
-                                }
-
+                                // Row 1: Rank badge + Full Username (+ Points & Prize on wide screens) + Chevron
                                 Row(
-                                    modifier = Modifier.weight(1f),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text(
-                                        text = item.username,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 15.sp,
-                                        color = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.weight(1f, fill = false)
-                                    )
-                                    if (item.isDuplicateUsername) {
-                                        Surface(
-                                            color = Color(0xFFF59E0B),
-                                            shape = RoundedCornerShape(4.dp)
-                                        ) {
+                                    Surface(
+                                        color = rankBadgeColor,
+                                        shape = CircleShape,
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
                                             Text(
-                                                text = "DUP • ${item.deviceId.takeLast(4).uppercase()}",
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = Color.White,
+                                                text = "#$rank",
+                                                fontWeight = FontWeight.ExtraBold,
+                                                fontSize = if (rank >= 100) 10.sp else 12.sp,
+                                                color = rankTextColor,
                                                 maxLines = 1,
-                                                softWrap = false,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                softWrap = false
                                             )
                                         }
                                     }
-                                }
 
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                    shape = RoundedCornerShape(10.dp)
-                                ) {
                                     Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                        modifier = Modifier.weight(1f),
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "${item.points}",
-                                            fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 15.sp,
-                                            color = MaterialTheme.colorScheme.primary,
-                                            maxLines = 1,
-                                            softWrap = false
-                                        )
-                                        Text(
-                                            text = "PTS",
-                                            fontSize = 9.sp,
+                                            text = item.username,
                                             fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                                            fontSize = 15.sp,
+                                            color = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
+                                        if (item.isDuplicateUsername) {
+                                            Surface(
+                                                color = Color(0xFFF59E0B),
+                                                shape = RoundedCornerShape(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "DUP • ${item.deviceId.takeLast(4).uppercase()}",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = Color.White,
+                                                    maxLines = 1,
+                                                    softWrap = false,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                )
+                                            }
+                                        }
                                     }
-                                }
 
-                                if (shareNearPoints > 0.0) {
-                                    val prizeShareLabel = "${PrizeCalculator.formatAmount(shareNearPoints)} Nfk"
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        IconButton(
-                                            onClick = {
+                                    if (isWideRow) {
+                                        AdminPointsAndPrizeRow(
+                                            points = item.points,
+                                            prizeShareLabel = prizeShareLabel,
+                                            username = item.username,
+                                            rowPrizeColor = rowPrizeColor,
+                                            onPrizeClick = {
                                                 expandedUserKey = rowKey
                                                 coroutineScope.launch {
                                                     snackbarHostState.showSnackbar(
                                                         "${item.username} • #$rank • $prizeShareLabel"
                                                     )
                                                 }
-                                            },
-                                            modifier = Modifier.testTag("admin_standings_prize_icon_${item.username}")
+                                            }
+                                        )
+                                    }
+
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
+                                        contentDescription = if (isExpanded) "Collapse breakdown" else "Expand breakdown",
+                                        tint = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+
+                                // Row 2: Accuracy chips + (on compact mobile screens) Points & Prize Share right beside each other with ZERO clipping!
+                                if (!isWideRow) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Icon(
-                                                imageVector = Icons.Default.EmojiEvents,
-                                                contentDescription = "Prize share: $prizeShareLabel",
-                                                tint = rowPrizeColor,
-                                                modifier = Modifier.size(18.dp)
-                                            )
+                                            AdminAccuracyStatChip("EX:${item.exact}", Color(0xFF15803D))
+                                            AdminAccuracyStatChip("MG:${item.margin}", Color(0xFF7C3AED))
+                                            AdminAccuracyStatChip("OT:${item.outcome}", Color(0xFF0284C7))
                                         }
-                                        Surface(
-                                            color = rowPrizeColor.copy(alpha = 0.14f),
-                                            shape = RoundedCornerShape(8.dp),
-                                            border = BorderStroke(1.dp, rowPrizeColor.copy(alpha = 0.45f))
-                                        ) {
-                                            Text(
-                                                text = prizeShareLabel,
-                                                modifier = Modifier
-                                                    .padding(horizontal = 6.dp, vertical = 4.dp)
-                                                    .testTag("admin_standings_prize_${item.username}"),
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 10.sp,
-                                                maxLines = 1,
-                                                softWrap = false,
-                                                color = rowPrizeColor
-                                            )
-                                        }
+                                        AdminPointsAndPrizeRow(
+                                            points = item.points,
+                                            prizeShareLabel = prizeShareLabel,
+                                            username = item.username,
+                                            rowPrizeColor = rowPrizeColor,
+                                            onPrizeClick = {
+                                                expandedUserKey = rowKey
+                                                coroutineScope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        "${item.username} • #$rank • $prizeShareLabel"
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    }
+                                } else {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AdminAccuracyStatChip("EX: ${item.exact}", Color(0xFF15803D))
+                                        AdminAccuracyStatChip("MG: ${item.margin}", Color(0xFF7C3AED))
+                                        AdminAccuracyStatChip("OT: ${item.outcome}", Color(0xFF0284C7))
                                     }
                                 }
 
-                                Icon(
-                                    imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
-                                    contentDescription = if (isExpanded) "Collapse breakdown" else "Expand breakdown",
-                                    tint = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-
-                            // Row 2: Single-line color-coded accuracy chips (matching User App)
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(color = Color(0xFF15803D), shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "EX: ${item.exact}",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
-                                }
-                                Surface(color = Color(0xFF7C3AED), shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "MG: ${item.margin}",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
-                                }
-                                Surface(color = Color(0xFF0284C7), shape = RoundedCornerShape(6.dp)) {
-                                    Text(
-                                        text = "OT: ${item.outcome}",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = Color.White,
-                                        maxLines = 1,
-                                        softWrap = false,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
-                                    )
-                                }
-                            }
-
-                            AnimatedVisibility(visible = isExpanded) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                                        .padding(12.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Text("Match Predictions & Color-Coded Accuracy:", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                    Spacer(modifier = Modifier.height(2.dp))
-
-                                    item.predictionRows.forEachIndexed { idx, triple ->
-                                        val predText = triple.first
-                                        val label = triple.second
-                                        val accuracyType = triple.third
-                                        val badgeColor = when (accuracyType) {
-                                            ScoringCalculator.AccuracyType.EXACT -> Color(0xFF00C853)
-                                            ScoringCalculator.AccuracyType.MARGIN -> Color(0xFFA855F7)
-                                            ScoringCalculator.AccuracyType.OUTCOME -> Color(0xFF38BDF8)
-                                            ScoringCalculator.AccuracyType.MISS -> Color(0xFFF43F5E)
-                                            ScoringCalculator.AccuracyType.CANCELED -> Color(0xFFF59E0B)
-                                            null -> MaterialTheme.colorScheme.surfaceVariant
+                                if (isExpanded) {
+                                    val expandedPredRows = remember(rowKey, item.predictionRows, item.predictionsJson, matchResultsMap, fixturesById, fixtures) {
+                                        if (item.predictionRows.isNotEmpty()) {
+                                            item.predictionRows
+                                        } else {
+                                            parseAdminPredictionBreakdownRows(
+                                                predictionsJson = item.predictionsJson,
+                                                matchResultsMap = matchResultsMap,
+                                                fixturesById = fixturesById,
+                                                fixtures = fixtures
+                                            )
                                         }
+                                    }
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            "Match Predictions & Accuracy:",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
 
-                                        val textColor = when (accuracyType) {
-                                            ScoringCalculator.AccuracyType.OUTCOME -> Color.Black
-                                            null -> MaterialTheme.colorScheme.onSurfaceVariant
-                                            else -> Color.White
-                                        }
+                                        expandedPredRows.forEachIndexed { idx, triple ->
+                                            val predText = triple.first
+                                            val label = triple.second
+                                            val accuracyType = triple.third
+                                            val circleColor = when (accuracyType) {
+                                                ScoringCalculator.AccuracyType.EXACT -> Color(0xFF15803D)
+                                                ScoringCalculator.AccuracyType.MARGIN -> Color(0xFF7C3AED)
+                                                ScoringCalculator.AccuracyType.OUTCOME -> Color(0xFF0284C7)
+                                                ScoringCalculator.AccuracyType.MISS -> Color(0xFFE11D48)
+                                                ScoringCalculator.AccuracyType.CANCELED -> Color(0xFFD97706)
+                                                null -> Color(0xFF94A3B8)
+                                            }
 
-                                        val pillBg = when (accuracyType) {
-                                            ScoringCalculator.AccuracyType.OUTCOME -> Color.Black.copy(alpha = 0.14f)
-                                            null -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f)
-                                            else -> Color.Black.copy(alpha = 0.22f)
-                                        }
+                                            val parts = predText.split("|")
 
-                                        val parts = predText.split("|")
-
-                                        Surface(
-                                            color = badgeColor,
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .testTag("admin_standings_pred_row_${item.username}_$idx")
-                                        ) {
-                                            Row(
+                                            // Neutral match bar with filled color-coded circle on the right side
+                                            Surface(
+                                                color = MaterialTheme.colorScheme.surface,
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .padding(horizontal = 8.dp, vertical = 7.dp),
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                                verticalAlignment = Alignment.CenterVertically
+                                                    .testTag("admin_standings_pred_row_${item.username}_$idx")
                                             ) {
-                                                if (parts.size == 3) {
-                                                    Text(
-                                                        text = parts[0],
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 11.sp,
-                                                        color = textColor,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        textAlign = TextAlign.End,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                    Surface(
-                                                        color = pillBg,
-                                                        shape = RoundedCornerShape(6.dp)
-                                                    ) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                    verticalAlignment = Alignment.CenterVertically
+                                                ) {
+                                                    if (parts.size == 3) {
                                                         Text(
-                                                            text = parts[1],
-                                                            fontWeight = FontWeight.ExtraBold,
-                                                            fontSize = 11.sp,
-                                                            color = textColor,
+                                                            text = parts[0],
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 11.5.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface,
                                                             maxLines = 1,
                                                             softWrap = false,
-                                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            textAlign = TextAlign.End,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                        Surface(
+                                                            color = MaterialTheme.colorScheme.surfaceVariant,
+                                                            shape = RoundedCornerShape(6.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = parts[1],
+                                                                fontWeight = FontWeight.ExtraBold,
+                                                                fontSize = 11.5.sp,
+                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                                            )
+                                                        }
+                                                        Text(
+                                                            text = parts[2],
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 11.5.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            textAlign = TextAlign.Start,
+                                                            modifier = Modifier.weight(1f)
+                                                        )
+                                                    } else {
+                                                        Text(
+                                                            text = predText,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            fontSize = 11.5.sp,
+                                                            color = MaterialTheme.colorScheme.onSurface,
+                                                            maxLines = 1,
+                                                            softWrap = false,
+                                                            overflow = TextOverflow.Ellipsis,
+                                                            modifier = Modifier.weight(1f)
                                                         )
                                                     }
-                                                    Text(
-                                                        text = parts[2],
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 11.sp,
-                                                        color = textColor,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        textAlign = TextAlign.Start,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                } else {
-                                                    Text(
-                                                        text = predText,
-                                                        fontWeight = FontWeight.SemiBold,
-                                                        fontSize = 11.sp,
-                                                        color = textColor,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        overflow = TextOverflow.Ellipsis,
-                                                        modifier = Modifier.weight(1f)
-                                                    )
-                                                }
-                                                Surface(
-                                                    color = pillBg,
-                                                    shape = RoundedCornerShape(6.dp)
-                                                ) {
-                                                    Text(
-                                                        text = label,
-                                                        fontSize = 10.sp,
-                                                        fontWeight = FontWeight.Bold,
-                                                        color = textColor,
-                                                        maxLines = 1,
-                                                        softWrap = false,
-                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(16.dp)
+                                                            .background(circleColor, CircleShape)
+                                                            .semantics { contentDescription = label }
+                                                            .testTag("admin_standings_accuracy_circle_${item.username}_$idx")
                                                     )
                                                 }
                                             }
@@ -2962,11 +3140,12 @@ fun AdminStandingsTab(
     }
 
     if (showConfirmDialog) {
-        val p1 = tempFirst.toIntOrNull() ?: 0
-        val p2 = tempSecond.toIntOrNull() ?: 0
-        val p3 = tempThird.toIntOrNull() ?: 0
-        val p4 = tempFourth.toIntOrNull() ?: 0
-        val p5 = tempFifth.toIntOrNull() ?: 0
+        val isPctConfirm = tempPrizeMode == PrizePools.MODE_PERCENT
+        val p1 = tempFirst.toDoubleOrNull() ?: 0.0
+        val p2 = tempSecond.toDoubleOrNull() ?: 0.0
+        val p3 = tempThird.toDoubleOrNull() ?: 0.0
+        val p4 = tempFourth.toDoubleOrNull() ?: 0.0
+        val p5 = tempFifth.toDoubleOrNull() ?: 0.0
         val confirmTotal = p1 + p2 + p3 + p4 + p5
         val confirmTiers = listOf(
             Triple(1, "1st Place", p1) to Pair(Color(0xFFFFD700), Color.Black),
@@ -2988,7 +3167,11 @@ fun AdminStandingsTab(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = "Save these prize amounts for Game #$selectedMatchweek?",
+                        text = if (isPctConfirm) {
+                            "Save these percentage prize shares for Game #$selectedMatchweek?"
+                        } else {
+                            "Save these prize amounts for Game #$selectedMatchweek?"
+                        },
                         fontSize = 13.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -3012,10 +3195,10 @@ fun AdminStandingsTab(
                                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Text(
-                                text = "$amount Nfk",
+                                text = if (isPctConfirm) PrizeCalculator.formatPercent(amount) else "${amount.toInt()} Nfk",
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (amount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (amount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                     }
@@ -3025,9 +3208,9 @@ fun AdminStandingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Total Pool", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(if (isPctConfirm) "Total Allocated" else "Total Pool", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "$confirmTotal Nfk",
+                            text = if (isPctConfirm) PrizeCalculator.formatPercent(confirmTotal) else "${confirmTotal.toInt()} Nfk",
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary
@@ -3038,7 +3221,7 @@ fun AdminStandingsTab(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth)
+                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
                         showConfirmDialog = false
                         coroutineScope.launch {
                             snackbarHostState.showSnackbar("Prizes saved for Game #$selectedMatchweek!")
@@ -3071,6 +3254,119 @@ fun AdminStandingsTab(
 }
 
 @Composable
+private fun AdminAccuracyLegendDot(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(10.dp)
+                .background(color, CircleShape)
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.SemiBold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun AdminAccuracyStatChip(text: String, color: Color) {
+    Surface(color = color, shape = RoundedCornerShape(6.dp)) {
+        Text(
+            text = text,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = Color.White,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+        )
+    }
+}
+
+@Composable
+private fun AdminPointsAndPrizeRow(
+    points: Int,
+    prizeShareLabel: String,
+    username: String,
+    rowPrizeColor: Color,
+    onPrizeClick: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Surface(
+            color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+            shape = RoundedCornerShape(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "$points",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    color = MaterialTheme.colorScheme.primary,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "PTS",
+                    fontSize = 9.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+        }
+
+        if (prizeShareLabel.isNotBlank()) {
+            Surface(
+                onClick = onPrizeClick,
+                color = rowPrizeColor.copy(alpha = 0.14f),
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, rowPrizeColor.copy(alpha = 0.45f)),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("admin_standings_prize_icon_$username")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.EmojiEvents,
+                        contentDescription = "Prize share: $prizeShareLabel",
+                        tint = rowPrizeColor,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    Text(
+                        text = prizeShareLabel,
+                        modifier = Modifier.testTag("admin_standings_prize_$username"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        softWrap = false,
+                        color = rowPrizeColor
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun AdminPrizeTierInputRow(
     rankNumber: Int,
     placeLabel: String,
@@ -3078,15 +3374,18 @@ private fun AdminPrizeTierInputRow(
     badgeTextColor: Color,
     value: String,
     onValueChange: (String) -> Unit,
-    totalPool: Int,
+    totalPool: Double,
+    isPercentMode: Boolean,
     inputTestTag: String
 ) {
-    val amount = value.toIntOrNull() ?: 0
-    val shareSubtitle = if (amount > 0 && totalPool > 0) {
-        val pct = (amount * 100) / totalPool
-        "$pct% of pool"
-    } else {
-        "Optional"
+    val amount = value.toDoubleOrNull() ?: 0.0
+    val shareSubtitle = when {
+        isPercentMode && amount > 0.0 -> "Share of pot"
+        !isPercentMode && amount > 0.0 && totalPool > 0.0 -> {
+            val pct = (amount * 100.0) / totalPool
+            "${PrizeCalculator.formatPercent(pct)} of pool"
+        }
+        else -> "Optional"
     }
 
     Surface(
@@ -3104,7 +3403,7 @@ private fun AdminPrizeTierInputRow(
             Surface(
                 color = badgeColor,
                 shape = CircleShape,
-                modifier = Modifier.size(32.dp)
+                modifier = Modifier.size(30.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
@@ -3136,7 +3435,23 @@ private fun AdminPrizeTierInputRow(
             }
             OutlinedTextField(
                 value = value,
-                onValueChange = { onValueChange(it.filter { c -> c.isDigit() }) },
+                onValueChange = { raw ->
+                    val cleaned = if (isPercentMode) {
+                        val sb = StringBuilder()
+                        var dot = false
+                        for (c in raw) {
+                            if (c.isDigit()) sb.append(c)
+                            else if (c == '.' && !dot) {
+                                dot = true
+                                sb.append(c)
+                            }
+                        }
+                        sb.toString()
+                    } else {
+                        raw.filter { c -> c.isDigit() }
+                    }
+                    onValueChange(cleaned)
+                },
                 placeholder = {
                     Text(
                         text = "0",
@@ -3147,13 +3462,15 @@ private fun AdminPrizeTierInputRow(
                 },
                 suffix = {
                     Text(
-                        text = "Nfk",
+                        text = if (isPercentMode) "%" else "Nfk",
                         fontSize = 11.sp,
                         fontWeight = FontWeight.Bold,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = if (isPercentMode) KeyboardType.Decimal else KeyboardType.Number
+                ),
                 singleLine = true,
                 shape = RoundedCornerShape(10.dp),
                 textStyle = TextStyle(
@@ -3162,7 +3479,7 @@ private fun AdminPrizeTierInputRow(
                     textAlign = TextAlign.End
                 ),
                 modifier = Modifier
-                    .width(136.dp)
+                    .widthIn(min = 104.dp, max = 140.dp)
                     .testTag(inputTestTag)
             )
         }
@@ -3174,45 +3491,57 @@ fun calculate1224RanksForRows(list: List<LeaderboardRow>): List<Pair<Int, Leader
 
 @Composable
 fun AdminPodiumItem(rank: Int, row: LeaderboardRow, prize: String, badgeColor: Color) {
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        modifier = Modifier.width(95.dp)
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.widthIn(min = 108.dp, max = 142.dp)
     ) {
-        Surface(
-            color = badgeColor,
-            shape = RoundedCornerShape(50),
-            modifier = Modifier.size(36.dp)
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Text("#$rank", fontWeight = FontWeight.Bold, fontSize = 13.sp, color = Color.Black)
+            Surface(
+                color = badgeColor,
+                shape = CircleShape,
+                modifier = Modifier.size(34.dp)
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Text("#$rank", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = Color.Black, maxLines = 1, softWrap = false)
+                }
             }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
-        Text(
-            text = row.username,
-            fontWeight = FontWeight.Bold,
-            fontSize = 13.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = "${row.points} Pts",
-            fontSize = 11.sp,
-            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-        )
-        Spacer(modifier = Modifier.height(2.dp))
-        Surface(
-            color = MaterialTheme.colorScheme.primary,
-            shape = RoundedCornerShape(6.dp)
-        ) {
             Text(
-                text = prize,
-                fontSize = 10.sp,
+                text = row.username,
                 fontWeight = FontWeight.Bold,
-                color = Color.White,
-                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                fontSize = 13.sp,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
             )
+            Text(
+                text = "${row.points} Pts",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+            Surface(
+                color = MaterialTheme.colorScheme.primary,
+                shape = RoundedCornerShape(8.dp)
+            ) {
+                Text(
+                    text = prize,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onPrimary,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                )
+            }
         }
     }
 }

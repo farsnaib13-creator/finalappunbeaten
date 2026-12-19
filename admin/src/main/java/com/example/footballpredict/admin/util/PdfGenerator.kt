@@ -21,6 +21,12 @@ import java.util.Locale
 
 object PdfGenerator {
 
+    private const val PORTRAIT_W = 595
+    private const val PORTRAIT_H = 842
+    private const val LANDSCAPE_W = 842
+    private const val LANDSCAPE_H = 595
+    private const val MAX_MATCHES_PER_PAGE = 12
+
     private data class MatchColumn(
         val fixtureId: Int,
         val index: Int,
@@ -47,484 +53,183 @@ object PdfGenerator {
         secondPrize: String,
         thirdPrize: String,
         fourthPrize: String = "",
-        fifthPrize: String = ""
+        fifthPrize: String = "",
+        prizeMode: String = PrizePools.MODE_NAKFA
     ): Uri? {
         return try {
-            val pools = PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize)
+            val pools = PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode)
             val sharesByRank = PrizeCalculator.computePrizeShares(leaderboard, pools)
+            val isPct = pools.isPercentMode
             val pdfFile = File(context.cacheDir, "Game_${matchweek}_Standings.pdf")
 
-            val nativePdfSucceeded = run {
-                val pdfDocument = PdfDocument()
-                try {
-                    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create() // A4 size in points
-                    val page = pdfDocument.startPage(pageInfo)
-                    val canvas = page.canvas
-                    val paint = Paint()
+            val rowHeight = 25f
+            val footerLimitY = 804f
+            val firstPageRowsTop = 230f
+            val contPageRowsTop = 108f
+            val firstPageCap = ((footerLimitY - firstPageRowsTop) / rowHeight).toInt().coerceAtLeast(1)
+            val contPageCap = ((footerLimitY - contPageRowsTop) / rowHeight).toInt().coerceAtLeast(1)
 
-                    // Background
-                    paint.color = Color.WHITE
-                    canvas.drawRect(0f, 0f, 595f, 842f, paint)
-
-                    // Header Banner
-                    paint.color = Color.parseColor("#0284C7")
-                    canvas.drawRect(0f, 0f, 595f, 90f, paint)
-
-                    paint.color = Color.WHITE
-                    paint.textSize = 22f
-                    paint.isFakeBoldText = true
-                    canvas.drawText("UNBEATEN FOOTBALL PREDICTION", 40f, 40f, paint)
-
-                    paint.textSize = 14f
-                    paint.isFakeBoldText = false
-                    canvas.drawText("Game #$matchweek Official Standings & Leaderboard", 40f, 68f, paint)
-
-                    // Prizes Section (1st - 5th)
-                    paint.color = Color.parseColor("#F1F5F9")
-                    canvas.drawRoundRect(40f, 108f, 555f, 174f, 12f, 12f, paint)
-
-                    paint.color = Color.parseColor("#0F172A")
-                    paint.textSize = 13f
-                    paint.isFakeBoldText = true
-                    canvas.drawText("🏆 Top Five Prizes Pool:", 55f, 130f, paint)
-
-                    paint.textSize = 11f
-                    paint.isFakeBoldText = false
-                    canvas.drawText(
-                        "1st: ${pools.first} Nfk   |   2nd: ${pools.second} Nfk   |   3rd: ${pools.third} Nfk",
-                        55f,
-                        148f,
-                        paint
-                    )
-                    canvas.drawText(
-                        "4th: ${pools.fourth} Nfk   |   5th: ${pools.fifth} Nfk",
-                        55f,
-                        164f,
-                        paint
-                    )
-
-                    // Table Headers
-                    var startY = 205f
-                    paint.color = Color.parseColor("#334155")
-                    paint.textSize = 11f
-                    paint.isFakeBoldText = true
-                    canvas.drawText("Rank", 40f, startY, paint)
-                    canvas.drawText("Username", 85f, startY, paint)
-                    canvas.drawText("EX", 265f, startY, paint)
-                    canvas.drawText("MG", 305f, startY, paint)
-                    canvas.drawText("OT", 345f, startY, paint)
-                    canvas.drawText("Points", 390f, startY, paint)
-                    canvas.drawText("Prize", 460f, startY, paint)
-
-                    paint.color = Color.parseColor("#CBD5E1")
-                    canvas.drawLine(40f, startY + 6f, 555f, startY + 6f, paint)
-
-                    // Table Rows
-                    startY += 26f
-                    paint.isFakeBoldText = false
-                    paint.textSize = 11f
-
-                    leaderboard.take(20).forEach { (rank, row) ->
-                        if (startY > 780f) return@forEach
-
-                        val share = sharesByRank[rank] ?: 0.0
-                        paint.color = Color.parseColor("#0F172A")
-                        canvas.drawText("#$rank", 40f, startY, paint)
-                        canvas.drawText("@${row.username}", 85f, startY, paint)
-                        canvas.drawText("${row.exact}", 265f, startY, paint)
-                        canvas.drawText("${row.margin}", 305f, startY, paint)
-                        canvas.drawText("${row.outcome}", 345f, startY, paint)
-
-                        paint.isFakeBoldText = true
-                        paint.color = Color.parseColor("#0284C7")
-                        canvas.drawText("${row.points} Pts", 390f, startY, paint)
-
-                        paint.color = if (share > 0.0) Color.parseColor("#16A34A") else Color.parseColor("#64748B")
-                        canvas.drawText(if (share > 0.0) "${PrizeCalculator.formatAmount(share)} Nfk" else "-", 460f, startY, paint)
-
-                        paint.isFakeBoldText = false
-                        paint.color = Color.parseColor("#E2E8F0")
-                        canvas.drawLine(40f, startY + 8f, 555f, startY + 8f, paint)
-
-                        startY += 26f
-                    }
-
-                    pdfDocument.finishPage(page)
-
-                    FileOutputStream(pdfFile).use { outputStream ->
-                        pdfDocument.writeTo(outputStream)
-                    }
-                    true
-                } catch (_: Throwable) {
-                    false
-                } finally {
-                    runCatching { pdfDocument.close() }
+            val rowPages = mutableListOf<List<Pair<Int, LeaderboardRow>>>()
+            if (leaderboard.isEmpty()) {
+                rowPages.add(emptyList())
+            } else {
+                var idx = 0
+                while (idx < leaderboard.size) {
+                    val cap = if (rowPages.isEmpty()) firstPageCap else contPageCap
+                    val end = (idx + cap).coerceAtMost(leaderboard.size)
+                    rowPages.add(leaderboard.subList(idx, end))
+                    idx = end
                 }
             }
 
-            if (!nativePdfSucceeded) {
-                writeMinimalFallbackPdf(pdfFile, matchweek, leaderboard, pools, sharesByRank)
-            }
-
-            resolveShareUri(context, pdfFile)
-        } catch (e: Exception) {
-            e.printStackTrace()
-            null
-        }
-    }
-
-    /**
-     * Generates a multi-page Landscape A4 PDF containing all received predictions for [matchweek]:
-     * - Rows: participant users
-     * - Columns: #, User, one column per match fixture (predicted score), plus Pts, EX, Source, Submitted.
-     */
-    fun generatePredictionsMatrixPdf(
-        context: Context,
-        matchweek: Int,
-        fixtures: List<Map<String, Any>>,
-        predictions: List<AdminPredictionEntity>,
-        results: List<AdminMatchResultEntity>,
-        isLocked: Boolean
-    ): Uri? {
-        if (predictions.isEmpty()) return null
-        return try {
-            val pdfFile = File(context.cacheDir, "Game_${matchweek}_Predictions.pdf")
-            val resultsById = results.associateBy { it.fixtureId }
-            val hasAnyFinalResult = results.any { !it.isPending }
-
-            val columns = buildMatchColumns(matchweek, fixtures, predictions, resultsById)
-            val sortedPredictions = predictions.sortedWith(
-                compareBy<AdminPredictionEntity> { it.submittedAtTimestamp }
-                    .thenBy { it.username.lowercase(Locale.ROOT) }
-            )
-            val parsedByPredId = sortedPredictions.associate { it.id to parseUserPicks(it.predictionsJson) }
-            val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
-            val exportedFmt = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault()).format(Date())
-
             val nativePdfSucceeded = run {
                 val pdfDocument = PdfDocument()
                 try {
-                    val pageWidth = 842
-                    val pageHeight = 595
-                    val marginX = 24f
-                    val usableWidth = pageWidth - marginX * 2f
-
-                    val colIdxW = 22f
-                    val colUserW = 96f
-                    val colPtsW = 30f
-                    val colExW = 24f
-                    val colPaidW = 34f
-                    val colSrcW = 40f
-                    val colSubW = 62f
-                    val fixedW = colIdxW + colUserW + colPtsW + colExW + colPaidW + colSrcW + colSubW
-                    val matchCount = columns.size.coerceAtLeast(1)
-                    val matchAreaW = (usableWidth - fixedW).coerceAtLeast(120f)
-                    val matchColW = matchAreaW / matchCount
-
-                    val cellFontSize = when {
-                        matchCount <= 8 -> 9.5f
-                        matchCount <= 12 -> 8.5f
-                        else -> 7.5f
-                    }
-                    val headerMatchFontSize = when {
-                        matchCount <= 8 -> 8.2f
-                        matchCount <= 12 -> 7.4f
-                        else -> 6.5f
-                    }
-
-                    val headerBannerH = 62f
-                    val tableHeaderTop = headerBannerH + 10f
-                    val tableHeaderH = 34f
-                    val rowH = 22f
-                    val footerReserve = if (columns.isNotEmpty()) 58f else 28f
-                    val maxRowsPerPage = ((pageHeight - tableHeaderTop - tableHeaderH - footerReserve) / rowH)
-                        .toInt()
-                        .coerceAtLeast(1)
-
-                    val totalPages = ((sortedPredictions.size + maxRowsPerPage - 1) / maxRowsPerPage).coerceAtLeast(1)
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-                    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.75f }
+                    val totalPages = rowPages.size
+                    val fmtTier: (Double) -> String = { v ->
+                        if (isPct) PrizeCalculator.formatPercent(v) else "${v.toInt()} Nfk"
+                    }
 
-                    for (pageIdx in 0 until totalPages) {
-                        val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, pageIdx + 1).create()
+                    rowPages.forEachIndexed { pageIdx, pageRows ->
+                        val pageNumber = pageIdx + 1
+                        val pageInfo = PdfDocument.PageInfo.Builder(PORTRAIT_W, PORTRAIT_H, pageNumber).create()
                         val page = pdfDocument.startPage(pageInfo)
                         val canvas = page.canvas
 
-                        // White page background
+                        // Background
                         paint.color = Color.WHITE
                         paint.style = Paint.Style.FILL
-                        canvas.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), paint)
+                        canvas.drawRect(0f, 0f, PORTRAIT_W.toFloat(), PORTRAIT_H.toFloat(), paint)
 
-                        // Header Banner
-                        paint.color = Color.parseColor("#0F172A")
-                        canvas.drawRect(0f, 0f, pageWidth.toFloat(), headerBannerH, paint)
+                        if (pageIdx == 0) {
+                            // Full Page 1 Header Banner
+                            paint.color = Color.parseColor("#0284C7")
+                            canvas.drawRect(0f, 0f, PORTRAIT_W.toFloat(), 90f, paint)
 
-                        paint.color = Color.WHITE
-                        paint.isFakeBoldText = true
-                        paint.textSize = 17f
-                        paint.textAlign = Paint.Align.LEFT
-                        canvas.drawText("UNBEATEN FOOTBALL PREDICTION — PREDICTIONS SHEET", marginX, 26f, paint)
-
-                        paint.isFakeBoldText = false
-                        paint.textSize = 10f
-                        paint.color = Color.parseColor("#CBD5E1")
-                        val statusTag = if (isLocked) "LOCKED" else "OPEN"
-                        canvas.drawText(
-                            "Game #$matchweek  |  $statusTag  |  ${sortedPredictions.size} Users  |  ${columns.size} Matches  |  Exported $exportedFmt",
-                            marginX,
-                            46f,
-                            paint
-                        )
-
-                        paint.textAlign = Paint.Align.RIGHT
-                        canvas.drawText("Page ${pageIdx + 1} / $totalPages", pageWidth - marginX, 46f, paint)
-                        paint.textAlign = Paint.Align.LEFT
-
-                        // Table Header Row Background
-                        paint.color = Color.parseColor("#1E293B")
-                        canvas.drawRect(marginX, tableHeaderTop, pageWidth - marginX, tableHeaderTop + tableHeaderH, paint)
-
-                        // Header Labels
-                        paint.color = Color.WHITE
-                        paint.isFakeBoldText = true
-                        paint.textSize = 8.5f
-                        var curX = marginX
-
-                        paint.textAlign = Paint.Align.CENTER
-                        canvas.drawText("#", curX + colIdxW / 2f, tableHeaderTop + 21f, paint)
-                        curX += colIdxW
-
-                        paint.textAlign = Paint.Align.LEFT
-                        canvas.drawText("User", curX + 4f, tableHeaderTop + 21f, paint)
-                        curX += colUserW
-
-                        columns.forEach { col ->
-                            paint.textAlign = Paint.Align.CENTER
-                            paint.textSize = headerMatchFontSize
                             paint.color = Color.WHITE
+                            paint.textAlign = Paint.Align.LEFT
+                            paint.textSize = 20f
                             paint.isFakeBoldText = true
-                            val pairLabel = "${col.homeShort}-${col.awayShort}"
+                            canvas.drawText("UNBEATEN FOOTBALL PREDICTION", 40f, 40f, paint)
+
+                            paint.textSize = 13f
+                            paint.isFakeBoldText = false
                             canvas.drawText(
-                                ellipsizeForWidth(pairLabel, paint, matchColW - 4f),
-                                curX + matchColW / 2f,
-                                tableHeaderTop + 14f,
+                                "Game #$matchweek Official Standings (${leaderboard.size} Players)",
+                                40f,
+                                68f,
                                 paint
                             )
-                            paint.textSize = (headerMatchFontSize - 0.8f).coerceAtLeast(6f)
-                            paint.isFakeBoldText = false
-                            val subLabel = when {
-                                col.result == null || col.result.isPending -> "M${col.index + 1}"
-                                col.result.isCanceled -> "CANC"
-                                else -> "FT ${col.result.homeScore}-${col.result.awayScore}"
-                            }
-                            paint.color = if (col.result != null && !col.result.isPending) {
-                                Color.parseColor("#38BDF8")
-                            } else {
-                                Color.parseColor("#94A3B8")
-                            }
-                            canvas.drawText(
-                                ellipsizeForWidth(subLabel, paint, matchColW - 4f),
-                                curX + matchColW / 2f,
-                                tableHeaderTop + 27f,
-                                paint
-                            )
-                            curX += matchColW
-                        }
 
-                        paint.color = Color.WHITE
-                        paint.isFakeBoldText = true
-                        paint.textSize = 8.5f
-                        paint.textAlign = Paint.Align.CENTER
-                        canvas.drawText("Pts", curX + colPtsW / 2f, tableHeaderTop + 21f, paint)
-                        curX += colPtsW
-                        canvas.drawText("EX", curX + colExW / 2f, tableHeaderTop + 21f, paint)
-                        curX += colExW
-                        canvas.drawText("Paid", curX + colPaidW / 2f, tableHeaderTop + 21f, paint)
-                        curX += colPaidW
-                        canvas.drawText("Source", curX + colSrcW / 2f, tableHeaderTop + 21f, paint)
-                        curX += colSrcW
-                        canvas.drawText("Submitted", curX + colSubW / 2f, tableHeaderTop + 21f, paint)
+                            paint.textAlign = Paint.Align.RIGHT
+                            paint.textSize = 10.5f
+                            paint.color = Color.parseColor("#E0F2FE")
+                            canvas.drawText("Page $pageNumber of $totalPages", PORTRAIT_W - 40f, 68f, paint)
+                            paint.textAlign = Paint.Align.LEFT
 
-                        // Data Rows
-                        val startIdx = pageIdx * maxRowsPerPage
-                        val endIdx = (startIdx + maxRowsPerPage).coerceAtMost(sortedPredictions.size)
-                        var rowTop = tableHeaderTop + tableHeaderH
+                            // Prizes Section (1st - 5th) on Page 1
+                            paint.color = Color.parseColor("#F1F5F9")
+                            canvas.drawRoundRect(40f, 106f, 555f, 172f, 12f, 12f, paint)
 
-                        for (rIdx in startIdx until endIdx) {
-                            val pred = sortedPredictions[rIdx]
-                            val picks = parsedByPredId[pred.id].orEmpty()
-
-                            // Alternating row shading
-                            paint.color = if (rIdx % 2 == 0) Color.WHITE else Color.parseColor("#F8FAFC")
-                            canvas.drawRect(marginX, rowTop, pageWidth - marginX, rowTop + rowH, paint)
-
-                            val textBaseline = rowTop + 14.5f
-                            var cellX = marginX
-
-                            // Row #
-                            paint.color = Color.parseColor("#64748B")
-                            paint.isFakeBoldText = false
-                            paint.textSize = 8.5f
-                            paint.textAlign = Paint.Align.CENTER
-                            canvas.drawText("${rIdx + 1}", cellX + colIdxW / 2f, textBaseline, paint)
-                            cellX += colIdxW
-
-                            // Username
                             paint.color = Color.parseColor("#0F172A")
+                            paint.textSize = 12.5f
                             paint.isFakeBoldText = true
-                            paint.textSize = 8.8f
-                            paint.textAlign = Paint.Align.LEFT
-                            val userLabel = if (pred.isDuplicateUsername) "@${pred.username} *" else "@${pred.username}"
+                            canvas.drawText("Top Five Prizes Pool:", 55f, 128f, paint)
+
+                            paint.textSize = 10.5f
+                            paint.isFakeBoldText = false
                             canvas.drawText(
-                                ellipsizeForWidth(userLabel, paint, colUserW - 6f),
-                                cellX + 4f,
-                                textBaseline,
+                                "1st: ${fmtTier(pools.firstDecimal)}   |   2nd: ${fmtTier(pools.secondDecimal)}   |   3rd: ${fmtTier(pools.thirdDecimal)}",
+                                55f,
+                                146f,
                                 paint
                             )
-                            cellX += colUserW
+                            canvas.drawText(
+                                "4th: ${fmtTier(pools.fourthDecimal)}   |   5th: ${fmtTier(pools.fifthDecimal)}",
+                                55f,
+                                162f,
+                                paint
+                            )
+                        } else {
+                            // Compact Continuation Header Banner
+                            paint.color = Color.parseColor("#0284C7")
+                            canvas.drawRect(0f, 0f, PORTRAIT_W.toFloat(), 54f, paint)
 
-                            // Match Prediction Cells
-                            var totalPts = 0
-                            var exactCount = 0
-                            columns.forEach { col ->
-                                val pick = findMatchingPick(picks, col)
-                                val cellText = if (pick != null) "${pick.homeScore}-${pick.awayScore}" else "-"
-                                val res = col.result
-                                val pts = if (pick != null && res != null && !res.isPending) {
-                                    ScoringCalculator.calculatePoints(
-                                        pick.homeScore,
-                                        pick.awayScore,
-                                        res.homeScore,
-                                        res.awayScore,
-                                        res.isCanceled
-                                    )
-                                } else {
-                                    null
-                                }
-                                if (pts != null) {
-                                    totalPts += pts
-                                    if (pts == 3) exactCount++
-                                }
-
-                                paint.textAlign = Paint.Align.CENTER
-                                paint.textSize = cellFontSize
-                                when (pts) {
-                                    3 -> {
-                                        paint.color = Color.parseColor("#15803D")
-                                        paint.isFakeBoldText = true
-                                    }
-                                    2, 1 -> {
-                                        paint.color = Color.parseColor("#0284C7")
-                                        paint.isFakeBoldText = true
-                                    }
-                                    0 -> {
-                                        paint.color = Color.parseColor("#64748B")
-                                        paint.isFakeBoldText = false
-                                    }
-                                    else -> {
-                                        paint.color = Color.parseColor("#0F172A")
-                                        paint.isFakeBoldText = false
-                                    }
-                                }
-                                canvas.drawText(cellText, cellX + matchColW / 2f, textBaseline, paint)
-                                cellX += matchColW
-                            }
-
-                            // Points
-                            paint.textAlign = Paint.Align.CENTER
-                            paint.textSize = 8.8f
-                            paint.isFakeBoldText = hasAnyFinalResult
-                            paint.color = if (hasAnyFinalResult) Color.parseColor("#0284C7") else Color.parseColor("#94A3B8")
-                            canvas.drawText(if (hasAnyFinalResult) "$totalPts" else "-", cellX + colPtsW / 2f, textBaseline, paint)
-                            cellX += colPtsW
-
-                            // Exact Scores
-                            paint.isFakeBoldText = false
-                            paint.color = if (hasAnyFinalResult) Color.parseColor("#15803D") else Color.parseColor("#94A3B8")
-                            canvas.drawText(if (hasAnyFinalResult) "$exactCount" else "-", cellX + colExW / 2f, textBaseline, paint)
-                            cellX += colExW
-
-                            // Entry Payment Status
+                            paint.color = Color.WHITE
+                            paint.textAlign = Paint.Align.LEFT
+                            paint.textSize = 14f
                             paint.isFakeBoldText = true
-                            paint.textSize = 7.8f
-                            paint.color = if (pred.isPaid) Color.parseColor("#15803D") else Color.parseColor("#B45309")
-                            canvas.drawText(if (pred.isPaid) "PAID" else "NO", cellX + colPaidW / 2f, textBaseline, paint)
-                            cellX += colPaidW
+                            canvas.drawText("UNBEATEN — Game #$matchweek Standings (Continued)", 40f, 33f, paint)
 
-                            // Source
-                            val sourceLabel = resolveSourceLabel(pred.deviceId)
+                            paint.textAlign = Paint.Align.RIGHT
+                            paint.textSize = 10.5f
                             paint.isFakeBoldText = false
-                            paint.color = Color.parseColor("#334155")
-                            paint.textSize = 8f
-                            canvas.drawText(
-                                ellipsizeForWidth(sourceLabel, paint, colSrcW - 4f),
-                                cellX + colSrcW / 2f,
-                                textBaseline,
-                                paint
-                            )
-                            cellX += colSrcW
-
-                            // Submitted timestamp
-                            val subText = if (pred.submittedAtTimestamp > 0L) {
-                                dateFmt.format(Date(pred.submittedAtTimestamp))
-                            } else {
-                                "-"
-                            }
-                            paint.color = Color.parseColor("#475569")
-                            paint.textSize = 7.6f
-                            canvas.drawText(subText, cellX + colSubW / 2f, textBaseline, paint)
-
-                            // Row divider
-                            linePaint.color = Color.parseColor("#E2E8F0")
-                            canvas.drawLine(marginX, rowTop + rowH, pageWidth - marginX, rowTop + rowH, linePaint)
-                            rowTop += rowH
-                        }
-
-                        // Subtle vertical grid lines through header & body
-                        linePaint.color = Color.parseColor("#CBD5E1")
-                        var gridX = marginX
-                        val gridBottom = rowTop
-                        val stops = buildList {
-                            add(colIdxW)
-                            add(colUserW)
-                            repeat(columns.size) { add(matchColW) }
-                            add(colPtsW)
-                            add(colExW)
-                            add(colPaidW)
-                            add(colSrcW)
-                            add(colSubW)
-                        }
-                        canvas.drawLine(gridX, tableHeaderTop, gridX, gridBottom, linePaint)
-                        stops.forEach { w ->
-                            gridX += w
-                            canvas.drawLine(gridX, tableHeaderTop, gridX, gridBottom, linePaint)
-                        }
-
-                        // Match Legend Footer
-                        if (columns.isNotEmpty()) {
-                            val legendTop = pageHeight - 46f
+                            paint.color = Color.parseColor("#E0F2FE")
+                            canvas.drawText("Page $pageNumber of $totalPages", PORTRAIT_W - 40f, 33f, paint)
                             paint.textAlign = Paint.Align.LEFT
-                            paint.textSize = 7.3f
-                            paint.isFakeBoldText = false
-                            paint.color = Color.parseColor("#475569")
-                            val legendEntries = columns.map { col ->
-                                "M${col.index + 1} (${col.homeShort}-${col.awayShort}): ${col.homeName} vs ${col.awayName}"
-                            }
-                            val half = (legendEntries.size + 1) / 2
-                            val line1 = legendEntries.take(half).joinToString("  |  ")
-                            val line2 = legendEntries.drop(half).joinToString("  |  ")
-                            canvas.drawText(ellipsizeForWidth(line1, paint, usableWidth), marginX, legendTop + 10f, paint)
-                            if (line2.isNotBlank()) {
-                                canvas.drawText(ellipsizeForWidth(line2, paint, usableWidth), marginX, legendTop + 22f, paint)
-                            }
-                            paint.color = Color.parseColor("#64748B")
-                            canvas.drawText(
-                                "Scoring: Green = Exact (3 pts), Blue = Margin/Outcome (1-2 pts), * = Duplicate Username",
-                                marginX,
-                                legendTop + 34f,
-                                paint
-                            )
                         }
+
+                        // Table Headers
+                        val headerY = if (pageIdx == 0) 204f else 84f
+                        paint.color = Color.parseColor("#334155")
+                        paint.textSize = 10.5f
+                        paint.isFakeBoldText = true
+                        canvas.drawText("Rank", 40f, headerY, paint)
+                        canvas.drawText("Username", 85f, headerY, paint)
+                        canvas.drawText("EX", 265f, headerY, paint)
+                        canvas.drawText("MG", 305f, headerY, paint)
+                        canvas.drawText("OT", 345f, headerY, paint)
+                        canvas.drawText("Points", 390f, headerY, paint)
+                        canvas.drawText("Prize", 460f, headerY, paint)
+
+                        paint.color = Color.parseColor("#CBD5E1")
+                        canvas.drawLine(40f, headerY + 6f, 555f, headerY + 6f, paint)
+
+                        // Table Rows
+                        var currentY = headerY + 24f
+                        paint.isFakeBoldText = false
+                        paint.textSize = 10.5f
+
+                        pageRows.forEachIndexed { localIdx, (rank, row) ->
+                            if (localIdx % 2 == 1) {
+                                paint.color = Color.parseColor("#F8FAFC")
+                                canvas.drawRect(40f, currentY - 15f, 555f, currentY + 8f, paint)
+                            }
+
+                            val share = sharesByRank[rank] ?: 0.0
+                            paint.color = Color.parseColor("#0F172A")
+                            canvas.drawText("#$rank", 40f, currentY, paint)
+                            canvas.drawText(ellipsizeForWidth("@${row.username}", paint, 170f), 85f, currentY, paint)
+                            canvas.drawText("${row.exact}", 265f, currentY, paint)
+                            canvas.drawText("${row.margin}", 305f, currentY, paint)
+                            canvas.drawText("${row.outcome}", 345f, currentY, paint)
+
+                            paint.isFakeBoldText = true
+                            paint.color = Color.parseColor("#0284C7")
+                            canvas.drawText("${row.points} Pts", 390f, currentY, paint)
+
+                            paint.color = if (share > 0.0) Color.parseColor("#16A34A") else Color.parseColor("#64748B")
+                            val shareLabel = if (share > 0.0) PrizeCalculator.formatShareBadge(share, isPct) else "-"
+                            canvas.drawText(shareLabel, 460f, currentY, paint)
+
+                            paint.isFakeBoldText = false
+                            paint.color = Color.parseColor("#E2E8F0")
+                            canvas.drawLine(40f, currentY + 8f, 555f, currentY + 8f, paint)
+
+                            currentY += rowHeight
+                        }
+
+                        // Page Footer
+                        paint.color = Color.parseColor("#CBD5E1")
+                        canvas.drawLine(40f, PORTRAIT_H - 34f, PORTRAIT_W - 40f, PORTRAIT_H - 34f, paint)
+                        paint.color = Color.parseColor("#64748B")
+                        paint.textSize = 9f
+                        paint.textAlign = Paint.Align.LEFT
+                        canvas.drawText("Unbeaten Admin Console • Game #$matchweek Standings", 40f, PORTRAIT_H - 18f, paint)
+                        paint.textAlign = Paint.Align.RIGHT
+                        canvas.drawText("Page $pageNumber / $totalPages", PORTRAIT_W - 40f, PORTRAIT_H - 18f, paint)
+                        paint.textAlign = Paint.Align.LEFT
 
                         pdfDocument.finishPage(page)
                     }
@@ -541,10 +246,422 @@ object PdfGenerator {
             }
 
             if (!nativePdfSucceeded) {
-                writeMinimalPredictionsFallbackPdf(
+                writeMultiPageStandingsFallbackPdf(pdfFile, matchweek, leaderboard, pools, sharesByRank)
+            }
+
+            resolveShareUri(context, pdfFile)
+        } catch (e: Exception) {
+            e.printStackTrace()
+            null
+        }
+    }
+
+    /**
+     * Generates a multi-page Landscape A4 PDF containing all received predictions for [matchweek].
+     * Automatically paginates vertically across unlimited users AND horizontally across match column
+     * slices whenever a gameweek has more than [MAX_MATCHES_PER_PAGE] matches so nothing is ever clipped.
+     */
+    fun generatePredictionsMatrixPdf(
+        context: Context,
+        matchweek: Int,
+        fixtures: List<Map<String, Any>>,
+        predictions: List<AdminPredictionEntity>,
+        results: List<AdminMatchResultEntity>,
+        isLocked: Boolean
+    ): Uri? {
+        if (predictions.isEmpty()) return null
+        return try {
+            val pdfFile = File(context.cacheDir, "Game_${matchweek}_Predictions.pdf")
+            val resultsById = results.associateBy { it.fixtureId }
+            val hasAnyFinalResult = results.any { !it.isPending }
+
+            val allColumns = buildMatchColumns(matchweek, fixtures, predictions, resultsById)
+            val columnSlices = if (allColumns.isEmpty()) {
+                listOf(emptyList())
+            } else {
+                allColumns.chunked(MAX_MATCHES_PER_PAGE)
+            }
+            val sortedPredictions = predictions.sortedWith(
+                compareBy<AdminPredictionEntity> { it.submittedAtTimestamp }
+                    .thenBy { it.username.lowercase(Locale.ROOT) }
+            )
+            val parsedByPredId = sortedPredictions.associate { it.id to parseUserPicks(it.predictionsJson) }
+            val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
+            val exportedFmt = SimpleDateFormat("MMM dd, yyyy HH:mm", Locale.getDefault()).format(Date())
+
+            val nativePdfSucceeded = run {
+                val pdfDocument = PdfDocument()
+                try {
+                    val pageWidth = LANDSCAPE_W
+                    val pageHeight = LANDSCAPE_H
+                    val marginX = 24f
+                    val usableWidth = pageWidth - marginX * 2f
+
+                    val colIdxW = 22f
+                    val colUserW = 96f
+                    val colPtsW = 30f
+                    val colExW = 24f
+                    val colPaidW = 34f
+                    val colSrcW = 40f
+                    val colSubW = 62f
+                    val fixedW = colIdxW + colUserW + colPtsW + colExW + colPaidW + colSrcW + colSubW
+
+                    val headerBannerH = 62f
+                    val tableHeaderTop = headerBannerH + 10f
+                    val tableHeaderH = 34f
+                    val rowH = 22f
+                    val footerReserve = if (allColumns.isNotEmpty()) 58f else 28f
+                    val maxRowsPerPage = ((pageHeight - tableHeaderTop - tableHeaderH - footerReserve) / rowH)
+                        .toInt()
+                        .coerceAtLeast(1)
+
+                    val rowPageCount = ((sortedPredictions.size + maxRowsPerPage - 1) / maxRowsPerPage).coerceAtLeast(1)
+                    val totalPages = rowPageCount * columnSlices.size
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                    val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.75f }
+
+                    // Precompute full-matchweek totals for each prediction so Pts/EX stay accurate across column slices
+                    val totalsByPredId = sortedPredictions.associate { pred ->
+                        val picks = parsedByPredId[pred.id].orEmpty()
+                        var totalPts = 0
+                        var exactCount = 0
+                        allColumns.forEach { col ->
+                            val pick = findMatchingPick(picks, col)
+                            val res = col.result
+                            if (pick != null && res != null && !res.isPending) {
+                                val pts = ScoringCalculator.calculatePoints(
+                                    pick.homeScore,
+                                    pick.awayScore,
+                                    res.homeScore,
+                                    res.awayScore,
+                                    res.isCanceled
+                                )
+                                totalPts += pts
+                                if (pts == 3) exactCount++
+                            }
+                        }
+                        pred.id to (totalPts to exactCount)
+                    }
+
+                    var currentPageNumber = 0
+                    for (rowPageIdx in 0 until rowPageCount) {
+                        val startIdx = rowPageIdx * maxRowsPerPage
+                        val endIdx = (startIdx + maxRowsPerPage).coerceAtMost(sortedPredictions.size)
+
+                        for (sliceIdx in columnSlices.indices) {
+                            currentPageNumber++
+                            val columns = columnSlices[sliceIdx]
+                            val matchCount = columns.size.coerceAtLeast(1)
+                            val matchAreaW = (usableWidth - fixedW).coerceAtLeast(120f)
+                            val matchColW = matchAreaW / matchCount
+
+                            val cellFontSize = when {
+                                matchCount <= 8 -> 9.5f
+                                matchCount <= 12 -> 8.5f
+                                else -> 7.5f
+                            }
+                            val headerMatchFontSize = when {
+                                matchCount <= 8 -> 8.2f
+                                matchCount <= 12 -> 7.4f
+                                else -> 6.5f
+                            }
+
+                            val pageInfo = PdfDocument.PageInfo.Builder(pageWidth, pageHeight, currentPageNumber).create()
+                            val page = pdfDocument.startPage(pageInfo)
+                            val canvas = page.canvas
+
+                            // White page background
+                            paint.color = Color.WHITE
+                            paint.style = Paint.Style.FILL
+                            canvas.drawRect(0f, 0f, pageWidth.toFloat(), pageHeight.toFloat(), paint)
+
+                            // Header Banner
+                            paint.color = Color.parseColor("#0F172A")
+                            canvas.drawRect(0f, 0f, pageWidth.toFloat(), headerBannerH, paint)
+
+                            paint.color = Color.WHITE
+                            paint.isFakeBoldText = true
+                            paint.textSize = 17f
+                            paint.textAlign = Paint.Align.LEFT
+                            canvas.drawText("UNBEATEN FOOTBALL PREDICTION — PREDICTIONS SHEET", marginX, 26f, paint)
+
+                            paint.isFakeBoldText = false
+                            paint.textSize = 10f
+                            paint.color = Color.parseColor("#CBD5E1")
+                            val statusTag = if (isLocked) "LOCKED" else "OPEN"
+                            val sliceLabel = if (columnSlices.size > 1 && columns.isNotEmpty()) {
+                                "  |  Matches M${columns.first().index + 1}-M${columns.last().index + 1}"
+                            } else {
+                                ""
+                            }
+                            canvas.drawText(
+                                "Game #$matchweek  |  $statusTag  |  ${sortedPredictions.size} Users  |  ${allColumns.size} Matches$sliceLabel  |  Exported $exportedFmt",
+                                marginX,
+                                46f,
+                                paint
+                            )
+
+                            paint.textAlign = Paint.Align.RIGHT
+                            canvas.drawText("Page $currentPageNumber / $totalPages", pageWidth - marginX, 46f, paint)
+                            paint.textAlign = Paint.Align.LEFT
+
+                            // Table Header Row Background
+                            paint.color = Color.parseColor("#1E293B")
+                            canvas.drawRect(marginX, tableHeaderTop, pageWidth - marginX, tableHeaderTop + tableHeaderH, paint)
+
+                            // Header Labels
+                            paint.color = Color.WHITE
+                            paint.isFakeBoldText = true
+                            paint.textSize = 8.5f
+                            var curX = marginX
+
+                            paint.textAlign = Paint.Align.CENTER
+                            canvas.drawText("#", curX + colIdxW / 2f, tableHeaderTop + 21f, paint)
+                            curX += colIdxW
+
+                            paint.textAlign = Paint.Align.LEFT
+                            canvas.drawText("User", curX + 4f, tableHeaderTop + 21f, paint)
+                            curX += colUserW
+
+                            columns.forEach { col ->
+                                paint.textAlign = Paint.Align.CENTER
+                                paint.textSize = headerMatchFontSize
+                                paint.color = Color.WHITE
+                                paint.isFakeBoldText = true
+                                val pairLabel = "${col.homeShort}-${col.awayShort}"
+                                canvas.drawText(
+                                    ellipsizeForWidth(pairLabel, paint, matchColW - 4f),
+                                    curX + matchColW / 2f,
+                                    tableHeaderTop + 14f,
+                                    paint
+                                )
+                                paint.textSize = (headerMatchFontSize - 0.8f).coerceAtLeast(6f)
+                                paint.isFakeBoldText = false
+                                val subLabel = when {
+                                    col.result == null || col.result.isPending -> "M${col.index + 1}"
+                                    col.result.isCanceled -> "CANC"
+                                    else -> "FT ${col.result.homeScore}-${col.result.awayScore}"
+                                }
+                                paint.color = if (col.result != null && !col.result.isPending) {
+                                    Color.parseColor("#38BDF8")
+                                } else {
+                                    Color.parseColor("#94A3B8")
+                                }
+                                canvas.drawText(
+                                    ellipsizeForWidth(subLabel, paint, matchColW - 4f),
+                                    curX + matchColW / 2f,
+                                    tableHeaderTop + 27f,
+                                    paint
+                                )
+                                curX += matchColW
+                            }
+
+                            paint.color = Color.WHITE
+                            paint.isFakeBoldText = true
+                            paint.textSize = 8.5f
+                            paint.textAlign = Paint.Align.CENTER
+                            canvas.drawText("Pts", curX + colPtsW / 2f, tableHeaderTop + 21f, paint)
+                            curX += colPtsW
+                            canvas.drawText("EX", curX + colExW / 2f, tableHeaderTop + 21f, paint)
+                            curX += colExW
+                            canvas.drawText("Paid", curX + colPaidW / 2f, tableHeaderTop + 21f, paint)
+                            curX += colPaidW
+                            canvas.drawText("Source", curX + colSrcW / 2f, tableHeaderTop + 21f, paint)
+                            curX += colSrcW
+                            canvas.drawText("Submitted", curX + colSubW / 2f, tableHeaderTop + 21f, paint)
+
+                            // Data Rows
+                            var rowTop = tableHeaderTop + tableHeaderH
+                            for (rIdx in startIdx until endIdx) {
+                                val pred = sortedPredictions[rIdx]
+                                val picks = parsedByPredId[pred.id].orEmpty()
+                                val (totalPts, exactCount) = totalsByPredId[pred.id] ?: (0 to 0)
+
+                                paint.color = if (rIdx % 2 == 0) Color.WHITE else Color.parseColor("#F8FAFC")
+                                canvas.drawRect(marginX, rowTop, pageWidth - marginX, rowTop + rowH, paint)
+
+                                val textBaseline = rowTop + 14.5f
+                                var cellX = marginX
+
+                                // Row #
+                                paint.color = Color.parseColor("#64748B")
+                                paint.isFakeBoldText = false
+                                paint.textSize = 8.5f
+                                paint.textAlign = Paint.Align.CENTER
+                                canvas.drawText("${rIdx + 1}", cellX + colIdxW / 2f, textBaseline, paint)
+                                cellX += colIdxW
+
+                                // Username
+                                paint.color = Color.parseColor("#0F172A")
+                                paint.isFakeBoldText = true
+                                paint.textSize = 8.8f
+                                paint.textAlign = Paint.Align.LEFT
+                                val userLabel = if (pred.isDuplicateUsername) "@${pred.username} *" else "@${pred.username}"
+                                canvas.drawText(
+                                    ellipsizeForWidth(userLabel, paint, colUserW - 6f),
+                                    cellX + 4f,
+                                    textBaseline,
+                                    paint
+                                )
+                                cellX += colUserW
+
+                                // Match Prediction Cells (for this horizontal slice)
+                                columns.forEach { col ->
+                                    val pick = findMatchingPick(picks, col)
+                                    val cellText = if (pick != null) "${pick.homeScore}-${pick.awayScore}" else "-"
+                                    val res = col.result
+                                    val pts = if (pick != null && res != null && !res.isPending) {
+                                        ScoringCalculator.calculatePoints(
+                                            pick.homeScore,
+                                            pick.awayScore,
+                                            res.homeScore,
+                                            res.awayScore,
+                                            res.isCanceled
+                                        )
+                                    } else {
+                                        null
+                                    }
+
+                                    paint.textAlign = Paint.Align.CENTER
+                                    paint.textSize = cellFontSize
+                                    when (pts) {
+                                        3 -> {
+                                            paint.color = Color.parseColor("#15803D")
+                                            paint.isFakeBoldText = true
+                                        }
+                                        2, 1 -> {
+                                            paint.color = Color.parseColor("#0284C7")
+                                            paint.isFakeBoldText = true
+                                        }
+                                        0 -> {
+                                            paint.color = Color.parseColor("#64748B")
+                                            paint.isFakeBoldText = false
+                                        }
+                                        else -> {
+                                            paint.color = Color.parseColor("#0F172A")
+                                            paint.isFakeBoldText = false
+                                        }
+                                    }
+                                    canvas.drawText(cellText, cellX + matchColW / 2f, textBaseline, paint)
+                                    cellX += matchColW
+                                }
+
+                                // Points (full matchweek total)
+                                paint.textAlign = Paint.Align.CENTER
+                                paint.textSize = 8.8f
+                                paint.isFakeBoldText = hasAnyFinalResult
+                                paint.color = if (hasAnyFinalResult) Color.parseColor("#0284C7") else Color.parseColor("#94A3B8")
+                                canvas.drawText(if (hasAnyFinalResult) "$totalPts" else "-", cellX + colPtsW / 2f, textBaseline, paint)
+                                cellX += colPtsW
+
+                                // Exact Scores
+                                paint.isFakeBoldText = false
+                                paint.color = if (hasAnyFinalResult) Color.parseColor("#15803D") else Color.parseColor("#94A3B8")
+                                canvas.drawText(if (hasAnyFinalResult) "$exactCount" else "-", cellX + colExW / 2f, textBaseline, paint)
+                                cellX += colExW
+
+                                // Payment Status
+                                paint.isFakeBoldText = true
+                                paint.textSize = 7.8f
+                                paint.color = if (pred.isPaid) Color.parseColor("#15803D") else Color.parseColor("#B45309")
+                                canvas.drawText(if (pred.isPaid) "PAID" else "NO", cellX + colPaidW / 2f, textBaseline, paint)
+                                cellX += colPaidW
+
+                                // Source
+                                val sourceLabel = resolveSourceLabel(pred.deviceId)
+                                paint.isFakeBoldText = false
+                                paint.color = Color.parseColor("#334155")
+                                paint.textSize = 8f
+                                canvas.drawText(
+                                    ellipsizeForWidth(sourceLabel, paint, colSrcW - 4f),
+                                    cellX + colSrcW / 2f,
+                                    textBaseline,
+                                    paint
+                                )
+                                cellX += colSrcW
+
+                                // Submitted timestamp
+                                val subText = if (pred.submittedAtTimestamp > 0L) {
+                                    dateFmt.format(Date(pred.submittedAtTimestamp))
+                                } else {
+                                    "-"
+                                }
+                                paint.color = Color.parseColor("#475569")
+                                paint.textSize = 7.6f
+                                canvas.drawText(subText, cellX + colSubW / 2f, textBaseline, paint)
+
+                                // Row divider
+                                linePaint.color = Color.parseColor("#E2E8F0")
+                                canvas.drawLine(marginX, rowTop + rowH, pageWidth - marginX, rowTop + rowH, linePaint)
+                                rowTop += rowH
+                            }
+
+                            // Subtle vertical grid lines
+                            linePaint.color = Color.parseColor("#CBD5E1")
+                            var gridX = marginX
+                            val gridBottom = rowTop
+                            val stops = buildList {
+                                add(colIdxW)
+                                add(colUserW)
+                                repeat(columns.size) { add(matchColW) }
+                                add(colPtsW)
+                                add(colExW)
+                                add(colPaidW)
+                                add(colSrcW)
+                                add(colSubW)
+                            }
+                            canvas.drawLine(gridX, tableHeaderTop, gridX, gridBottom, linePaint)
+                            stops.forEach { w ->
+                                gridX += w
+                                canvas.drawLine(gridX, tableHeaderTop, gridX, gridBottom, linePaint)
+                            }
+
+                            // Match Legend Footer (for the matches on this page)
+                            if (columns.isNotEmpty()) {
+                                val legendTop = pageHeight - 46f
+                                paint.textAlign = Paint.Align.LEFT
+                                paint.textSize = 7.3f
+                                paint.isFakeBoldText = false
+                                paint.color = Color.parseColor("#475569")
+                                val legendEntries = columns.map { col ->
+                                    "M${col.index + 1} (${col.homeShort}-${col.awayShort}): ${col.homeName} vs ${col.awayName}"
+                                }
+                                val half = (legendEntries.size + 1) / 2
+                                val line1 = legendEntries.take(half).joinToString("  |  ")
+                                val line2 = legendEntries.drop(half).joinToString("  |  ")
+                                canvas.drawText(ellipsizeForWidth(line1, paint, usableWidth), marginX, legendTop + 10f, paint)
+                                if (line2.isNotBlank()) {
+                                    canvas.drawText(ellipsizeForWidth(line2, paint, usableWidth), marginX, legendTop + 22f, paint)
+                                }
+                                paint.color = Color.parseColor("#64748B")
+                                canvas.drawText(
+                                    "Scoring: Green = Exact (3 pts), Blue = Margin/Outcome (1-2 pts), * = Duplicate Username",
+                                    marginX,
+                                    legendTop + 34f,
+                                    paint
+                                )
+                            }
+
+                            pdfDocument.finishPage(page)
+                        }
+                    }
+
+                    FileOutputStream(pdfFile).use { outputStream ->
+                        pdfDocument.writeTo(outputStream)
+                    }
+                    true
+                } catch (_: Throwable) {
+                    false
+                } finally {
+                    runCatching { pdfDocument.close() }
+                }
+            }
+
+            if (!nativePdfSucceeded) {
+                writeMultiPagePredictionsFallbackPdf(
                     file = pdfFile,
                     matchweek = matchweek,
-                    columns = columns,
+                    columns = allColumns,
                     predictions = sortedPredictions,
                     parsedByPredId = parsedByPredId,
                     hasAnyFinalResult = hasAnyFinalResult,
@@ -583,7 +700,6 @@ object PdfGenerator {
                 )
             }
         }
-        // Fallback: derive match columns from the first prediction payload that has match items
         val derived = linkedMapOf<Int, MatchColumn>()
         predictions.forEach { pred ->
             runCatching {
@@ -677,7 +793,7 @@ object PdfGenerator {
         }
     }
 
-    private fun writeMinimalPredictionsFallbackPdf(
+    private fun writeMultiPagePredictionsFallbackPdf(
         file: File,
         matchweek: Int,
         columns: List<MatchColumn>,
@@ -687,102 +803,147 @@ object PdfGenerator {
         isLocked: Boolean
     ) {
         val dateFmt = SimpleDateFormat("MM/dd HH:mm", Locale.getDefault())
-        val lines = buildList {
-            add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Predictions (${if (isLocked) "LOCKED" else "OPEN"})")
-            val matchHeaders = columns.joinToString(" | ") { "${it.homeShort}-${it.awayShort}" }
-            add("# | User | $matchHeaders | Pts | EX | Paid | Source | Submitted")
-            predictions.forEachIndexed { idx, pred ->
-                val picks = parsedByPredId[pred.id].orEmpty()
-                var totalPts = 0
-                var exactCount = 0
-                val scoreCells = columns.map { col ->
-                    val pick = findMatchingPick(picks, col)
-                    val res = col.result
-                    if (pick != null && res != null && !res.isPending) {
-                        val pts = ScoringCalculator.calculatePoints(
-                            pick.homeScore,
-                            pick.awayScore,
-                            res.homeScore,
-                            res.awayScore,
-                            res.isCanceled
-                        )
-                        totalPts += pts
-                        if (pts == 3) exactCount++
+        val colSlices = if (columns.isEmpty()) listOf(emptyList()) else columns.chunked(MAX_MATCHES_PER_PAGE)
+        val rowsPerPage = 32
+        val rowChunks = predictions.chunked(rowsPerPage).ifEmpty { listOf(emptyList()) }
+        val totalPages = rowChunks.size * colSlices.size
+
+        val pageLinesList = mutableListOf<List<String>>()
+        var pageNum = 0
+        rowChunks.forEachIndexed { rowChunkIdx, rowChunk ->
+            colSlices.forEach { colSlice ->
+                pageNum++
+                val matchHeaders = colSlice.joinToString(" | ") { "${it.homeShort}-${it.awayShort}" }
+                val lines = buildList {
+                    add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Predictions (${if (isLocked) "LOCKED" else "OPEN"}) - Page $pageNum/$totalPages")
+                    add("# | User | $matchHeaders | Pts | EX | Paid | Source | Submitted")
+                    rowChunk.forEachIndexed { localIdx, pred ->
+                        val globalIdx = rowChunkIdx * rowsPerPage + localIdx
+                        val picks = parsedByPredId[pred.id].orEmpty()
+                        var totalPts = 0
+                        var exactCount = 0
+                        columns.forEach { col ->
+                            val pick = findMatchingPick(picks, col)
+                            val res = col.result
+                            if (pick != null && res != null && !res.isPending) {
+                                val pts = ScoringCalculator.calculatePoints(
+                                    pick.homeScore,
+                                    pick.awayScore,
+                                    res.homeScore,
+                                    res.awayScore,
+                                    res.isCanceled
+                                )
+                                totalPts += pts
+                                if (pts == 3) exactCount++
+                            }
+                        }
+                        val scoreCells = colSlice.joinToString(" | ") { col ->
+                            val pick = findMatchingPick(picks, col)
+                            if (pick != null) "${pick.homeScore}-${pick.awayScore}" else "-"
+                        }
+                        val ptsStr = if (hasAnyFinalResult) "$totalPts" else "-"
+                        val exStr = if (hasAnyFinalResult) "$exactCount" else "-"
+                        val paidStr = if (pred.isPaid) "PAID" else "UNPAID"
+                        val srcStr = resolveSourceLabel(pred.deviceId)
+                        val subStr = if (pred.submittedAtTimestamp > 0L) dateFmt.format(Date(pred.submittedAtTimestamp)) else "-"
+                        add("${globalIdx + 1} | @${pred.username} | $scoreCells | $ptsStr | $exStr | $paidStr | $srcStr | $subStr")
                     }
-                    if (pick != null) "${pick.homeScore}-${pick.awayScore}" else "-"
-                }.joinToString(" | ")
-                val ptsStr = if (hasAnyFinalResult) "$totalPts" else "-"
-                val exStr = if (hasAnyFinalResult) "$exactCount" else "-"
-                val paidStr = if (pred.isPaid) "PAID" else "UNPAID"
-                val srcStr = resolveSourceLabel(pred.deviceId)
-                val subStr = if (pred.submittedAtTimestamp > 0L) dateFmt.format(Date(pred.submittedAtTimestamp)) else "-"
-                add("${idx + 1} | @${pred.username} | $scoreCells | $ptsStr | $exStr | $paidStr | $srcStr | $subStr")
+                }
+                pageLinesList.add(lines)
             }
         }
-        val escaped = lines.map { line ->
-            line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        }
-        val contentStream = buildString {
-            append("BT\n/F1 9 Tf\n24 560 Td\n14 TL\n")
-            escaped.forEachIndexed { idx, line ->
-                if (idx > 0) append("T*\n")
-                append("($line) Tj\n")
-            }
-            append("ET\n")
-        }
-        val pdfBytes = buildString {
-            append("%PDF-1.4\n")
-            append("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
-            append("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n")
-            append("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 842 595] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n")
-            append("4 0 obj << /Length ${contentStream.toByteArray(Charsets.US_ASCII).size} >> stream\n")
-            append(contentStream)
-            append("endstream\nendobj\n")
-            append("5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
-            append("xref\n0 6\n0000000000 65535 f \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n")
-        }.toByteArray(Charsets.US_ASCII)
-        FileOutputStream(file).use { it.write(pdfBytes) }
+        writeSimpleMultiPagePdf(file, LANDSCAPE_W, LANDSCAPE_H, pageLinesList, fontSize = 9, leading = 14)
     }
 
-    private fun writeMinimalFallbackPdf(
+    private fun writeMultiPageStandingsFallbackPdf(
         file: File,
         matchweek: Int,
         leaderboard: List<Pair<Int, LeaderboardRow>>,
         pools: PrizePools,
         sharesByRank: Map<Int, Double>
     ) {
-        val lines = buildList {
-            add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Official Standings")
-            add("Prizes: 1st=${pools.first} | 2nd=${pools.second} | 3rd=${pools.third} | 4th=${pools.fourth} | 5th=${pools.fifth} Nfk")
-            add("Rank | Username | EX | MG | OT | Points | Prize")
-            leaderboard.take(20).forEach { (rank, row) ->
-                val share = sharesByRank[rank] ?: 0.0
-                val prizeStr = if (share > 0.0) "${PrizeCalculator.formatAmount(share)} Nfk" else "-"
-                add("#$rank | @${row.username} | ${row.exact} | ${row.margin} | ${row.outcome} | ${row.points} Pts | $prizeStr")
+        val isPct = pools.isPercentMode
+        val fmtTier: (Double) -> String = { v ->
+            if (isPct) PrizeCalculator.formatPercent(v) else "${v.toInt()} Nfk"
+        }
+        val rowLines = leaderboard.map { (rank, row) ->
+            val share = sharesByRank[rank] ?: 0.0
+            val prizeStr = if (share > 0.0) PrizeCalculator.formatShareBadge(share, isPct) else "-"
+            "#$rank | @${row.username} | ${row.exact} | ${row.margin} | ${row.outcome} | ${row.points} Pts | $prizeStr"
+        }
+        val chunks = rowLines.chunked(40).ifEmpty { listOf(emptyList()) }
+        val totalPages = chunks.size
+        val pagesOfLines = chunks.mapIndexed { idx, chunk ->
+            buildList {
+                add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Official Standings (Page ${idx + 1}/$totalPages)")
+                if (idx == 0) {
+                    add("Prizes: 1st=${fmtTier(pools.firstDecimal)} | 2nd=${fmtTier(pools.secondDecimal)} | 3rd=${fmtTier(pools.thirdDecimal)} | 4th=${fmtTier(pools.fourthDecimal)} | 5th=${fmtTier(pools.fifthDecimal)}")
+                }
+                add("Rank | Username | EX | MG | OT | Points | Prize")
+                addAll(chunk)
             }
         }
-        val escaped = lines.map { line ->
-            line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-        }
-        val contentStream = buildString {
-            append("BT\n/F1 11 Tf\n40 790 Td\n16 TL\n")
-            escaped.forEachIndexed { idx, line ->
-                if (idx > 0) append("T*\n")
-                append("($line) Tj\n")
+        writeSimpleMultiPagePdf(file, PORTRAIT_W, PORTRAIT_H, pagesOfLines, fontSize = 10, leading = 15)
+    }
+
+    private fun writeSimpleMultiPagePdf(
+        file: File,
+        pageWidth: Int,
+        pageHeight: Int,
+        pagesOfLines: List<List<String>>,
+        fontSize: Int,
+        leading: Int
+    ) {
+        val pageCount = pagesOfLines.size.coerceAtLeast(1)
+        val fontObjId = 3
+        val pageObjIds = (0 until pageCount).map { 4 + it * 2 }
+        val objects = mutableListOf<String>()
+
+        objects.add("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        val kidsStr = pageObjIds.joinToString(" ") { "$it 0 R" }
+        objects.add("2 0 obj << /Type /Pages /Kids [$kidsStr] /Count $pageCount >> endobj\n")
+        objects.add("$fontObjId 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+
+        val startY = pageHeight - 44
+        pagesOfLines.forEachIndexed { idx, lines ->
+            val pageObjId = 4 + idx * 2
+            val contentObjId = 5 + idx * 2
+            val streamContent = buildString {
+                append("BT\n/F1 $fontSize Tf\n28 $startY Td\n$leading TL\n")
+                lines.forEachIndexed { lineIdx, rawLine ->
+                    val safeAscii = rawLine
+                        .replace("\\", "\\\\")
+                        .replace("(", "\\(")
+                        .replace(")", "\\)")
+                        .map { ch -> if (ch.code in 32..126) ch else ' ' }
+                        .joinToString("")
+                    if (lineIdx == 0) append("($safeAscii) Tj\n") else append("T* ($safeAscii) Tj\n")
+                }
+                append("ET\n")
             }
-            append("ET\n")
+            val streamLen = streamContent.toByteArray(Charsets.US_ASCII).size
+            objects.add(
+                "$pageObjId 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight] " +
+                    "/Contents $contentObjId 0 R /Resources << /Font << /F1 $fontObjId 0 R >> >> >> endobj\n"
+            )
+            objects.add(
+                "$contentObjId 0 obj << /Length $streamLen >> stream\n$streamContent\nendstream endobj\n"
+            )
         }
-        val pdfBytes = buildString {
-            append("%PDF-1.4\n")
-            append("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
-            append("2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n")
-            append("3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n")
-            append("4 0 obj << /Length ${contentStream.toByteArray(Charsets.US_ASCII).size} >> stream\n")
-            append(contentStream)
-            append("endstream\nendobj\n")
-            append("5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
-            append("xref\n0 6\n0000000000 65535 f \ntrailer << /Size 6 /Root 1 0 R >>\nstartxref\n0\n%%EOF\n")
-        }.toByteArray(Charsets.US_ASCII)
-        FileOutputStream(file).use { it.write(pdfBytes) }
+
+        val header = "%PDF-1.4\n"
+        val offsets = mutableListOf<Int>()
+        val body = StringBuilder(header)
+        objects.forEach { obj ->
+            offsets.add(body.length)
+            body.append(obj)
+        }
+        val xrefStart = body.length
+        body.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+        offsets.forEach { offset ->
+            body.append(String.format(Locale.US, "%010d 00000 n \n", offset))
+        }
+        body.append("trailer << /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
+        file.writeText(body.toString(), Charsets.US_ASCII)
     }
 }

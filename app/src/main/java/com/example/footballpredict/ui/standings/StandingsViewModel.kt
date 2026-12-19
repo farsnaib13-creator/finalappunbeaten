@@ -28,8 +28,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -39,6 +41,23 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+
+data class TopThreeCelebration(
+    val rank: Int,
+    val username: String,
+    val points: Int,
+    val prizeText: String,
+    val triggerId: Long = System.nanoTime()
+)
+
+data class StandingsSnapshot(
+    val leaderboard: List<LeaderboardEntity> = emptyList(),
+    val rankedLeaderboard: List<Pair<Int, LeaderboardEntity>> = emptyList(),
+    val sharesByRank: Map<Int, Double> = emptyMap(),
+    val predictions: List<ParticipantPredictionEntity> = emptyList(),
+    val predictionsByDeviceAndName: Map<String, ParticipantPredictionEntity> = emptyMap(),
+    val predictionsByName: Map<String, ParticipantPredictionEntity> = emptyMap()
+)
 
 @OptIn(ExperimentalCoroutinesApi::class)
 class StandingsViewModel(application: Application) : AndroidViewModel(application) {
@@ -58,7 +77,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
     val standings: StateFlow<List<TeamEntity>> = dao.getStandings()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val participantLeaderboard: StateFlow<List<LeaderboardEntity>> = activeMatchweek
+    val standingsSnapshot: StateFlow<StandingsSnapshot> = activeMatchweek
         .flatMapLatest { mw ->
             combine(
                 dao.getLeaderboardForMatchweek(mw),
@@ -66,10 +85,16 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                 dao.getFixturesForMatchweek(mw),
                 AppSettings.activePrizePools
             ) { savedLb, preds, fixtures, pools ->
-                computeLiveLeaderboard(mw, savedLb, preds, fixtures, pools)
-            }
+                computeStandingsSnapshot(mw, savedLb, preds, fixtures, pools)
+            }.flowOn(Dispatchers.Default)
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, StandingsSnapshot())
+
+    val participantLeaderboard: StateFlow<List<LeaderboardEntity>> = standingsSnapshot
+        .map { it.leaderboard }
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     val participantPredictions: StateFlow<List<ParticipantPredictionEntity>> = activeMatchweek
         .flatMapLatest { mw -> dao.getParticipantPredictions(mw) }
@@ -79,46 +104,93 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
         .flatMapLatest { mw -> dao.getFixturesForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    private fun computeLiveLeaderboard(
+    private fun computeStandingsSnapshot(
         matchweek: Int,
         savedLb: List<LeaderboardEntity>,
         preds: List<ParticipantPredictionEntity>,
         fixtures: List<FixtureWithTeams>,
         pools: PrizePools
-    ): List<LeaderboardEntity> {
+    ): StandingsSnapshot {
+        val predsByDevAndName = HashMap<String, ParticipantPredictionEntity>(preds.size * 2)
+        val predsByName = HashMap<String, ParticipantPredictionEntity>(preds.size * 2)
+        for (p in preds) {
+            val lowerName = p.username.lowercase()
+            predsByDevAndName["${p.deviceId.lowercase()}|$lowerName"] = p
+            predsByName[lowerName] = p
+        }
+
         val baseEntries: List<LeaderboardEntity> = if (preds.isEmpty()) {
             savedLb
         } else {
-            val fixturesById = fixtures.associateBy { it.fixtureId }
-            val anyScoredFixture = fixtures.any {
-                it.isFinished && !it.isCanceled && it.homeScore != null && it.awayScore != null
+            val finishedFixturesById = HashMap<Int, FixtureWithTeams>(fixtures.size * 2)
+            val finishedFixturesByIndex = HashMap<Int, FixtureWithTeams>(fixtures.size * 2)
+            fixtures.forEachIndexed { idx, fix ->
+                if (fix.isFinished && !fix.isCanceled && fix.homeScore != null && fix.awayScore != null) {
+                    finishedFixturesById[fix.fixtureId] = fix
+                    finishedFixturesByIndex[idx] = fix
+                }
             }
-            val savedByKey = savedLb.associateBy { it.deviceId to it.username.lowercase() }
-            val savedByName = savedLb.associateBy { it.username.lowercase() }
-            val consumedKeys = mutableSetOf<Pair<String, String>>()
-            val result = mutableListOf<LeaderboardEntity>()
+            val anyScoredFixture = finishedFixturesById.isNotEmpty()
+            val savedByKey = HashMap<Pair<String, String>, LeaderboardEntity>(savedLb.size * 2)
+            val savedByName = HashMap<String, LeaderboardEntity>(savedLb.size * 2)
+            for (s in savedLb) {
+                val lowerName = s.username.lowercase()
+                savedByKey[s.deviceId to lowerName] = s
+                savedByName[lowerName] = s
+            }
+            val consumedKeys = HashSet<Pair<String, String>>(preds.size * 2)
+            val consumedNames = HashSet<String>(preds.size * 2)
+            val result = ArrayList<LeaderboardEntity>(preds.size + savedLb.size)
 
-            preds.forEach { pred ->
-                val key = pred.deviceId to pred.username.lowercase()
+            for (pred in preds) {
+                val lowerName = pred.username.lowercase()
+                val key = pred.deviceId to lowerName
                 consumedKeys.add(key)
+                consumedNames.add(lowerName)
+                val saved = savedByKey[key] ?: savedByName[lowerName]
+
+                if (!anyScoredFixture) {
+                    if (saved != null) {
+                        result.add(saved)
+                    } else {
+                        result.add(
+                            LeaderboardEntity(
+                                matchweek = matchweek,
+                                username = pred.username,
+                                deviceId = pred.deviceId,
+                                points = 0,
+                                exactScores = 0,
+                                marginScores = 0,
+                                outcomeScores = 0,
+                                prizeText = "",
+                                prizeAmount = 0
+                            )
+                        )
+                    }
+                    continue
+                }
+
                 var userPts = 0
                 var exacts = 0
                 var margins = 0
                 var outcomes = 0
                 runCatching {
                     val arr = JSONArray(pred.predictionsJson)
-                    for (i in 0 until arr.length()) {
+                    val len = arr.length()
+                    for (i in 0 until len) {
                         val obj = arr.getJSONObject(i)
                         val fId = obj.optInt("fixtureId", obj.optInt("id", -1))
-                        val fix = fixturesById[fId] ?: fixtures.getOrNull(i)
-                        if (fix != null && fix.isFinished && !fix.isCanceled && fix.homeScore != null && fix.awayScore != null) {
+                        val fix = finishedFixturesById[fId] ?: finishedFixturesByIndex[i]
+                        if (fix != null) {
+                            val actualHome = fix.homeScore ?: continue
+                            val actualAway = fix.awayScore ?: continue
                             val pHome = obj.optInt("homeScore", obj.optInt("hs", 0))
                             val pAway = obj.optInt("awayScore", obj.optInt("as", 0))
                             val pts = ScoringCalculator.calculatePoints(
                                 predHome = pHome,
                                 predAway = pAway,
-                                actualHome = fix.homeScore,
-                                actualAway = fix.awayScore,
+                                actualHome = actualHome,
+                                actualAway = actualAway,
                                 isCanceled = false
                             )
                             userPts += pts
@@ -130,8 +202,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                         }
                     }
                 }
-                val saved = savedByKey[key] ?: savedByName[pred.username.lowercase()]
-                if (saved != null && (!anyScoredFixture || saved.points == userPts)) {
+                if (saved != null && saved.points == userPts && saved.exactScores == exacts) {
                     result.add(saved)
                 } else {
                     result.add(
@@ -150,33 +221,64 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
 
-            savedLb.forEach { saved ->
-                val k = saved.deviceId to saved.username.lowercase()
-                if (k !in consumedKeys && preds.none { it.username.equals(saved.username, ignoreCase = true) }) {
+            for (saved in savedLb) {
+                val lowerName = saved.username.lowercase()
+                val k = saved.deviceId to lowerName
+                if (k !in consumedKeys && lowerName !in consumedNames) {
                     result.add(saved)
                 }
             }
             result
         }
 
-        if (baseEntries.isEmpty()) return emptyList()
+        if (baseEntries.isEmpty()) {
+            return StandingsSnapshot(
+                predictions = preds,
+                predictionsByDeviceAndName = predsByDevAndName,
+                predictionsByName = predsByName
+            )
+        }
         val ranked = PrizeCalculator.sortAndRankLeaderboard(baseEntries)
         if (!pools.hasAnyPositivePrize()) {
-            return ranked.map { it.second }
+            return StandingsSnapshot(
+                leaderboard = ranked.map { it.second },
+                rankedLeaderboard = ranked,
+                sharesByRank = emptyMap(),
+                predictions = preds,
+                predictionsByDeviceAndName = predsByDevAndName,
+                predictionsByName = predsByName
+            )
         }
-        val sharesByRank = PrizeCalculator.computePrizeShares(ranked, pools)
-        return ranked.map { (rank, entry) ->
-            val share = sharesByRank[rank] ?: 0.0
-            if (share > 0.0) {
+        val sharesByRank = PrizeCalculator.computePercentageShares(ranked, pools)
+        val rankedWithPrizes = ranked.map { (rank, entry) ->
+            val pctShare = sharesByRank[rank] ?: 0.0
+            val updated = if (pctShare > 0.0) {
                 entry.copy(
-                    prizeText = "${PrizeCalculator.formatAmount(share)} Nakfa",
-                    prizeAmount = share.toInt()
+                    prizeText = PrizeCalculator.formatPercent(pctShare),
+                    prizeAmount = 0
                 )
             } else {
                 entry.copy(prizeText = "", prizeAmount = 0)
             }
+            rank to updated
         }
+        return StandingsSnapshot(
+            leaderboard = rankedWithPrizes.map { it.second },
+            rankedLeaderboard = rankedWithPrizes,
+            sharesByRank = sharesByRank,
+            predictions = preds,
+            predictionsByDeviceAndName = predsByDevAndName,
+            predictionsByName = predsByName
+        )
     }
+
+    private fun computeLiveLeaderboard(
+        matchweek: Int,
+        savedLb: List<LeaderboardEntity>,
+        preds: List<ParticipantPredictionEntity>,
+        fixtures: List<FixtureWithTeams>,
+        pools: PrizePools
+    ): List<LeaderboardEntity> = computeStandingsSnapshot(matchweek, savedLb, preds, fixtures, pools).leaderboard
 
     private val scanMutex = Mutex()
     private val _scanMessage = MutableStateFlow<String?>(null)
@@ -193,7 +295,14 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
     val rankDeltas: StateFlow<Map<String, Int>> = _rankDeltas.asStateFlow()
     private var lastTrackedMatchweek: Int? = null
 
+    private val _topThreeCelebration = MutableStateFlow<TopThreeCelebration?>(null)
+    val topThreeCelebration: StateFlow<TopThreeCelebration?> = _topThreeCelebration.asStateFlow()
+
     private val accumulatedStandingsFrames = mutableMapOf<String, MutableMap<Int, JSONObject>>()
+
+    fun dismissTopThreeCelebration() {
+        _topThreeCelebration.value = null
+    }
 
     fun resetScanCompletion() {
         _scanComplete.value = false
@@ -240,6 +349,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             activeMatchweek.collect { mw ->
                 if (lastTrackedMatchweek != null && lastTrackedMatchweek != mw) {
                     _rankDeltas.value = emptyMap()
+                    _topThreeCelebration.value = null
                     lastTrackedMatchweek = mw
                 }
             }
@@ -347,16 +457,16 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                     val pools = AppSettings.getPrizePoolForMatchweek(matchweek)
                     val finalizedEntries = if (pools.hasAnyPositivePrize() && entries.isNotEmpty()) {
                         val ranked = PrizeCalculator.sortAndRankLeaderboard(entries)
-                        val sharesByRank = PrizeCalculator.computePrizeShares(ranked, pools)
+                        val sharesByRank = PrizeCalculator.computePercentageShares(ranked, pools)
                         ranked.map { (rank, row) ->
-                            val share = sharesByRank[rank] ?: 0.0
-                            if (share > 0.0) {
+                            val pctShare = sharesByRank[rank] ?: 0.0
+                            if (pctShare > 0.0) {
                                 row.copy(
-                                    prizeText = "${PrizeCalculator.formatAmount(share)} Nakfa",
-                                    prizeAmount = share.toInt()
+                                    prizeText = PrizeCalculator.formatPercent(pctShare),
+                                    prizeAmount = 0
                                 )
                             } else {
-                                row
+                                row.copy(prizeText = "", prizeAmount = 0)
                             }
                         }
                     } else {
@@ -367,6 +477,31 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                     finalizedEntries
                 }
                 updateRankDeltasFromPrevious(matchweek, previousRanks, leaderboardEntries)
+                val hasScoredMatch = statusMap.any { (fId, finished) ->
+                    finished && canceledMap[fId] != true && resultMap[fId] != null
+                }
+                if (hasScoredMatch && leaderboardEntries.isNotEmpty()) {
+                    val activeProfileName = currentUsername.value.ifBlank {
+                        runCatching { activationManager.userProfileFlow.first().username }.getOrDefault("")
+                    }
+                    val rankedAfterScores = PrizeCalculator.sortAndRankLeaderboard(leaderboardEntries)
+                    val bestOwnedTopThree = rankedAfterScores.firstOrNull { (rank, entry) ->
+                        rank in 1..3 && (
+                            (localDeviceId.isNotBlank() && entry.deviceId.equals(localDeviceId, ignoreCase = true)) ||
+                                (activeProfileName.isNotBlank() && entry.username.equals(activeProfileName, ignoreCase = true))
+                            )
+                    }
+                    _topThreeCelebration.value = bestOwnedTopThree?.let { (rank, entry) ->
+                        TopThreeCelebration(
+                            rank = rank,
+                            username = entry.username,
+                            points = entry.points,
+                            prizeText = entry.prizeText
+                        )
+                    }
+                } else {
+                    _topThreeCelebration.value = null
+                }
                 val canceledCount = canceledMap.values.count { it }
                 _scanMessage.value = if (canceledCount > 0) {
                     "Match scores saved! ($canceledCount canceled match(es) awarded 0 pts)"
@@ -431,7 +566,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             put("fromAdmin", false)
             put("matchweek", matchweek)
             if (pools.hasAnyPositivePrize()) {
-                put("prizePool", pools.toJsonObject())
+                put("prizePercent", pools.toPercentageJsonObject())
             }
             put("results", resultsArr)
             put("leaderboard", lbArr)
@@ -621,6 +756,29 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                         sortOrder = fObj.optInt("sortOrder", i)
                     )
                 )
+            }
+            val previousActiveMw = AppSettings.activeMatchweek.value
+            val incomingBatchId = effectiveJson.optString(
+                "batchId",
+                "mw_${matchweek}_${effectiveJson.optLong("exportedAt", 0L)}"
+            )
+            val isFreshFixturesOnly = !effectiveJson.has("allPredictions") &&
+                !effectiveJson.has("leaderboard") &&
+                !effectiveJson.has("results")
+            val isNewWeekOrBatch = matchweek != previousActiveMw ||
+                (incomingBatchId.isNotBlank() && incomingBatchId != AppSettings.currentBatchId.value)
+            if (isFreshFixturesOnly && isNewWeekOrBatch) {
+                dao.clearAllDraftPredictions()
+                dao.clearAllParticipantPredictions()
+                dao.clearAllLeaderboard()
+                AppSettings.clearPrizePoolForMatchweek(previousActiveMw)
+                AppSettings.clearPrizePoolForMatchweek(matchweek)
+                AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
+                AppSettings.setAdminLocked(false)
+            } else if (matchweek != previousActiveMw) {
+                dao.deleteParticipantPredictionsForMatchweek(previousActiveMw)
+                dao.deleteLeaderboardForMatchweek(previousActiveMw)
+                AppSettings.setActiveMatchweek(matchweek, incomingBatchId.ifBlank { AppSettings.currentBatchId.value })
             }
             dao.insertTeams(teamsToInsert)
             dao.deleteFixturesForMatchweek(matchweek)

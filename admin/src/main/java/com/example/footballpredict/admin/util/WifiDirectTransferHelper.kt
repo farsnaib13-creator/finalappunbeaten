@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -23,6 +24,7 @@ import android.net.wifi.p2p.WifiP2pManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -56,6 +58,24 @@ data class TransferResult(
     val success: Boolean,
     val message: String
 )
+
+data class WifiAutoConnectStatus(
+    val isWifiEnabled: Boolean,
+    val isLocationEnabled: Boolean,
+    val isLocationRequired: Boolean,
+    val hasNearbyWifiPermission: Boolean
+) {
+    val isReadyForAutoConnect: Boolean
+        get() = isWifiEnabled && hasNearbyWifiPermission && (!isLocationRequired || isLocationEnabled)
+
+    fun missingRequirementsSummary(): String {
+        val missing = mutableListOf<String>()
+        if (!isWifiEnabled) missing.add("Wi-Fi")
+        if (isLocationRequired && !isLocationEnabled) missing.add("Location")
+        if (!hasNearbyWifiPermission) missing.add("Nearby Wi-Fi Permission")
+        return missing.joinToString(" • ")
+    }
+}
 
 data class DiscoveredWifiPeer(
     val serviceName: String,
@@ -129,7 +149,8 @@ data class HotspotQrSessionState(
     val qrJson: String? = null,
     val statusMessage: String = "Opening local hotspot & preparing QR...",
     val transferredCount: Int = 0,
-    val errorMessage: String? = null
+    val errorMessage: String? = null,
+    val needsManualHotspotPrompt: Boolean = false
 )
 
 data class FetchWifiQrResult(
@@ -336,6 +357,7 @@ object WifiDirectTransferHelper {
             }
 
             try {
+                tryEnableWifiAutomatically(context)
                 var creds: HotspotCredentials? = null
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasWifiDirectPermission(context)) {
                     creds = startLocalOnlyHotspotInternal(context)
@@ -343,6 +365,7 @@ object WifiDirectTransferHelper {
                 if (creds == null && hasWifiDirectPermission(context)) {
                     creds = startWifiDirectGroupInternal(context)
                 }
+                val autoHotspotFailed = creds == null
                 val activeCreds = creds ?: HotspotCredentials(
                     mode = "lan",
                     ssid = "",
@@ -363,7 +386,7 @@ object WifiDirectTransferHelper {
                 val statusLabel = when (activeCreds.mode) {
                     "hotspot" -> "Hotspot active! Participants scan this QR to auto-connect & receive data."
                     "p2p" -> "Wi-Fi Direct Group active! Participants scan this QR to connect & receive."
-                    else -> "Ready on current Wi-Fi (${activeCreds.hostIp}). Participants scan this QR to receive."
+                    else -> "Could not open Hotspot automatically. Turn on your Mobile Hotspot below or stay on the same Wi-Fi (${activeCreds.hostIp})."
                 }
                 val deliveredCounter = AtomicInteger(0)
                 val baseState = HotspotQrSessionState(
@@ -375,7 +398,8 @@ object WifiDirectTransferHelper {
                     port = actualPort,
                     qrJson = qrInfo.toQrJson(),
                     statusMessage = statusLabel,
-                    transferredCount = 0
+                    transferredCount = 0,
+                    needsManualHotspotPrompt = autoHotspotFailed
                 )
                 onStateChanged(baseState)
 
@@ -408,6 +432,161 @@ object WifiDirectTransferHelper {
                                 } else {
                                     writer.write("ERR_UNAUTHORIZED\n")
                                     writer.flush()
+                                }
+                            } catch (e: Exception) {
+                                e.printStackTrace()
+                            } finally {
+                                runCatching { socket.close() }
+                            }
+                        }
+                    }
+                }
+            } finally {
+                watcher.cancel()
+                runCatching { serverSocket.close() }
+                runCatching { releaseNetwork() }
+            }
+        }
+    }
+
+    /**
+     * Opens a Local-Only Hotspot (with Wi-Fi Direct Group & LAN fallback) and streams a staged
+     * User App APK file in 64 KB chunks to any participant device that scans the Update QR code.
+     */
+    suspend fun startHotspotApkUpdateServer(
+        context: Context,
+        apkMeta: AdminApkMetadata,
+        onStateChanged: (HotspotQrSessionState) -> Unit,
+        onClientTransferred: (Int) -> Unit = {}
+    ) {
+        val token = UUID.randomUUID().toString().replace("-", "").take(8)
+        onStateChanged(
+            HotspotQrSessionState(
+                isStarting = true,
+                statusMessage = "Starting Wi-Fi hotspot & APK update server..."
+            )
+        )
+
+        coroutineScope {
+            val serverSocket = try {
+                withContext(Dispatchers.IO) {
+                    ServerSocket().apply {
+                        reuseAddress = true
+                        bind(InetSocketAddress(0))
+                    }
+                }
+            } catch (e: Exception) {
+                onStateChanged(
+                    HotspotQrSessionState(
+                        isStarting = false,
+                        errorMessage = "Could not open update port: ${e.localizedMessage ?: "error"}",
+                        statusMessage = "Failed to start APK update server."
+                    )
+                )
+                return@coroutineScope
+            }
+
+            val actualPort = serverSocket.localPort
+            var releaseNetwork: () -> Unit = {}
+
+            val watcher = launch {
+                try {
+                    awaitCancellation()
+                } finally {
+                    runCatching { serverSocket.close() }
+                    runCatching { releaseNetwork() }
+                }
+            }
+
+            try {
+                tryEnableWifiAutomatically(context)
+                var creds: HotspotCredentials? = null
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasWifiDirectPermission(context)) {
+                    creds = startLocalOnlyHotspotInternal(context)
+                }
+                if (creds == null && hasWifiDirectPermission(context)) {
+                    creds = startWifiDirectGroupInternal(context)
+                }
+                val autoHotspotFailed = creds == null
+                val activeCreds = creds ?: HotspotCredentials(
+                    mode = "lan",
+                    ssid = "",
+                    passphrase = "",
+                    hostIp = getLocalIpAddress(),
+                    release = {}
+                )
+                releaseNetwork = activeCreds.release
+
+                val qrInfo = AdminAppUpdateQrInfo(
+                    mode = activeCreds.mode,
+                    ssid = activeCreds.ssid,
+                    passphrase = activeCreds.passphrase,
+                    host = activeCreds.hostIp,
+                    port = actualPort,
+                    token = token,
+                    packageName = apkMeta.packageName,
+                    versionCode = apkMeta.versionCode,
+                    versionName = apkMeta.versionName,
+                    sizeBytes = apkMeta.sizeBytes,
+                    sha256 = apkMeta.sha256
+                )
+                val statusLabel = when (activeCreds.mode) {
+                    "hotspot" -> "Hotspot active! Users scan this QR in Settings → App Update to download v${apkMeta.versionName}."
+                    "p2p" -> "Wi-Fi Direct Group active! Users scan this QR in Settings → App Update to download v${apkMeta.versionName}."
+                    else -> "Could not open Hotspot automatically. Turn on your Mobile Hotspot below or stay on the same Wi-Fi (${activeCreds.hostIp})."
+                }
+                val deliveredCounter = AtomicInteger(0)
+                val baseState = HotspotQrSessionState(
+                    isStarting = false,
+                    mode = activeCreds.mode,
+                    ssid = activeCreds.ssid,
+                    passphrase = activeCreds.passphrase,
+                    hostIp = activeCreds.hostIp,
+                    port = actualPort,
+                    qrJson = qrInfo.toQrJson(),
+                    statusMessage = statusLabel,
+                    transferredCount = 0,
+                    needsManualHotspotPrompt = autoHotspotFailed
+                )
+                onStateChanged(baseState)
+
+                withContext(Dispatchers.IO) {
+                    while (isActive && !serverSocket.isClosed) {
+                        val socket = try {
+                            serverSocket.accept()
+                        } catch (e: Exception) {
+                            if (!isActive || serverSocket.isClosed) break
+                            continue
+                        }
+                        launch(Dispatchers.IO) {
+                            try {
+                                socket.soTimeout = 60_000
+                                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                                val out = socket.getOutputStream()
+                                val request = reader.readLine()?.trim().orEmpty()
+                                if (request == "PULL_APK $token" && apkMeta.cachedApkFile.exists()) {
+                                    val header = "OK ${apkMeta.sizeBytes} ${apkMeta.sha256}\n"
+                                    out.write(header.toByteArray(Charsets.UTF_8))
+                                    java.io.FileInputStream(apkMeta.cachedApkFile).use { fis ->
+                                        val buffer = ByteArray(64 * 1024)
+                                        while (true) {
+                                            val read = fis.read(buffer)
+                                            if (read <= 0) break
+                                            out.write(buffer, 0, read)
+                                        }
+                                    }
+                                    out.flush()
+                                    val count = deliveredCounter.incrementAndGet()
+                                    onStateChanged(
+                                        baseState.copy(
+                                            transferredCount = count,
+                                            statusMessage = "Sent update v${apkMeta.versionName} to $count device${if (count == 1) "" else "s"}! Keep open for more users."
+                                        )
+                                    )
+                                    onClientTransferred(count)
+                                } else {
+                                    out.write("ERR_UNAUTHORIZED\n".toByteArray(Charsets.UTF_8))
+                                    out.flush()
                                 }
                             } catch (e: Exception) {
                                 e.printStackTrace()
@@ -996,6 +1175,111 @@ object WifiDirectTransferHelper {
     fun hasWifiDirectPermission(context: Context): Boolean {
         return ContextCompat.checkSelfPermission(context, requiredWifiDirectPermission()) ==
             PackageManager.PERMISSION_GRANTED
+    }
+
+    fun checkAutoConnectStatus(context: Context): WifiAutoConnectStatus {
+        val wifiEnabled = runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            wm?.isWifiEnabled ?: true
+        }.getOrDefault(true)
+
+        val locationRequired = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU
+        val locationEnabled = runCatching {
+            val lm = context.applicationContext.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            if (lm == null) {
+                true
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                lm.isLocationEnabled
+            } else {
+                @Suppress("DEPRECATION")
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ||
+                    lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            }
+        }.getOrDefault(true)
+
+        return WifiAutoConnectStatus(
+            isWifiEnabled = wifiEnabled,
+            isLocationEnabled = locationEnabled,
+            isLocationRequired = locationRequired,
+            hasNearbyWifiPermission = hasWifiDirectPermission(context)
+        )
+    }
+
+    /**
+     * Automatically turns on Wi-Fi on Android < 10 (API 24–28). Returns true if Wi-Fi is already
+     * enabled or was enabled programmatically; false on Android 10+ where OS requires the user panel.
+     */
+    @Suppress("DEPRECATION")
+    fun tryEnableWifiAutomatically(context: Context): Boolean {
+        return runCatching {
+            val wm = context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                ?: return false
+            if (wm.isWifiEnabled) return true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+                wm.setWifiEnabled(true)
+            } else {
+                false
+            }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Ensures Wi-Fi is turned on: turns it on directly when permitted by Android, otherwise opens
+     * Android's floating Wi-Fi Quick Settings panel (API 29+) or Wi-Fi settings immediately.
+     */
+    fun ensureWifiEnabledOrPrompt(context: Context): Boolean {
+        if (tryEnableWifiAutomatically(context)) return true
+        openWifiSettings(context)
+        return false
+    }
+
+    fun openWifiSettings(context: Context) {
+        val intent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            Intent(Settings.Panel.ACTION_WIFI)
+        } else {
+            Intent(Settings.ACTION_WIFI_SETTINGS)
+        }.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val started = runCatching { context.startActivity(intent) }.isSuccess
+        if (!started) {
+            runCatching {
+                context.startActivity(
+                    Intent(Settings.ACTION_WIFI_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                )
+            }
+        }
+    }
+
+    /**
+     * Opens the device's Mobile Hotspot & Tethering settings screen so the host can turn on
+     * Hotspot manually whenever Android/OEM restrictions block automatic Local-Only Hotspot.
+     */
+    fun openHotspotSettings(context: Context) {
+        val intents = listOf(
+            Intent().apply {
+                setClassName("com.android.settings", "com.android.settings.TetherSettings")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent("android.settings.TETHER_SETTINGS").apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            },
+            Intent(Settings.ACTION_WIRELESS_SETTINGS).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+        for (intent in intents) {
+            val started = runCatching { context.startActivity(intent) }.isSuccess
+            if (started) return
+        }
+    }
+
+    fun openLocationSettings(context: Context) {
+        runCatching {
+            context.startActivity(
+                Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+        }
     }
 
     @SuppressLint("MissingPermission")

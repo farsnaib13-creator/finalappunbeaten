@@ -54,6 +54,10 @@ fun AppNavigation() {
     val startDestination = Routes.MATCHES
     val navBackStackEntry by navController.currentBackStackEntryAsState()
 
+    val predictionsViewModel: PredictionsViewModel = viewModel()
+    val myPicksViewModel: MyPicksViewModel = viewModel()
+    val standingsViewModel: StandingsViewModel = viewModel()
+
     val currentRoute = navBackStackEntry?.destination?.route ?: startDestination
     val showNavElements = true
 
@@ -299,7 +303,6 @@ fun AppNavigation() {
                     .padding(innerPadding)
             ) {
                 composable(Routes.MATCHES) {
-                    val predictionsViewModel: PredictionsViewModel = viewModel()
                     PredictionsScreen(
                         viewModel = predictionsViewModel,
                         onNavigateToStandings = {
@@ -308,7 +311,6 @@ fun AppNavigation() {
                     )
                 }
                 composable(Routes.MY_PICKS) {
-                    val myPicksViewModel: MyPicksViewModel = viewModel()
                     MyPicksScreen(
                         viewModel = myPicksViewModel,
                         onNavigateToMatches = {
@@ -319,7 +321,6 @@ fun AppNavigation() {
                     )
                 }
                 composable(Routes.STANDINGS) {
-                    val standingsViewModel: StandingsViewModel = viewModel()
                     StandingsScreen(viewModel = standingsViewModel)
                 }
                 composable(Routes.SETTINGS) {

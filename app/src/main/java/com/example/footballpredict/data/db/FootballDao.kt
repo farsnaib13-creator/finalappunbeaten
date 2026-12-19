@@ -52,6 +52,9 @@ interface FootballDao {
     @Query("DELETE FROM participant_leaderboard WHERE matchweek = :matchweek")
     suspend fun deleteLeaderboardForMatchweek(matchweek: Int)
 
+    @Query("DELETE FROM participant_leaderboard")
+    suspend fun clearAllLeaderboard()
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertParticipantPredictions(entries: List<ParticipantPredictionEntity>)
 

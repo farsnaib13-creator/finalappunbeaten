@@ -129,9 +129,11 @@ object AppSettings {
                     runCatching {
                         val prefs = ctx.appSettingsDataStore.data.first()
                         val loaded = PrizePools.deserialize(prefs[prizePoolKey(matchweek)])
-                        prizePoolsCache[matchweek] = loaded
-                        if (_activeMatchweek.value == matchweek) {
-                            _activePrizePools.value = loaded
+                        if (!prizePoolsCache.containsKey(matchweek)) {
+                            prizePoolsCache[matchweek] = loaded
+                            if (_activeMatchweek.value == matchweek) {
+                                _activePrizePools.value = loaded
+                            }
                         }
                     }
                 }

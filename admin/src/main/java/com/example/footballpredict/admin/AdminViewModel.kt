@@ -28,6 +28,12 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+data class AdminStandingsSnapshot(
+    val sourcePredictions: List<AdminPredictionEntity> = emptyList(),
+    val sourceResults: List<AdminMatchResultEntity> = emptyList(),
+    val rankedLeaderboard: List<Pair<Int, LeaderboardRow>> = emptyList()
+)
+
 @OptIn(ExperimentalCoroutinesApi::class)
 class AdminViewModel(application: Application) : AndroidViewModel(application) {
     private val db = AdminDatabase.getDatabase(application)
@@ -59,11 +65,25 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { mw -> dao.getMatchResultsForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val precomputedStandings: StateFlow<AdminStandingsSnapshot> = combine(
+        allPredictions,
+        currentMatchResults
+    ) { preds, results ->
+        AdminStandingsSnapshot(
+            sourcePredictions = preds,
+            sourceResults = results,
+            rankedLeaderboard = computeRankedStandings(preds, results)
+        )
+    }
+        .flowOn(Dispatchers.Default)
+        .stateIn(viewModelScope, SharingStarted.Eagerly, AdminStandingsSnapshot())
+
     val firstPrize: StateFlow<String> = AdminSettings.firstPrize
     val secondPrize: StateFlow<String> = AdminSettings.secondPrize
     val thirdPrize: StateFlow<String> = AdminSettings.thirdPrize
     val fourthPrize: StateFlow<String> = AdminSettings.fourthPrize
     val fifthPrize: StateFlow<String> = AdminSettings.fifthPrize
+    val prizeMode: StateFlow<String> = AdminSettings.prizeMode
     val entryFee: StateFlow<String> = AdminSettings.entryFee
 
     fun setEntryFee(fee: String) {
@@ -76,14 +96,19 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setPrizeMode(mode: String) {
+        AdminSettings.setPrizeMode(mode, selectedMatchweek.value)
+    }
+
     fun setPrizes(
         first: String,
         second: String,
         third: String,
         fourth: String = "",
-        fifth: String = ""
+        fifth: String = "",
+        mode: String? = null
     ) {
-        AdminSettings.setPrizes(first, second, third, fourth, fifth, selectedMatchweek.value)
+        AdminSettings.setPrizes(first, second, third, fourth, fifth, selectedMatchweek.value, mode)
         _statusMessage.value = "Prizes saved for Game #${selectedMatchweek.value}!"
     }
 
@@ -93,7 +118,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             secondPrize.value,
             thirdPrize.value,
             fourthPrize.value,
-            fifthPrize.value
+            fifthPrize.value,
+            prizeMode.value
         ).hasAnyPositivePrize()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -1296,7 +1322,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     secondPrize.value,
                     thirdPrize.value,
                     fourthPrize.value,
-                    fifthPrize.value
+                    fifthPrize.value,
+                    prizeMode.value
                 )
                 PayloadSigner.signAdminPayload(JSONObject().apply {
                     put("type", "FP_ALL_PICKS_EXPORT")
@@ -1306,7 +1333,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     put("batchId", AdminSettings.currentBatchId.value)
                     put("matchweek", mw)
                     if (pools.hasAnyPositivePrize()) {
-                        put("prizePool", pools.toJsonObject())
+                        put("prizeMode", PrizePools.MODE_PERCENT)
+                        put("prizePercent", pools.toPercentageJsonObject())
                     }
                     put("allPredictions", arr)
                     put("predictions", arr)
@@ -1386,7 +1414,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     secondPrize.value,
                     thirdPrize.value,
                     fourthPrize.value,
-                    fifthPrize.value
+                    fifthPrize.value,
+                    prizeMode.value
                 )
                 val bitmaps = mutableListOf<Bitmap>()
                 slices.forEachIndexed { idx, slice ->
@@ -1408,7 +1437,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("f", idx + 1)
                         put("total", slices.size)
                         if (pools.hasAnyPositivePrize()) {
-                            put("pp", pools.toCompactArray())
+                            put("ppPct", pools.toCompactPercentageArray())
                         }
                         put("allPredictions", entryArr)
                     }).toString()
@@ -1942,7 +1971,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val foPrize = fourthPrize.value.trim()
             val fiPrize = fifthPrize.value.trim()
 
-            val pools = PrizePools.fromStrings(fPrize, sPrize, tPrize, foPrize, fiPrize)
+            val pools = PrizePools.fromStrings(fPrize, sPrize, tPrize, foPrize, fiPrize, prizeMode.value)
             if (requirePrizes && !pools.hasAnyPositivePrize()) {
                 return@withContext null
             }
@@ -1998,12 +2027,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val ranked = PrizeCalculator.sortAndRankLeaderboard(leaderboardRowsList)
-            val sharesByRank = PrizeCalculator.computePrizeShares(ranked, pools)
-            val share1 = sharesByRank[1] ?: 0.0
-            val share2 = sharesByRank[2] ?: 0.0
-            val share3 = sharesByRank[3] ?: 0.0
-            val share4 = sharesByRank[4] ?: 0.0
-            val share5 = sharesByRank[5] ?: 0.0
+            val pctSharesByRank = PrizeCalculator.computePercentageShares(ranked, pools)
 
             val scoresJsonArray = JSONArray()
             resolvedResults.forEach { r ->
@@ -2017,8 +2041,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
             val leaderboardJsonArray = JSONArray()
             ranked.forEach { (rank, row) ->
-                val prizeShare = sharesByRank[rank] ?: 0.0
-                val prizeStr = PrizeCalculator.formatPrizeShareText(rank, prizeShare)
+                val pctShare = pctSharesByRank[rank] ?: 0.0
+                val prizeStr = PrizeCalculator.formatPrizeShareText(rank, pctShare, isPercentMode = true)
                 leaderboardJsonArray.put(
                     JSONObject().apply {
                         put("username", row.username)
@@ -2029,8 +2053,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("outcome", row.outcome)
                         put("rank", rank)
                         put("prize", prizeStr)
-                        put("prizeAmount", prizeShare.toInt())
-                        put("prizeAmountDecimal", PrizeCalculator.formatAmount(prizeShare))
+                        put("prizePercentShare", pctShare)
+                        put("prizeAmount", 0)
                     }
                 )
             }
@@ -2056,15 +2080,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 put("leaderboard", leaderboardJsonArray)
                 put("allPredictions", allPredictionsArray)
                 if (pools.hasAnyPositivePrize()) {
-                    put("prizePool", pools.toJsonObject())
+                    put("prizeMode", PrizePools.MODE_PERCENT)
+                    put("prizePercent", pools.toPercentageJsonObject())
                 }
-                put("prizes", JSONObject().apply {
-                    put("firstPlacePool", "${pools.first} Nakfa (Share: ${PrizeCalculator.formatAmount(share1)} Nfk each)")
-                    put("secondPlacePool", "${pools.second} Nakfa (Share: ${PrizeCalculator.formatAmount(share2)} Nfk each)")
-                    put("thirdPlacePool", "${pools.third} Nakfa (Share: ${PrizeCalculator.formatAmount(share3)} Nfk each)")
-                    put("fourthPlacePool", "${pools.fourth} Nakfa (Share: ${PrizeCalculator.formatAmount(share4)} Nfk each)")
-                    put("fifthPlacePool", "${pools.fifth} Nakfa (Share: ${PrizeCalculator.formatAmount(share5)} Nfk each)")
-                })
                 put("exportedAt", System.currentTimeMillis())
             })
         } catch (e: Exception) {
@@ -2203,5 +2221,86 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         summary: PredictionBackupSummary
     ): android.net.Uri? = withContext(Dispatchers.IO) {
         PredictionBackupManager.getShareableUriForBackup(context, summary)
+    }
+
+    companion object {
+        fun computeRankedStandings(
+            allPredictions: List<AdminPredictionEntity>,
+            currentMatchResults: List<AdminMatchResultEntity>
+        ): List<Pair<Int, LeaderboardRow>> {
+            if (allPredictions.isEmpty()) return emptyList()
+            val matchResultsMap = HashMap<Int, AdminMatchResultEntity>(currentMatchResults.size * 2)
+            for (res in currentMatchResults) {
+                if (!res.isPending) {
+                    matchResultsMap[res.fixtureId] = res
+                }
+            }
+            val list = ArrayList<LeaderboardRow>(allPredictions.size)
+            if (matchResultsMap.isEmpty()) {
+                for (pred in allPredictions) {
+                    list.add(
+                        LeaderboardRow(
+                            username = pred.username,
+                            deviceId = pred.deviceId,
+                            points = 0,
+                            exact = 0,
+                            margin = 0,
+                            outcome = 0,
+                            predictionRows = emptyList(),
+                            isDuplicateUsername = pred.isDuplicateUsername,
+                            predictionsJson = pred.predictionsJson
+                        )
+                    )
+                }
+            } else {
+                for (pred in allPredictions) {
+                    var userPoints = 0
+                    var exacts = 0
+                    var margins = 0
+                    var outcomes = 0
+                    try {
+                        val pArray = JSONArray(pred.predictionsJson)
+                        val len = pArray.length()
+                        for (i in 0 until len) {
+                            val pObj = pArray.getJSONObject(i)
+                            val fixtureId = pObj.optInt("fixtureId", pObj.optInt("id"))
+                            val actual = matchResultsMap[fixtureId] ?: continue
+                            if (actual.isCanceled) continue
+                            val pHome = pObj.optInt("homeScore", pObj.optInt("hs"))
+                            val pAway = pObj.optInt("awayScore", pObj.optInt("as"))
+                            val pts = ScoringCalculator.calculatePoints(
+                                predHome = pHome,
+                                predAway = pAway,
+                                actualHome = actual.homeScore,
+                                actualAway = actual.awayScore,
+                                isCanceled = false
+                            )
+                            userPoints += pts
+                            when (pts) {
+                                3 -> exacts++
+                                2 -> margins++
+                                1 -> outcomes++
+                            }
+                        }
+                    } catch (e: Exception) {
+                        e.printStackTrace()
+                    }
+                    list.add(
+                        LeaderboardRow(
+                            username = pred.username,
+                            deviceId = pred.deviceId,
+                            points = userPoints,
+                            exact = exacts,
+                            margin = margins,
+                            outcome = outcomes,
+                            predictionRows = emptyList(),
+                            isDuplicateUsername = pred.isDuplicateUsername,
+                            predictionsJson = pred.predictionsJson
+                        )
+                    )
+                }
+            }
+            return PrizeCalculator.sortAndRankLeaderboard(list)
+        }
     }
 }

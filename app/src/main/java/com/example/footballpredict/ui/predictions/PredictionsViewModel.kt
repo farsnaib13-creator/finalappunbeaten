@@ -555,14 +555,23 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                     val sortedFrames = frameMap.toSortedMap()
                     val allTeams = sortedFrames.values.flatMap { it.first }
                     val allCombined = sortedFrames.values.flatMap { it.second }
-                    val isNewBatchOrWeek = matchweek != AppSettings.activeMatchweek.value ||
+                    val previousActiveMw = AppSettings.activeMatchweek.value
+                    val existingFixtures = dao.getFixturesForMatchweek(matchweek).first()
+                    val fixturesChanged = existingFixtures.size != allCombined.size ||
+                        existingFixtures.zip(allCombined).any { (old, neu) ->
+                            old.fixtureId != neu.id ||
+                                old.homeTeamId != neu.homeTeamId ||
+                                old.awayTeamId != neu.awayTeamId
+                        }
+                    val isNewBatchOrWeek = matchweek != previousActiveMw ||
                         (incomingBatchId.isNotBlank() && incomingBatchId != AppSettings.currentBatchId.value)
 
                     db.withTransaction {
-                        if (isNewBatchOrWeek) {
+                        if (isNewBatchOrWeek || fixturesChanged) {
                             dao.clearAllDraftPredictions()
-                            dao.deleteParticipantPredictionsForMatchweek(matchweek)
-                            dao.deleteLeaderboardForMatchweek(matchweek)
+                            dao.clearAllParticipantPredictions()
+                            dao.clearAllLeaderboard()
+                            AppSettings.clearPrizePoolForMatchweek(previousActiveMw)
                             AppSettings.clearPrizePoolForMatchweek(matchweek)
                             AppSettings.setActiveMatchweek(matchweek, incomingBatchId)
                             AppSettings.setAdminLocked(false)

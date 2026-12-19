@@ -20,22 +20,30 @@ import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.SettingsBrightness
+import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.footballpredict.R
 import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.theme.AppThemeStyle
+import com.example.footballpredict.util.AppUpdateManager
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -47,9 +55,35 @@ fun SettingsScreen() {
     val languages = listOf("English", "Tigrinya", "Arabic")
     val themes = listOf("Dark", "Light", "System")
 
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val installedAppInfo = remember { AppUpdateManager.getInstalledAppInfo(context) }
+    var canInstallUnknownApps by remember {
+        mutableStateOf(AppUpdateManager.canRequestPackageInstalls(context))
+    }
+    var showAppUpdateDialog by remember { mutableStateOf(false) }
+    var showShareAppUpdateDialog by remember { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                canInstallUnknownApps = AppUpdateManager.canRequestPackageInstalls(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     var isThemeExpanded by remember { mutableStateOf(false) }
     var isLanguageExpanded by remember { mutableStateOf(false) }
     var isRulesExpanded by remember { mutableStateOf(false) }
+
+    if (showAppUpdateDialog) {
+        UserAppUpdateDialog(onDismiss = { showAppUpdateDialog = false })
+    }
+    if (showShareAppUpdateDialog) {
+        UserShareAppUpdateDialog(onDismiss = { showShareAppUpdateDialog = false })
+    }
 
     Column(
         modifier = Modifier
@@ -84,6 +118,137 @@ fun SettingsScreen() {
                 Column {
                     Text(AppStrings.get("settings_title"), fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.onSurface)
                     Text(AppStrings.get("settings_subtitle"), fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+
+        // Section 0: Offline App Update Card (Admin Wi-Fi QR + PackageInstaller)
+        val isDarkSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val readyBadgeColor = if (isDarkSurface) Color(0xFF34D399) else Color(0xFF059669)
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("settings_app_update_card"),
+            shape = RoundedCornerShape(20.dp),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.size(36.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.SystemUpdate,
+                                    contentDescription = "App Update",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column {
+                            Text(
+                                text = "App Update",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 15.sp,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Current: v${installedAppInfo.versionName} (Build ${installedAppInfo.versionCode})",
+                                fontSize = 11.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("settings_app_version_text")
+                            )
+                        }
+                    }
+                    Surface(
+                        color = if (canInstallUnknownApps) {
+                            readyBadgeColor.copy(alpha = 0.14f)
+                        } else {
+                            MaterialTheme.colorScheme.errorContainer
+                        },
+                        shape = RoundedCornerShape(999.dp)
+                    ) {
+                        Text(
+                            text = if (canInstallUnknownApps) "Ready" else "Setup Needed",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = if (canInstallUnknownApps) readyBadgeColor else MaterialTheme.colorScheme.onErrorContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                if (!canInstallUnknownApps) {
+                    InstallUnknownAppsPromptCard(
+                        onEnableClick = { AppUpdateManager.openInstallUnknownAppsSettings(context) },
+                        onRecheckClick = {
+                            canInstallUnknownApps = AppUpdateManager.canRequestPackageInstalls(context)
+                        },
+                        cardTag = "settings_unknown_apps_prompt",
+                        buttonTag = "settings_enable_unknown_apps_button"
+                    )
+                }
+
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = { showAppUpdateDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_receive_update_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Receive Update (Admin / Player)",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
+
+                    OutlinedButton(
+                        onClick = { showShareAppUpdateDialog = true },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("settings_share_app_update_button"),
+                        shape = RoundedCornerShape(14.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Share My App (v${installedAppInfo.versionName})",
+                            style = MaterialTheme.typography.labelLarge
+                        )
+                    }
                 }
             }
         }

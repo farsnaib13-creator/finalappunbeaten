@@ -50,11 +50,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.util.DiscoveredWifiPeer
 import com.example.footballpredict.util.HotspotQrSessionState
 import com.example.footballpredict.util.QrBitmapHelper
+import com.example.footballpredict.util.WifiAutoConnectStatus
 import com.example.footballpredict.util.WifiDirectDevicePeer
 import com.example.footballpredict.util.WifiDirectTransferHelper
 import com.example.footballpredict.util.WifiQrInfo
@@ -95,20 +98,50 @@ fun WifiDirectSendPanel(
     var p2pPeers by remember { mutableStateOf<List<WifiDirectDevicePeer>>(emptyList()) }
     val nsdPeers by WifiDirectTransferHelper.discoverNsdPeers(context).collectAsState(initial = emptyList<DiscoveredWifiPeer>())
 
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var autoConnectStatus by remember {
+        mutableStateOf(WifiDirectTransferHelper.checkAutoConnectStatus(context))
+    }
+    var openedHotspotSettings by remember { mutableStateOf(false) }
+
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
+        autoConnectStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
         if (granted) {
             sessionKey++
         } else {
             hotspotState = hotspotState.copy(
-                statusMessage = "Nearby Wi-Fi permission declined — same-Wi-Fi QR & manual IP still work."
+                statusMessage = "Nearby Wi-Fi permission declined — turn on Hotspot below or use same Wi-Fi.",
+                needsManualHotspotPrompt = true
             )
         }
     }
 
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                val prevReady = autoConnectStatus.isReadyForAutoConnect
+                val updated = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+                autoConnectStatus = updated
+                if ((!prevReady && updated.isReadyForAutoConnect) || openedHotspotSettings) {
+                    openedHotspotSettings = false
+                    sessionKey++
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
     LaunchedEffect(Unit) {
-        if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
+        var currentStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+        if (!currentStatus.isWifiEnabled) {
+            WifiDirectTransferHelper.ensureWifiEnabledOrPrompt(context)
+            currentStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+        }
+        autoConnectStatus = currentStatus
+        if (!currentStatus.hasNearbyWifiPermission) {
             permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
         }
     }
@@ -163,6 +196,37 @@ fun WifiDirectSendPanel(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (!autoConnectStatus.isReadyForAutoConnect) {
+            WifiAutoConnectPromptCard(
+                status = autoConnectStatus,
+                onEnableWifi = { WifiDirectTransferHelper.ensureWifiEnabledOrPrompt(context) },
+                onEnableLocation = { WifiDirectTransferHelper.openLocationSettings(context) },
+                onRequestPermission = {
+                    permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
+                },
+                onRecheck = {
+                    autoConnectStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+                    if (autoConnectStatus.isReadyForAutoConnect) sessionKey++
+                }
+            )
+        }
+
+        if (!hotspotState.isStarting && hotspotState.needsManualHotspotPrompt) {
+            WifiManualHotspotPromptCard(
+                onOpenHotspotSettings = {
+                    openedHotspotSettings = true
+                    WifiDirectTransferHelper.openHotspotSettings(context)
+                },
+                onRetryAutoHotspot = {
+                    if (!WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
+                        permissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
+                    } else {
+                        sessionKey++
+                    }
+                }
+            )
+        }
+
         // Clean themed header status card
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
@@ -417,9 +481,42 @@ fun WifiDirectReceiveDialog(
     onDataReceived: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
     val coroutineScope = rememberCoroutineScope()
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val successColor = if (isDark) Color(0xFF34D399) else Color(0xFF059669)
+
+    var autoConnectStatus by remember {
+        mutableStateOf(WifiDirectTransferHelper.checkAutoConnectStatus(context))
+    }
+    val nearbyPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) {
+        autoConnectStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                autoConnectStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    // Automatically turn on Wi-Fi (or open Android's Wi-Fi toggle panel) on dialog open
+    LaunchedEffect(Unit) {
+        var currentStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+        if (!currentStatus.isWifiEnabled) {
+            WifiDirectTransferHelper.ensureWifiEnabledOrPrompt(context)
+            currentStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+        }
+        autoConnectStatus = currentStatus
+        if (!currentStatus.hasNearbyWifiPermission) {
+            nearbyPermissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
+        }
+    }
 
     var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
     val resolvedTitle = title.ifBlank { AppStrings.get("receive_via_wifi") }
@@ -439,6 +536,7 @@ fun WifiDirectReceiveDialog(
     LaunchedEffect(receivedOk) {
         while (!receivedOk) {
             delay(2000L)
+            autoConnectStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
             val refreshed = WifiDirectTransferHelper.getLocalIpAddress()
             if (refreshed != localIp) {
                 localIp = refreshed
@@ -604,6 +702,20 @@ fun WifiDirectReceiveDialog(
                         )
                     }
 
+                    if (!autoConnectStatus.isReadyForAutoConnect && !receivedOk) {
+                        WifiAutoConnectPromptCard(
+                            status = autoConnectStatus,
+                            onEnableWifi = { WifiDirectTransferHelper.ensureWifiEnabledOrPrompt(context) },
+                            onEnableLocation = { WifiDirectTransferHelper.openLocationSettings(context) },
+                            onRequestPermission = {
+                                nearbyPermissionLauncher.launch(WifiDirectTransferHelper.requiredWifiDirectPermission())
+                            },
+                            onRecheck = {
+                                autoConnectStatus = WifiDirectTransferHelper.checkAutoConnectStatus(context)
+                            }
+                        )
+                    }
+
                     if (receiveTab == 0) {
                         if (!receivedOk && !isConnectingQr) {
                             // Strictly clipped rounded TextureView viewfinder — NEVER bleeds over surrounding UI
@@ -748,7 +860,186 @@ fun WifiDirectReceiveDialog(
 }
 
 @Composable
-private fun WifiQrCameraScanner(
+internal fun WifiAutoConnectPromptCard(
+    status: WifiAutoConnectStatus,
+    onEnableWifi: () -> Unit,
+    onEnableLocation: () -> Unit,
+    onRequestPermission: () -> Unit,
+    onRecheck: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wifi_auto_connect_prompt")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Wifi,
+                    contentDescription = "Enable Auto-Connection",
+                    tint = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Enable Auto-Connection",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onErrorContainer
+                )
+            }
+            Text(
+                text = "Turn on ${status.missingRequirementsSummary()} so devices can auto-connect when scanning the Hotspot QR.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onErrorContainer
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!status.isWifiEnabled) {
+                    Button(
+                        onClick = onEnableWifi,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("wifi_enable_wifi_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.error,
+                            contentColor = MaterialTheme.colorScheme.onError
+                        )
+                    ) {
+                        Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Turn On Wi-Fi", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (status.isLocationRequired && !status.isLocationEnabled) {
+                    Button(
+                        onClick = onEnableLocation,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("wifi_enable_location_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text("Enable Location Services", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                if (!status.hasNearbyWifiPermission) {
+                    Button(
+                        onClick = onRequestPermission,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("wifi_grant_permission_button"),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = MaterialTheme.colorScheme.primary,
+                            contentColor = MaterialTheme.colorScheme.onPrimary
+                        )
+                    ) {
+                        Text("Allow Nearby Wi-Fi Auto-Connect", style = MaterialTheme.typography.labelLarge)
+                    }
+                }
+                OutlinedButton(
+                    onClick = onRecheck,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("wifi_recheck_autoconnect_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("I Enabled It — Check Again", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WifiManualHotspotPromptCard(
+    onOpenHotspotSettings: () -> Unit,
+    onRetryAutoHotspot: () -> Unit
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.72f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.secondary.copy(alpha = 0.45f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("wifi_hotspot_prompt_card")
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Default.WifiTethering,
+                    contentDescription = "Turn On Mobile Hotspot",
+                    tint = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = "Turn On Mobile Hotspot",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+            Text(
+                text = "Your phone couldn't open an automatic hotspot. Turn on your Mobile Hotspot so the other phone can connect & transfer easily.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSecondaryContainer
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(
+                    onClick = onOpenHotspotSettings,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("wifi_open_hotspot_settings_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Open Hotspot Settings", style = MaterialTheme.typography.labelLarge)
+                }
+                OutlinedButton(
+                    onClick = onRetryAutoHotspot,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("wifi_retry_hotspot_button"),
+                    shape = RoundedCornerShape(12.dp)
+                ) {
+                    Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Retry Auto Hotspot", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun WifiQrCameraScanner(
     onQrScanned: (String) -> Unit
 ) {
     val context = LocalContext.current

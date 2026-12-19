@@ -1,4 +1,14 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Unbeaten</string>
+    <string name="celebration_rank_1_title">1st Place! Leading the Table</string>
+    <string name="celebration_rank_2_title">2nd Place! Podium Finish</string>
+    <string name="celebration_rank_3_title">3rd Place! Top 3 Spot</string>
+    <string name="celebration_pts_format">\@%1$s • %2$d Pts</string>
+    <string name="celebration_dismiss_desc">Dismiss celebration</string>
+    <string name="celebration_trophy_desc">Top 3 trophy</string>
+    <string name="prize_shares_live_banner_title">LIVE PRIZE SHARES</string>
+    <string name="prize_shares_rule_badge">1224 Tie-Split</string>
+    <string name="prize_shares_tied_each">each (×%1$d tied)</string>
+    <string name="prize_shares_absorbed_short">→ #%1$d tie</string>
 </resources>

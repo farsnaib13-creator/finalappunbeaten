@@ -20,14 +20,13 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.relocation.BringIntoViewRequester
-import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -58,6 +57,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -123,7 +124,7 @@ fun TeamLogo(
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StandingsScreen(
     viewModel: StandingsViewModel
@@ -131,18 +132,18 @@ fun StandingsScreen(
     val context = LocalContext.current
     val activeMatchweek by viewModel.activeMatchweek.collectAsState()
     val activePrizePools by viewModel.activePrizePools.collectAsState()
-    val participantLeaderboard by viewModel.participantLeaderboard.collectAsState()
-    val participantPredictions by viewModel.participantPredictions.collectAsState()
+    val standingsSnapshot by viewModel.standingsSnapshot.collectAsState()
+    val participantLeaderboard = standingsSnapshot.leaderboard
     val fixturesForStandings by viewModel.fixturesForStandings.collectAsState()
     val currentUsername by viewModel.currentUsername.collectAsState()
     val scanMessage by viewModel.scanMessage.collectAsState()
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
     val rankDeltas by viewModel.rankDeltas.collectAsState()
+    val topThreeCelebration by viewModel.topThreeCelebration.collectAsState()
     val localDeviceId = remember { viewModel.localDeviceId }
     val coroutineScope = rememberCoroutineScope()
-    val scrollState = rememberScrollState()
-    val myRowBringIntoViewRequester = remember { BringIntoViewRequester() }
+    val lazyListState = rememberLazyListState()
 
     var searchQuery by remember { mutableStateOf("") }
     var expandedUserIndex by remember { mutableStateOf<Int?>(null) }
@@ -198,12 +199,12 @@ fun StandingsScreen(
         }
     }
 
-    val allRankedLeaderboard = remember(participantLeaderboard) {
-        PrizeCalculator.sortAndRankLeaderboard(participantLeaderboard)
-    }
-
-    val sharesByRank = remember(allRankedLeaderboard, activePrizePools) {
-        PrizeCalculator.computePrizeShares(allRankedLeaderboard, activePrizePools)
+    val allRankedLeaderboard = standingsSnapshot.rankedLeaderboard
+    val sharesByRank = standingsSnapshot.sharesByRank
+    val predictionsByDeviceAndName = standingsSnapshot.predictionsByDeviceAndName
+    val predictionsByName = standingsSnapshot.predictionsByName
+    val fixturesById = remember(fixturesForStandings) {
+        fixturesForStandings.associateBy { it.fixtureId }
     }
 
     val rankedLeaderboard = remember(allRankedLeaderboard, searchQuery) {
@@ -252,6 +253,7 @@ fun StandingsScreen(
                 (currentUsername.isNotBlank() && entry.username.equals(currentUsername, ignoreCase = true))
         }
     }
+    val hasLivePrizeLabels = activePrizePools.hasAnyPositivePrize()
     val showFindMeFab = rankedLeaderboard.size >= 20 && myVisibleRowIndex >= 0
 
     Scaffold(
@@ -267,7 +269,9 @@ fun StandingsScreen(
                     onClick = {
                         expandedUserIndex = myVisibleRowIndex
                         coroutineScope.launch {
-                            myRowBringIntoViewRequester.bringIntoView()
+                            // Header card + optional live prize labels + search + section header + legend
+                            val headerItemsCount = if (hasLivePrizeLabels) 5 else 4
+                            lazyListState.animateScrollToItem(headerItemsCount + myVisibleRowIndex)
                         }
                     },
                     modifier = Modifier
@@ -297,16 +301,32 @@ fun StandingsScreen(
             }
         }
     ) { innerPadding ->
-        Column(
+        val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val rankUpColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
+        val rankDownColor = if (isDarkRowSurface) Color(0xFFF87171) else Color(0xFFDC2626)
+
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
-                .padding(16.dp)
-                .verticalScroll(scrollState)
-                .testTag("standings_scroll_container"),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
         ) {
-            // 1. Official Leaderboard Card with 3 Action Buttons (SCAN QR, SCORES, EXPORT)
+        LazyColumn(
+            state = lazyListState,
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 720.dp)
+                .testTag("standings_scroll_container"),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                top = 16.dp,
+                end = 16.dp,
+                bottom = if (showFindMeFab) 96.dp else 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Item 0: Official Leaderboard Card with 3 Action Buttons (SCAN QR, SCORES, EXPORT)
+            item(key = "standings_header_card") {
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(22.dp),
@@ -616,182 +636,127 @@ fun StandingsScreen(
                     }
                 }
             }
+            }
+
+            // Live Prize Share Labels for the current standings state (1st..5th %, 1224 tie-split)
+            if (hasLivePrizeLabels) {
+                item(key = "standings_live_prize_labels") {
+                    StandingsLivePrizeSharesBanner(
+                        activePrizePools = activePrizePools,
+                        allRankedLeaderboard = allRankedLeaderboard
+                    )
+                }
+            }
 
             // Search Bar
-            OutlinedTextField(
-                value = searchQuery,
-                onValueChange = { searchQuery = it },
-                placeholder = { Text(AppStrings.get("search_predictor_placeholder")) },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                modifier = Modifier.fillMaxWidth(),
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface
-                )
-            )
-
-            // Section Header: OFFICIAL LEADERBOARD (X ENTRIES)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = AppStrings.get("official_leaderboard_caps"),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.primary,
-                    letterSpacing = 1.sp
-                )
-                Text(
-                    text = AppStrings.format("entries_count", rankedLeaderboard.size),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp,
-                    color = MaterialTheme.colorScheme.outline
+            item(key = "standings_search_bar") {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = { searchQuery = it },
+                    placeholder = { Text(AppStrings.get("search_predictor_placeholder")) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = MaterialTheme.colorScheme.surface,
+                        unfocusedContainerColor = MaterialTheme.colorScheme.surface
+                    )
                 )
             }
 
-            // Compact 1-Line Scoring Legend Bar
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                shape = RoundedCornerShape(10.dp),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("standings_legend_bar")
-            ) {
+            // Item 3: Section Header: OFFICIAL LEADERBOARD (X ENTRIES)
+            item(key = "standings_section_header") {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.Center,
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(Color(0xFF15803D), CircleShape)
-                        )
-                        Text(
-                            text = AppStrings.get("badge_exact_pts"),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
                     Text(
-                        text = " • ",
-                        fontSize = 10.sp,
+                        text = AppStrings.get("official_leaderboard_caps"),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        color = MaterialTheme.colorScheme.primary,
+                        letterSpacing = 1.sp
+                    )
+                    Text(
+                        text = AppStrings.format("entries_count", rankedLeaderboard.size),
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.outline
                     )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(Color(0xFF7C3AED), CircleShape)
-                        )
-                        Text(
-                            text = AppStrings.get("badge_margin_pts"),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
-                    Text(
-                        text = " • ",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.outline
-                    )
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(Color(0xFF0284C7), CircleShape)
-                        )
-                        Text(
-                            text = AppStrings.get("badge_outcome_pts"),
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            softWrap = false
-                        )
+                }
+            }
+
+            // Item 4: Compact Color-Circle Scoring Legend Bar
+            item(key = "standings_legend_item") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("standings_legend_bar")
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        StandingsLegendDot(color = Color(0xFF15803D), label = AppStrings.get("badge_exact_pts"))
+                        StandingsLegendDot(color = Color(0xFF7C3AED), label = AppStrings.get("badge_margin_pts"))
+                        StandingsLegendDot(color = Color(0xFF0284C7), label = AppStrings.get("badge_outcome_pts"))
+                        StandingsLegendDot(color = Color(0xFFE11D48), label = AppStrings.get("badge_miss_pts"))
                     }
                 }
             }
 
             if (rankedLeaderboard.isEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(180.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = if (searchQuery.isNotBlank()) AppStrings.format("no_predictors_match", searchQuery) else AppStrings.get("no_leaderboard_entries"),
-                        textAlign = TextAlign.Center,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(24.dp)
-                    )
+                item(key = "standings_empty_state") {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(180.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = if (searchQuery.isNotBlank()) AppStrings.format("no_predictors_match", searchQuery) else AppStrings.get("no_leaderboard_entries"),
+                            textAlign = TextAlign.Center,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(24.dp)
+                        )
+                    }
                 }
             } else {
-                val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
-                val rowPrizeColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
-                val rankUpColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
-                val rankDownColor = if (isDarkRowSurface) Color(0xFFF87171) else Color(0xFFDC2626)
+                itemsIndexed(
+                    items = rankedLeaderboard,
+                    key = { index, (_, entry) -> "${entry.id}_${entry.deviceId}_${entry.username}_$index" },
+                    contentType = { _, _ -> "standing_row" }
+                ) { index, (rank, item) ->
+                    val isYou = (localDeviceId.isNotBlank() && item.deviceId.equals(localDeviceId, ignoreCase = true)) ||
+                        (currentUsername.isNotBlank() && item.username.equals(currentUsername, ignoreCase = true))
+                    val isExpanded = expandedUserIndex == index
+                    val rankDelta = rankDeltas[item.username.lowercase()] ?: 0
 
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    rankedLeaderboard.forEachIndexed { index, (rank, item) ->
-                        val isYou = (localDeviceId.isNotBlank() && item.deviceId.equals(localDeviceId, ignoreCase = true)) ||
-                            (currentUsername.isNotBlank() && item.username.equals(currentUsername, ignoreCase = true))
-                        val isExpanded = expandedUserIndex == index
-                        val rankDelta = rankDeltas[item.username.lowercase()] ?: 0
-
-                        val computedShare = if (activePrizePools.hasAnyPositivePrize()) {
-                            sharesByRank[rank] ?: 0.0
-                        } else {
-                            0.0
-                        }
-                        val prizeBadgeText = when {
-                            computedShare > 0.0 -> "${PrizeCalculator.formatAmount(computedShare)} Nfk"
-                            !activePrizePools.hasAnyPositivePrize() && item.prizeText.isNotBlank() -> item.prizeText.removePrefix("🏆").trim()
-                            !activePrizePools.hasAnyPositivePrize() && item.prizeAmount > 0 -> "${item.prizeAmount} Nfk"
-                            else -> null
-                        }
-
-                        Card(
+                    Card(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("standings_row_${item.username}")
+                            .clickable { expandedUserIndex = if (isExpanded) null else index },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isYou) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+                        ),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                    ) {
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .then(
-                                    if (index == myVisibleRowIndex) {
-                                        Modifier.bringIntoViewRequester(myRowBringIntoViewRequester)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .testTag("standings_row_${item.username}")
-                                .clickable { expandedUserIndex = if (isExpanded) null else index },
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(
-                                containerColor = if (isYou) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
-                            ),
-                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                // Row 1: Rank badge + Username + Points + Prize Share (right of points) + Expand Chevron
+                                // Row 1: Rank badge + Rank Delta + Username (+ Points & % Prize on wide screens) + Expand Chevron
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -883,75 +848,7 @@ fun StandingsScreen(
                                         }
                                     }
 
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
-                                        ) {
-                                            Text(
-                                                text = "${item.points}",
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 15.sp,
-                                                color = MaterialTheme.colorScheme.primary,
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                            Text(
-                                                text = AppStrings.get("pts_caps"),
-                                                fontSize = 9.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    }
-
-                                    if (prizeBadgeText != null) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            IconButton(
-                                                onClick = {
-                                                    expandedUserIndex = index
-                                                    coroutineScope.launch {
-                                                        snackbarHostState.showSnackbar(
-                                                            "@${item.username} • #$rank • $prizeBadgeText"
-                                                        )
-                                                    }
-                                                },
-                                                modifier = Modifier.testTag("standings_prize_icon_${item.username}")
-                                            ) {
-                                                Icon(
-                                                    imageVector = Icons.Default.EmojiEvents,
-                                                    contentDescription = "Prize share: $prizeBadgeText",
-                                                    tint = rowPrizeColor,
-                                                    modifier = Modifier.size(18.dp)
-                                                )
-                                            }
-                                            Surface(
-                                                color = rowPrizeColor.copy(alpha = 0.14f),
-                                                shape = RoundedCornerShape(8.dp),
-                                                border = BorderStroke(1.dp, rowPrizeColor.copy(alpha = 0.45f))
-                                            ) {
-                                                Text(
-                                                    text = prizeBadgeText,
-                                                    modifier = Modifier
-                                                        .padding(horizontal = 6.dp, vertical = 4.dp)
-                                                        .testTag("standings_prize_${item.username}"),
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    softWrap = false,
-                                                    color = rowPrizeColor
-                                                )
-                                            }
-                                        }
-                                    }
+                                    StandingsPointsPill(points = item.points)
 
                                     Icon(
                                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
@@ -961,7 +858,7 @@ fun StandingsScreen(
                                     )
                                 }
 
-                                // Row 2: Full-width single-line accuracy chips + Head-to-Head Compare button
+                                // Accuracy chips + Head-to-Head Compare button
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1033,7 +930,57 @@ fun StandingsScreen(
                                     }
                                 }
 
-                                AnimatedVisibility(visible = isExpanded) {
+                                if (isExpanded) {
+                                    val userPredEntity = predictionsByDeviceAndName["${item.deviceId.lowercase()}|${item.username.lowercase()}"]
+                                        ?: predictionsByName[item.username.lowercase()]
+                                    val breakdownRows = remember(userPredEntity?.predictionsJson, fixturesForStandings) {
+                                        val rows = mutableListOf<StandingsBreakdownRowData>()
+                                        if (userPredEntity != null) {
+                                            runCatching {
+                                                val arr = JSONArray(userPredEntity.predictionsJson)
+                                                for (i in 0 until arr.length()) {
+                                                    val obj = arr.optJSONObject(i) ?: continue
+                                                    val fixtureId = obj.optInt("fixtureId", obj.optInt("id", -1))
+                                                    val fixture = fixturesById[fixtureId] ?: fixturesForStandings.getOrNull(i)
+                                                    val rawHome = obj.optString("home", obj.optString("h", "")).trim()
+                                                    val rawAway = obj.optString("away", obj.optString("a", "")).trim()
+                                                    val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                                                        fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                                                    } else rawHome
+                                                    val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                                                        fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                                                    } else rawAway
+                                                    val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
+                                                    val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
+                                                    val actualH = fixture?.homeScore
+                                                    val actualA = fixture?.awayScore
+                                                    val isMatchCanceled = fixture?.isCanceled == true
+                                                    val accuracyType = if (isMatchCanceled || (actualH != null && actualA != null)) {
+                                                        ScoringCalculator.getAccuracyType(
+                                                            predHome = hScore,
+                                                            predAway = aScore,
+                                                            actualHome = actualH ?: 0,
+                                                            actualAway = actualA ?: 0,
+                                                            isCanceled = isMatchCanceled
+                                                        )
+                                                    } else {
+                                                        null
+                                                    }
+                                                    rows.add(
+                                                        StandingsBreakdownRowData(
+                                                            home = home,
+                                                            away = away,
+                                                            homeScore = hScore,
+                                                            awayScore = aScore,
+                                                            accuracyType = accuracyType
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        rows
+                                    }
+
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -1049,66 +996,17 @@ fun StandingsScreen(
                                             maxLines = 1,
                                             softWrap = false
                                         )
-                                        val userPredEntity = participantPredictions.firstOrNull {
-                                            it.deviceId == item.deviceId && it.username.equals(item.username, ignoreCase = true)
-                                        } ?: participantPredictions.firstOrNull {
-                                            it.username.equals(item.username, ignoreCase = true)
-                                        }
-                                        if (userPredEntity != null) {
-                                            val arr = JSONArray(userPredEntity.predictionsJson)
-                                            for (i in 0 until arr.length()) {
-                                                val obj = arr.getJSONObject(i)
-                                                val fixtureId = obj.optInt("fixtureId", obj.optInt("id", -1))
-                                                val fixture = fixturesForStandings.firstOrNull { it.fixtureId == fixtureId }
-                                                    ?: fixturesForStandings.getOrNull(i)
-                                                val rawHome = obj.optString("home", obj.optString("h", "")).trim()
-                                                val rawAway = obj.optString("away", obj.optString("a", "")).trim()
-                                                val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                                                    fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-                                                } else rawHome
-                                                val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                                                    fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-                                                } else rawAway
-                                                val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
-                                                val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
-
-                                                val actualH = fixture?.homeScore
-                                                val actualA = fixture?.awayScore
-                                                val isMatchCanceled = fixture?.isCanceled == true
-
-                                                val accuracyType = if (isMatchCanceled || (actualH != null && actualA != null)) {
-                                                    ScoringCalculator.getAccuracyType(
-                                                        predHome = hScore,
-                                                        predAway = aScore,
-                                                        actualHome = actualH ?: 0,
-                                                        actualAway = actualA ?: 0,
-                                                        isCanceled = isMatchCanceled
-                                                    )
-                                                } else {
-                                                    null
-                                                }
-
-                                                val badgeColor = when (accuracyType) {
+                                        if (breakdownRows.isNotEmpty()) {
+                                            breakdownRows.forEachIndexed { i, rowData ->
+                                                val circleColor = when (rowData.accuracyType) {
                                                     ScoringCalculator.AccuracyType.EXACT -> Color(0xFF15803D) // Green
                                                     ScoringCalculator.AccuracyType.MARGIN -> Color(0xFF7C3AED) // Purple
                                                     ScoringCalculator.AccuracyType.OUTCOME -> Color(0xFF0284C7) // Sky Blue
                                                     ScoringCalculator.AccuracyType.MISS -> Color(0xFFE11D48) // Rose Red
                                                     ScoringCalculator.AccuracyType.CANCELED -> Color(0xFFD97706) // Amber
-                                                    null -> MaterialTheme.colorScheme.surface
+                                                    null -> Color(0xFF94A3B8) // Pending Slate
                                                 }
-
-                                                val textColor = when (accuracyType) {
-                                                    null -> MaterialTheme.colorScheme.onSurface
-                                                    else -> Color.White
-                                                }
-
-                                                val badgePillBg = if (accuracyType == null) {
-                                                    MaterialTheme.colorScheme.surfaceVariant
-                                                } else {
-                                                    Color.Black.copy(alpha = 0.22f)
-                                                }
-
-                                                val compactLabel = when (accuracyType) {
+                                                val compactLabel = when (rowData.accuracyType) {
                                                     ScoringCalculator.AccuracyType.EXACT -> AppStrings.get("badge_exact_pts")
                                                     ScoringCalculator.AccuracyType.MARGIN -> AppStrings.get("badge_margin_pts")
                                                     ScoringCalculator.AccuracyType.OUTCOME -> AppStrings.get("badge_outcome_pts")
@@ -1118,8 +1016,9 @@ fun StandingsScreen(
                                                 }
 
                                                 Surface(
-                                                    color = badgeColor,
-                                                    shape = RoundedCornerShape(8.dp),
+                                                    color = MaterialTheme.colorScheme.surface,
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
                                                     modifier = Modifier
                                                         .fillMaxWidth()
                                                         .testTag("standings_breakdown_row_${item.username}_$i")
@@ -1127,58 +1026,57 @@ fun StandingsScreen(
                                                     Row(
                                                         modifier = Modifier
                                                             .fillMaxWidth()
-                                                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                                         verticalAlignment = Alignment.CenterVertically
                                                     ) {
                                                         Text(
-                                                            text = home,
+                                                            text = rowData.home,
                                                             modifier = Modifier.weight(1f),
                                                             fontSize = 11.sp,
                                                             fontWeight = FontWeight.SemiBold,
-                                                            color = textColor,
+                                                            color = MaterialTheme.colorScheme.onSurface,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                             textAlign = TextAlign.End
                                                         )
                                                         Surface(
-                                                            color = badgePillBg,
+                                                            color = MaterialTheme.colorScheme.surfaceVariant,
                                                             shape = RoundedCornerShape(6.dp)
                                                         ) {
                                                             Text(
-                                                                text = "$hScore-$aScore",
+                                                                text = "${rowData.homeScore}-${rowData.awayScore}",
                                                                 fontSize = 11.sp,
                                                                 fontWeight = FontWeight.ExtraBold,
-                                                                color = textColor,
+                                                                color = MaterialTheme.colorScheme.onSurface,
                                                                 maxLines = 1,
                                                                 softWrap = false,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
                                                             )
                                                         }
                                                         Text(
-                                                            text = away,
+                                                            text = rowData.away,
                                                             modifier = Modifier.weight(1f),
                                                             fontSize = 11.sp,
                                                             fontWeight = FontWeight.SemiBold,
-                                                            color = textColor,
+                                                            color = MaterialTheme.colorScheme.onSurface,
                                                             maxLines = 1,
                                                             overflow = TextOverflow.Ellipsis,
                                                             textAlign = TextAlign.Start
                                                         )
-                                                        Surface(
-                                                            color = badgePillBg,
-                                                            shape = RoundedCornerShape(6.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = compactLabel,
-                                                                fontSize = 9.sp,
-                                                                fontWeight = FontWeight.Bold,
-                                                                color = textColor,
-                                                                maxLines = 1,
-                                                                softWrap = false,
-                                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                                            )
-                                                        }
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(16.dp)
+                                                                .clip(CircleShape)
+                                                                .background(circleColor, CircleShape)
+                                                                .border(
+                                                                    width = 1.dp,
+                                                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                                    shape = CircleShape
+                                                                )
+                                                                .semantics { contentDescription = compactLabel }
+                                                                .testTag("standings_accuracy_circle_${item.username}_$i")
+                                                        )
                                                     }
                                                 }
                                             }
@@ -1192,10 +1090,11 @@ fun StandingsScreen(
                     }
                 }
             }
-
-            if (showFindMeFab) {
-                Spacer(modifier = Modifier.height(72.dp))
-            }
+            TopThreeCelebrationOverlay(
+                celebration = topThreeCelebration,
+                onDismiss = { viewModel.dismissTopThreeCelebration() },
+                modifier = Modifier.align(Alignment.TopCenter)
+            )
         }
     }
 
@@ -1375,7 +1274,7 @@ fun StandingsScreen(
             targetRankedEntry = target,
             myDeviceRankedEntries = myDeviceRankedEntries,
             allRankedEntries = allRankedLeaderboard,
-            participantPredictions = participantPredictions,
+            participantPredictions = standingsSnapshot.predictions,
             fixtures = fixturesForStandings,
             onDismiss = { h2hTargetEntry = null }
         )
@@ -1740,6 +1639,69 @@ fun StandingsScreen(
     }
 }
 
+private data class StandingsBreakdownRowData(
+    val home: String,
+    val away: String,
+    val homeScore: Int,
+    val awayScore: Int,
+    val accuracyType: ScoringCalculator.AccuracyType?
+)
+
+@Composable
+private fun StandingsLegendDot(color: Color, label: String) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(9.dp)
+                .background(color, CircleShape)
+        )
+        Text(
+            text = label,
+            fontSize = 10.sp,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            softWrap = false
+        )
+    }
+}
+
+@Composable
+private fun StandingsPointsPill(
+    points: Int
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
+        shape = RoundedCornerShape(10.dp)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(
+                text = "$points",
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+                color = MaterialTheme.colorScheme.primary,
+                maxLines = 1,
+                softWrap = false
+            )
+            Text(
+                text = AppStrings.get("pts_caps"),
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.85f),
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
 @Composable
 fun ScoreStepperSmall(
     value: Int,
@@ -1750,11 +1712,11 @@ fun ScoreStepperSmall(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        IconButton(onClick = { if (value > 0) onValueChange(value - 1) }, enabled = enabled, modifier = Modifier.size(32.dp)) {
+        IconButton(onClick = { if (value > 0) onValueChange(value - 1) }, enabled = enabled) {
             Text("-", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
         Text(text = value.toString(), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        IconButton(onClick = { onValueChange(value + 1) }, enabled = enabled, modifier = Modifier.size(32.dp)) {
+        IconButton(onClick = { onValueChange(value + 1) }, enabled = enabled) {
             Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp)
         }
     }

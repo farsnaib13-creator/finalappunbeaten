@@ -5,11 +5,13 @@ import android.os.Looper
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -1157,9 +1159,12 @@ class AdminFunctionalityTest {
         assertEquals("100", reloadedVm.fifthPrize.value)
 
         val payload = reloadedVm.generateGameweekSyncJsonPayload(requirePrizes = true)!!
-        val prizesObj = payload.getJSONObject("prizes")
-        assertTrue(prizesObj.getString("fourthPlacePool").contains("150 Nakfa"))
-        assertTrue(prizesObj.getString("fifthPlacePool").contains("100 Nakfa"))
+        assertEquals("PERCENT", payload.getString("prizeMode"))
+        assertFalse("Sync payload must not expose Nakfa pool totals", payload.has("prizes"))
+        val pctObj = payload.getJSONObject("prizePercent")
+        // Total pool = 2000 -> 1st=50%, 2nd=25%, 3rd=12.5%, 4th=7.5%, 5th=5%
+        assertEquals(7.5, pctObj.getDouble("fourth"), 0.01)
+        assertEquals(5.0, pctObj.getDouble("fifth"), 0.01)
 
         val lb = payload.getJSONArray("leaderboard")
         val rows = (0 until lb.length()).map { lb.getJSONObject(it) }
@@ -1168,11 +1173,12 @@ class AdminFunctionalityTest {
         val p3 = rows.first { it.getString("username") == "P3_OutA" }
         val p4 = rows.first { it.getString("username") == "P4_OutB" }
         val p5 = rows.first { it.getString("username") == "P5_Miss" }
-        assertEquals(1000.0, p1.getDouble("prizeAmountDecimal"), 0.001)
-        assertEquals(500.0, p2.getDouble("prizeAmountDecimal"), 0.001)
-        assertEquals(200.0, p3.getDouble("prizeAmountDecimal"), 0.001) // #3 absorbs 3rd+4th = (250+150)/2
-        assertEquals(200.0, p4.getDouble("prizeAmountDecimal"), 0.001)
-        assertEquals(100.0, p5.getDouble("prizeAmountDecimal"), 0.001) // #5 gets full 5th place 100 Nfk
+        assertEquals(50.0, p1.getDouble("prizePercentShare"), 0.01)
+        assertEquals(25.0, p2.getDouble("prizePercentShare"), 0.01)
+        assertEquals(10.0, p3.getDouble("prizePercentShare"), 0.01) // #3 absorbs 3rd+4th = (12.5+7.5)/2 = 10%
+        assertEquals(10.0, p4.getDouble("prizePercentShare"), 0.01)
+        assertEquals(5.0, p5.getDouble("prizePercentShare"), 0.01)  // #5 gets full 5th place 5%
+        assertEquals(0, p1.getInt("prizeAmount"))
 
         val pdfUri = PdfGenerator.generateStandingsPdf(
             context = app,
@@ -2349,14 +2355,16 @@ class AdminFunctionalityTest {
             .assertIsDisplayed()
             .assertTextContains("75.00 Nfk", substring = false)
 
-        // Verify All Picks export payload now embeds prizePool for User app transfer!
+        // Verify All Picks export payload embeds percentage shares ONLY (no Nakfa pool total leaked to user app)
         val allPicksPayload = JSONObject(viewModel.generateAllPredictionsExportPayloadJson()!!)
-        val ppObj = allPicksPayload.getJSONObject("prizePool")
-        assertEquals(500, ppObj.getInt("first"))
-        assertEquals(300, ppObj.getInt("second"))
-        assertEquals(200, ppObj.getInt("third"))
-        assertEquals(100, ppObj.getInt("fourth"))
-        assertEquals(50, ppObj.getInt("fifth"))
+        assertEquals("PERCENT", allPicksPayload.getString("prizeMode"))
+        assertFalse("Nakfa prizePool must not be exposed to User app", allPicksPayload.has("prizePool"))
+        val ppPct = allPicksPayload.getJSONObject("prizePercent")
+        assertEquals(43.4783, ppPct.getDouble("first"), 0.01)
+        assertEquals(26.0870, ppPct.getDouble("second"), 0.01)
+        assertEquals(17.3913, ppPct.getDouble("third"), 0.01)
+        assertEquals(8.6957, ppPct.getDouble("fourth"), 0.01)
+        assertEquals(4.3478, ppPct.getDouble("fifth"), 0.01)
     }
 
     @Test
@@ -2470,6 +2478,360 @@ class AdminFunctionalityTest {
 
         waitUntil { synchronized(deliveredCounts) { deliveredCounts.any { it >= 2 } } }
         serverJob.cancelAndJoin()
+    }
+
+    @Test
+    fun adminPercentPrizeMode_accuracyCircleAndAutoConnectStatus_workCorrectly(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(32)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "22 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(32).first().size == 1 } }
+        val fId = runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(32).first().first().id }
+
+        val predDone = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("PctWinner", mapOf(fId to (2 to 1))) { ok, _ -> predDone.complete(ok) }
+        waitUntil { predDone.isCompleted }
+        assertTrue(predDone.await())
+
+        val calcDone = CompletableDeferred<Boolean>()
+        viewModel.saveResultsAndCalculateStandings(
+            listOf(AdminMatchResultEntity(fixtureId = fId, matchweek = 32, homeScore = 2, awayScore = 1, isPending = false))
+        ) { calcDone.complete(true) }
+        waitUntil { calcDone.isCompleted }
+
+        // Save percentage-mode prizes (50%, 30%, 20%)
+        viewModel.setPrizes("50", "30", "20", "", "", com.example.footballpredict.admin.scoring.PrizePools.MODE_PERCENT)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithText("Standings")[0].performClick()
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_row_PctWinner"))
+        composeTestRule.onNodeWithTag("admin_standings_prize_PctWinner", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("50%")
+
+        // Expand row and verify right-side filled accuracy circle has Exact +3 semantics
+        composeTestRule.onNodeWithTag("admin_standings_row_PctWinner").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_row_PctWinner"))
+        composeTestRule.onNodeWithTag("admin_standings_accuracy_circle_PctWinner_0", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assert(hasContentDescription("Exact +3"))
+
+        // Verify Wi-Fi auto-connect check works cleanly in admin module
+        val autoStatus = WifiDirectTransferHelper.checkAutoConnectStatus(app)
+        assertNotNull(autoStatus)
+        if (!autoStatus.isReadyForAutoConnect) {
+            assertTrue(autoStatus.missingRequirementsSummary().isNotBlank())
+        }
+    }
+
+    @Test
+    fun adminApkUpdateHosting_streamsBinaryApkWithSha256AndRendersDialog(): Unit = runBlocking {
+        // 1. Stage a realistic binary file (192 KB including 0x00 and 0x0A bytes)
+        val stagedFile = java.io.File(app.cacheDir, "test_user_update.apk")
+        val payloadBytes = ByteArray(192 * 1024) { idx -> ((idx * 31 + 7) and 0xFF).toByte() }
+        stagedFile.writeBytes(payloadBytes)
+        val expectedSha = com.example.footballpredict.admin.util.AdminAppUpdateHelper.computeSha256(stagedFile)
+        val apkMeta = com.example.footballpredict.admin.util.AdminApkMetadata(
+            packageName = com.example.footballpredict.admin.util.AdminAppUpdateHelper.USER_APP_PACKAGE_NAME,
+            versionCode = 6L,
+            versionName = "2.4",
+            sizeBytes = payloadBytes.size.toLong(),
+            sha256 = expectedSha,
+            fileName = "Unbeaten-v2.4.apk",
+            cachedApkFile = stagedFile
+        )
+
+        val readyState = CompletableDeferred<com.example.footballpredict.admin.util.HotspotQrSessionState>()
+        val deliveredCounts = mutableListOf<Int>()
+        val serverJob = launch(Dispatchers.IO) {
+            WifiDirectTransferHelper.startHotspotApkUpdateServer(
+                context = app,
+                apkMeta = apkMeta,
+                onStateChanged = { st ->
+                    if (!st.isStarting && !st.qrJson.isNullOrBlank() && !readyState.isCompleted) {
+                        readyState.complete(st)
+                    }
+                },
+                onClientTransferred = { count ->
+                    synchronized(deliveredCounts) { deliveredCounts.add(count) }
+                }
+            )
+        }
+
+        val session = withTimeout(5000L) { readyState.await() }
+        val qrJson = session.qrJson!!
+        assertTrue(com.example.footballpredict.admin.util.AdminAppUpdateQrInfo.isApkUpdateQr(qrJson))
+        val parsed = com.example.footballpredict.admin.util.AdminAppUpdateQrInfo.parse(qrJson)!!
+        assertEquals(6L, parsed.versionCode)
+        assertEquals("2.4", parsed.versionName)
+        assertEquals(payloadBytes.size.toLong(), parsed.sizeBytes)
+        assertEquals(expectedSha, parsed.sha256)
+
+        // 2. Pull binary APK stream over loopback and verify exact bytes + header
+        val receivedBytes = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            java.net.Socket("127.0.0.1", parsed.port).use { sock ->
+                sock.soTimeout = 5000
+                sock.getOutputStream().write("PULL_APK ${parsed.token}\n".toByteArray(Charsets.UTF_8))
+                sock.getOutputStream().flush()
+                val input = java.io.BufferedInputStream(sock.getInputStream())
+                val headerBaos = java.io.ByteArrayOutputStream()
+                while (true) {
+                    val b = input.read()
+                    if (b == -1 || b == '\n'.code) break
+                    headerBaos.write(b)
+                }
+                val header = headerBaos.toString("UTF-8").trim()
+                assertEquals("OK ${payloadBytes.size} $expectedSha", header)
+                input.readBytes()
+            }
+        }
+        assertTrue(payloadBytes.contentEquals(receivedBytes))
+
+        // 3. Unauthorized token must be rejected
+        val rejectedHeader = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            java.net.Socket("127.0.0.1", parsed.port).use { sock ->
+                sock.soTimeout = 5000
+                sock.getOutputStream().write("PULL_APK wrong_token\n".toByteArray(Charsets.UTF_8))
+                sock.getOutputStream().flush()
+                java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream())).readLine()
+            }
+        }
+        assertEquals("ERR_UNAUTHORIZED", rejectedHeader)
+        waitUntil { synchronized(deliveredCounts) { deliveredCounts.any { it >= 1 } } }
+        serverJob.cancelAndJoin()
+        stagedFile.delete()
+
+        // 4. Render AdminAppUpdateDialog and verify core action button
+        composeTestRule.setContent {
+            MaterialTheme {
+                com.example.footballpredict.admin.util.AdminAppUpdateDialog(onDismiss = {})
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_app_update_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_update_pick_apk_button").performScrollTo().assertIsDisplayed()
+    }
+
+    private fun extractPdfPageCount(pdfFile: java.io.File): Int {
+        assertTrue("PDF file must exist and be non-empty", pdfFile.exists() && pdfFile.length() > 100L)
+        val raw = pdfFile.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue("File must begin with %PDF-", raw.startsWith("%PDF-"))
+        val countMatch = Regex("/Type\\s*/Pages[\\s\\S]{0,200}?/Count\\s+(\\d+)").find(raw)
+            ?: Regex("/Count\\s+(\\d+)").find(raw)
+        if (countMatch != null) {
+            return countMatch.groupValues[1].toInt()
+        }
+        return Regex("/Type\\s*/Page\\b").findAll(raw).count()
+    }
+
+    @Test
+    fun adminMultiPagePdfGeneration_paginatesLargeStandingsAndPredictionsMatrix() {
+        // 1. Admin Standings PDF with 55 players must span multiple pages (no 20-row cap)
+        val rankedStandings = (1..55).map { idx ->
+            idx to LeaderboardRow(
+                username = "AdminPlayer_$idx",
+                deviceId = "dev_$idx",
+                points = (60 - idx).coerceAtLeast(0),
+                exact = (55 - idx) / 10,
+                margin = idx % 3,
+                outcome = idx % 4,
+                predictionRows = emptyList()
+            )
+        }
+        val standingsUri = PdfGenerator.generateStandingsPdf(
+            context = app,
+            matchweek = 44,
+            leaderboard = rankedStandings,
+            firstPrize = "500",
+            secondPrize = "400",
+            thirdPrize = "300",
+            fourthPrize = "200",
+            fifthPrize = "100"
+        )
+        assertNotNull(standingsUri)
+        val standingsFile = java.io.File(app.cacheDir, "Game_44_Standings.pdf")
+        val standingsPages = extractPdfPageCount(standingsFile)
+        assertTrue("Expected multi-page Admin Standings PDF for 55 players, got $standingsPages page(s)", standingsPages >= 2)
+
+        // 2. Admin Predictions Matrix PDF with 40 players x 15 matches must paginate BOTH rows AND match columns
+        val fixtures = (1..15).map { m ->
+            mapOf<String, Any>(
+                "id" to (4400 + m),
+                "matchweek" to 44,
+                "homeTeamName" to "HomeTeam$m",
+                "awayTeamName" to "AwayTeam$m"
+            )
+        }
+        val predsJson = JSONArray().apply {
+            for (m in 1..15) {
+                put(JSONObject().apply {
+                    put("fixtureId", 4400 + m)
+                    put("home", "HomeTeam$m")
+                    put("away", "AwayTeam$m")
+                    put("homeScore", m % 4)
+                    put("awayScore", (m + 1) % 3)
+                })
+            }
+        }.toString()
+        val predictions = (1..40).map { u ->
+            com.example.footballpredict.admin.db.AdminPredictionEntity(
+                matchweek = 44,
+                username = "MatrixUser_$u",
+                deviceId = "dev_m_$u",
+                predictionsJson = predsJson,
+                submittedAtTimestamp = System.currentTimeMillis()
+            )
+        }
+        val matchResults = (1..15).map { m ->
+            AdminMatchResultEntity(
+                fixtureId = 4400 + m,
+                matchweek = 44,
+                homeScore = m % 4,
+                awayScore = (m + 1) % 3,
+                isCanceled = false,
+                isPending = false
+            )
+        }
+        val matrixUri = PdfGenerator.generatePredictionsMatrixPdf(
+            context = app,
+            matchweek = 44,
+            fixtures = fixtures,
+            predictions = predictions,
+            results = matchResults,
+            isLocked = true
+        )
+        assertNotNull(matrixUri)
+        val matrixFile = java.io.File(app.cacheDir, "Game_44_Predictions.pdf")
+        val matrixPages = extractPdfPageCount(matrixFile)
+        assertTrue("Expected >= 4 pages for 40 players x 15 matches matrix PDF, got $matrixPages page(s)", matrixPages >= 4)
+    }
+
+    @Test
+    fun adminStandings_fastLargeLeaderboardAndCompactShareExportRowFitsOnSingleLine() {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(45)
+
+        val matchResults = (1..10).map { m ->
+            AdminMatchResultEntity(
+                fixtureId = 4500 + m,
+                matchweek = 45,
+                homeScore = 2,
+                awayScore = 1,
+                isCanceled = false,
+                isPending = false
+            )
+        }
+        val predictions = (1..250).map { idx ->
+            val arr = JSONArray().apply {
+                for (m in 1..10) {
+                    put(JSONObject().apply {
+                        put("fixtureId", 4500 + m)
+                        put("home", "TeamH$m")
+                        put("away", "TeamA$m")
+                        put("homeScore", if (idx == 1) 2 else (idx + m) % 4)
+                        put("awayScore", if (idx == 1) 1 else (idx + m + 1) % 3)
+                    })
+                }
+            }
+            com.example.footballpredict.admin.db.AdminPredictionEntity(
+                matchweek = 45,
+                username = "BulkPlayer_$idx",
+                deviceId = "dev_bulk_$idx",
+                predictionsJson = arr.toString(),
+                submittedAtTimestamp = System.currentTimeMillis()
+            )
+        }
+
+        val ranked = AdminViewModel.computeRankedStandings(predictions, matchResults)
+        assertEquals(250, ranked.size)
+        assertEquals(1, ranked.first().first)
+        assertEquals("BulkPlayer_1", ranked.first().second.username)
+        assertEquals(30, ranked.first().second.points)
+        // Collapsed rows defer predictionRows parsing until expanded
+        assertTrue(ranked.all { it.second.predictionRows.isEmpty() && it.second.predictionsJson.isNotBlank() })
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminStandingsTab(
+                    viewModel = viewModel,
+                    selectedMatchweek = 45,
+                    allPredictions = predictions,
+                    currentMatchResults = matchResults
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_standings_list")
+            .performScrollToNode(hasTestTag("admin_standings_compact_actions_row"))
+        composeTestRule.waitForIdle()
+
+        val fncBounds = composeTestRule.onNodeWithTag("admin_share_standings_fnc_button").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val pdfBounds = composeTestRule.onNodeWithTag("admin_export_standings_pdf_button").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+        val wifiBounds = composeTestRule.onNodeWithTag("admin_share_standings_wifi_button").assertIsDisplayed().fetchSemanticsNode().boundsInRoot
+
+        // All 3 compact action buttons sit side-by-side on the same horizontal row
+        assertTrue("Expected Share FNC and Export PDF on same row", kotlin.math.abs(fncBounds.top - pdfBounds.top) < 8f)
+        assertTrue("Expected Export PDF and Wi-Fi on same row", kotlin.math.abs(pdfBounds.top - wifiBounds.top) < 8f)
+        assertTrue("Expected Share FNC left of Export PDF", fncBounds.right <= pdfBounds.left + 2f)
+        assertTrue("Expected Export PDF left of Wi-Fi", pdfBounds.right <= wifiBounds.left + 2f)
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun adminWifiSharing_autoEnablesWifiAndPromptsHotspotSettingsWhenNeeded() {
+        val wifiManager = app.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        wifiManager.setWifiEnabled(true)
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                com.example.footballpredict.admin.util.AdminWifiDirectSendDialog(
+                    title = "Share Fixtures",
+                    subtitle = "Hotspot QR sharing",
+                    payloadJson = """{"type":"FP_FIXTURES","matchweek":10}""",
+                    onDismiss = {}
+                )
+            }
+        }
+        composeTestRule.waitUntil(timeoutMillis = 5000) {
+            composeTestRule.onAllNodes(hasTestTag("admin_wifi_hotspot_prompt_card")).fetchSemanticsNodes().isNotEmpty()
+        }
+        composeTestRule.onNodeWithTag("admin_wifi_hotspot_prompt_card").assertExists()
+        composeTestRule.onNodeWithTag("admin_wifi_open_hotspot_settings_button").assertExists()
+        while (shadowApp.nextStartedActivity != null) { /* drain initial permission request */ }
+        composeTestRule.onNodeWithTag("admin_wifi_open_hotspot_settings_button")
+            .performScrollTo()
+            .performClick()
+        composeTestRule.waitForIdle()
+
+        val hotspotIntent = shadowApp.nextStartedActivity
+        assertNotNull("Expected Hotspot settings intent to launch when tapped", hotspotIntent)
+
+        // Verify ensureWifiEnabledOrPrompt triggers Wi-Fi panel when Wi-Fi is off
+        wifiManager.setWifiEnabled(false)
+        val alreadyOn = WifiDirectTransferHelper.ensureWifiEnabledOrPrompt(app)
+        assertFalse(alreadyOn)
+        val wifiIntent = shadowApp.nextStartedActivity
+        assertNotNull("Expected Wi-Fi panel/settings intent when Wi-Fi is off", wifiIntent)
+        assertTrue(
+            wifiIntent.action == android.provider.Settings.Panel.ACTION_WIFI ||
+                wifiIntent.action == android.provider.Settings.ACTION_WIFI_SETTINGS
+        )
     }
 }
 

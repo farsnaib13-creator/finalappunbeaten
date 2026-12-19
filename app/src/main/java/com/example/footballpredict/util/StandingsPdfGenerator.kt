@@ -12,6 +12,14 @@ import java.io.FileOutputStream
 
 object StandingsPdfGenerator {
 
+    private const val PAGE_WIDTH = 595
+    private const val PAGE_HEIGHT = 842
+    private const val MARGIN_X = 40f
+    private const val ROW_HEIGHT = 25f
+    private const val FIRST_PAGE_HEADER_H = 88f
+    private const val CONT_PAGE_HEADER_H = 54f
+    private const val FOOTER_Y = 804f
+
     fun generateStandingsPdf(
         context: Context,
         matchweek: Int,
@@ -19,78 +27,132 @@ object StandingsPdfGenerator {
     ): Uri? {
         return try {
             val pdfFile = File(context.cacheDir, "Game_${matchweek}_User_Standings.pdf")
+            val rowPages = paginateRows(rankedLeaderboard)
+
             val nativePdfSucceeded = run {
                 val pdfDocument = PdfDocument()
                 try {
-                    val pageInfo = PdfDocument.PageInfo.Builder(595, 842, 1).create()
-                    val page = pdfDocument.startPage(pageInfo)
-                    val canvas = page.canvas
-                    val paint = Paint()
+                    val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+                    val totalPages = rowPages.size
 
-                    paint.color = Color.WHITE
-                    canvas.drawRect(0f, 0f, 595f, 842f, paint)
+                    rowPages.forEachIndexed { pageIdx, pageRows ->
+                        val pageNumber = pageIdx + 1
+                        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, pageNumber).create()
+                        val page = pdfDocument.startPage(pageInfo)
+                        val canvas = page.canvas
 
-                    paint.color = Color.parseColor("#0284C7")
-                    canvas.drawRect(0f, 0f, 595f, 90f, paint)
+                        // Background
+                        paint.color = Color.WHITE
+                        paint.style = Paint.Style.FILL
+                        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), PAGE_HEIGHT.toFloat(), paint)
 
-                    paint.color = Color.WHITE
-                    paint.textSize = 20f
-                    paint.isFakeBoldText = true
-                    canvas.drawText("UNBEATEN FOOTBALL PREDICTION", 40f, 40f, paint)
-
-                    paint.textSize = 13f
-                    paint.isFakeBoldText = false
-                    canvas.drawText("Game #$matchweek Official Standings (${rankedLeaderboard.size} Players)", 40f, 68f, paint)
-
-                    var startY = 125f
-                    paint.color = Color.parseColor("#334155")
-                    paint.textSize = 11f
-                    paint.isFakeBoldText = true
-                    canvas.drawText("Rank", 40f, startY, paint)
-                    canvas.drawText("Username", 85f, startY, paint)
-                    canvas.drawText("EX", 265f, startY, paint)
-                    canvas.drawText("MG", 305f, startY, paint)
-                    canvas.drawText("OT", 345f, startY, paint)
-                    canvas.drawText("Points", 390f, startY, paint)
-                    canvas.drawText("Prize", 460f, startY, paint)
-
-                    paint.color = Color.parseColor("#CBD5E1")
-                    canvas.drawLine(40f, startY + 6f, 555f, startY + 6f, paint)
-
-                    startY += 26f
-                    paint.isFakeBoldText = false
-                    paint.textSize = 11f
-
-                    rankedLeaderboard.take(25).forEach { (rank, row) ->
-                        if (startY > 785f) return@forEach
-
-                        paint.color = Color.parseColor("#0F172A")
-                        canvas.drawText("#$rank", 40f, startY, paint)
-                        canvas.drawText("@${row.username}", 85f, startY, paint)
-                        canvas.drawText("${row.exactScores}", 265f, startY, paint)
-                        canvas.drawText("${row.marginScores}", 305f, startY, paint)
-                        canvas.drawText("${row.outcomeScores}", 345f, startY, paint)
-
-                        paint.isFakeBoldText = true
+                        // Header banner
+                        val headerH = if (pageIdx == 0) FIRST_PAGE_HEADER_H else CONT_PAGE_HEADER_H
                         paint.color = Color.parseColor("#0284C7")
-                        canvas.drawText("${row.points} Pts", 390f, startY, paint)
+                        canvas.drawRect(0f, 0f, PAGE_WIDTH.toFloat(), headerH, paint)
 
-                        val prizeDisplay = when {
-                            row.prizeText.isNotBlank() -> row.prizeText.substringBefore(" (").replace("Nakfa", "Nfk")
-                            row.prizeAmount > 0 -> "${row.prizeAmount} Nfk"
-                            else -> "-"
+                        paint.color = Color.WHITE
+                        paint.textAlign = Paint.Align.LEFT
+                        if (pageIdx == 0) {
+                            paint.textSize = 19f
+                            paint.isFakeBoldText = true
+                            canvas.drawText("UNBEATEN FOOTBALL PREDICTION", MARGIN_X, 38f, paint)
+
+                            paint.textSize = 12.5f
+                            paint.isFakeBoldText = false
+                            canvas.drawText(
+                                "Game #$matchweek Official Standings (${rankedLeaderboard.size} Players)",
+                                MARGIN_X,
+                                66f,
+                                paint
+                            )
+                        } else {
+                            paint.textSize = 14f
+                            paint.isFakeBoldText = true
+                            canvas.drawText(
+                                "UNBEATEN — Game #$matchweek Standings (Continued)",
+                                MARGIN_X,
+                                33f,
+                                paint
+                            )
                         }
-                        paint.color = if (prizeDisplay != "-") Color.parseColor("#16A34A") else Color.parseColor("#64748B")
-                        canvas.drawText(prizeDisplay, 460f, startY, paint)
 
+                        paint.textAlign = Paint.Align.RIGHT
+                        paint.textSize = 10.5f
                         paint.isFakeBoldText = false
-                        paint.color = Color.parseColor("#E2E8F0")
-                        canvas.drawLine(40f, startY + 8f, 555f, startY + 8f, paint)
+                        paint.color = Color.parseColor("#E0F2FE")
+                        canvas.drawText(
+                            "Page $pageNumber of $totalPages",
+                            PAGE_WIDTH - MARGIN_X,
+                            if (pageIdx == 0) 66f else 33f,
+                            paint
+                        )
+                        paint.textAlign = Paint.Align.LEFT
 
-                        startY += 26f
+                        // Table column header
+                        var currentY = headerH + 30f
+                        paint.color = Color.parseColor("#334155")
+                        paint.textSize = 10.5f
+                        paint.isFakeBoldText = true
+                        canvas.drawText("Rank", 40f, currentY, paint)
+                        canvas.drawText("Username", 85f, currentY, paint)
+                        canvas.drawText("EX", 265f, currentY, paint)
+                        canvas.drawText("MG", 305f, currentY, paint)
+                        canvas.drawText("OT", 345f, currentY, paint)
+                        canvas.drawText("Points", 390f, currentY, paint)
+                        canvas.drawText("Prize", 465f, currentY, paint)
+
+                        paint.color = Color.parseColor("#CBD5E1")
+                        canvas.drawLine(40f, currentY + 6f, 555f, currentY + 6f, paint)
+
+                        currentY += 24f
+                        paint.isFakeBoldText = false
+                        paint.textSize = 10.5f
+
+                        pageRows.forEachIndexed { localIdx, (rank, row) ->
+                            if (localIdx % 2 == 1) {
+                                paint.color = Color.parseColor("#F8FAFC")
+                                canvas.drawRect(40f, currentY - 15f, 555f, currentY + 8f, paint)
+                            }
+
+                            paint.color = Color.parseColor("#0F172A")
+                            canvas.drawText("#$rank", 40f, currentY, paint)
+                            canvas.drawText(ellipsizeForWidth("@${row.username}", paint, 170f), 85f, currentY, paint)
+                            canvas.drawText("${row.exactScores}", 265f, currentY, paint)
+                            canvas.drawText("${row.marginScores}", 305f, currentY, paint)
+                            canvas.drawText("${row.outcomeScores}", 345f, currentY, paint)
+
+                            paint.isFakeBoldText = true
+                            paint.color = Color.parseColor("#0284C7")
+                            canvas.drawText("${row.points} Pts", 390f, currentY, paint)
+
+                            val prizeDisplay = when {
+                                row.prizeText.contains("%") -> row.prizeText.substringBefore(" (").trim()
+                                else -> "-"
+                            }
+                            paint.color = if (prizeDisplay != "-") Color.parseColor("#16A34A") else Color.parseColor("#64748B")
+                            canvas.drawText(prizeDisplay, 465f, currentY, paint)
+
+                            paint.isFakeBoldText = false
+                            paint.color = Color.parseColor("#E2E8F0")
+                            canvas.drawLine(40f, currentY + 8f, 555f, currentY + 8f, paint)
+
+                            currentY += ROW_HEIGHT
+                        }
+
+                        // Page footer
+                        paint.color = Color.parseColor("#CBD5E1")
+                        canvas.drawLine(MARGIN_X, PAGE_HEIGHT - 34f, PAGE_WIDTH - MARGIN_X, PAGE_HEIGHT - 34f, paint)
+                        paint.color = Color.parseColor("#64748B")
+                        paint.textSize = 9f
+                        paint.textAlign = Paint.Align.LEFT
+                        canvas.drawText("Unbeaten Football Prediction • Game #$matchweek", MARGIN_X, PAGE_HEIGHT - 18f, paint)
+                        paint.textAlign = Paint.Align.RIGHT
+                        canvas.drawText("Page $pageNumber / $totalPages", PAGE_WIDTH - MARGIN_X, PAGE_HEIGHT - 18f, paint)
+                        paint.textAlign = Paint.Align.LEFT
+
+                        pdfDocument.finishPage(page)
                     }
-
-                    pdfDocument.finishPage(page)
 
                     FileOutputStream(pdfFile).use { fos ->
                         pdfDocument.writeTo(fos)
@@ -104,7 +166,7 @@ object StandingsPdfGenerator {
             }
 
             if (!nativePdfSucceeded) {
-                writeMinimalFallbackPdf(pdfFile, matchweek, rankedLeaderboard)
+                writeMultiPageFallbackPdf(pdfFile, matchweek, rankedLeaderboard)
             }
 
             runCatching {
@@ -122,51 +184,54 @@ object StandingsPdfGenerator {
         }
     }
 
-    private fun writeMinimalFallbackPdf(
+    private fun paginateRows(
+        rankedLeaderboard: List<Pair<Int, LeaderboardEntity>>
+    ): List<List<Pair<Int, LeaderboardEntity>>> {
+        if (rankedLeaderboard.isEmpty()) return listOf(emptyList())
+        val firstPageCapacity = ((FOOTER_Y - (FIRST_PAGE_HEADER_H + 54f)) / ROW_HEIGHT).toInt().coerceAtLeast(1)
+        val contPageCapacity = ((FOOTER_Y - (CONT_PAGE_HEADER_H + 54f)) / ROW_HEIGHT).toInt().coerceAtLeast(1)
+
+        val pages = mutableListOf<List<Pair<Int, LeaderboardEntity>>>()
+        var idx = 0
+        while (idx < rankedLeaderboard.size) {
+            val cap = if (pages.isEmpty()) firstPageCapacity else contPageCapacity
+            val end = (idx + cap).coerceAtMost(rankedLeaderboard.size)
+            pages.add(rankedLeaderboard.subList(idx, end))
+            idx = end
+        }
+        return pages
+    }
+
+    private fun ellipsizeForWidth(text: String, paint: Paint, maxWidth: Float): String {
+        if (maxWidth <= 8f || paint.measureText(text) <= maxWidth) return text
+        var end = text.length
+        while (end > 1 && paint.measureText(text.substring(0, end) + "..") > maxWidth) {
+            end--
+        }
+        return text.substring(0, end) + ".."
+    }
+
+    private fun writeMultiPageFallbackPdf(
         file: File,
         matchweek: Int,
         rankedLeaderboard: List<Pair<Int, LeaderboardEntity>>
     ) {
-        val lines = buildList {
-            add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Standings")
-            add("Rank | Username | EX | MG | OT | Points | Prize")
-            rankedLeaderboard.take(25).forEach { (rank, row) ->
-                val prizeStr = when {
-                    row.prizeText.isNotBlank() -> row.prizeText.substringBefore(" (").replace("Nakfa", "Nfk")
-                    row.prizeAmount > 0 -> "${row.prizeAmount} Nfk"
-                    else -> "-"
-                }
-                add("#$rank | @${row.username} | ${row.exactScores} | ${row.marginScores} | ${row.outcomeScores} | ${row.points} Pts | $prizeStr")
+        val rowLines = rankedLeaderboard.map { (rank, row) ->
+            val prizeStr = when {
+                row.prizeText.contains("%") -> row.prizeText.substringBefore(" (").trim()
+                else -> "-"
+            }
+            "#$rank | @${row.username} | ${row.exactScores} | ${row.marginScores} | ${row.outcomeScores} | ${row.points} Pts | $prizeStr"
+        }
+        val chunks = rowLines.chunked(42).ifEmpty { listOf(emptyList()) }
+        val totalPages = chunks.size
+        val pageChunks = chunks.mapIndexed { idx, chunk ->
+            buildList {
+                add("UNBEATEN FOOTBALL PREDICTION - Game #$matchweek Standings (Page ${idx + 1}/$totalPages)")
+                add("Rank | Username | EX | MG | OT | Points | Prize")
+                addAll(chunk)
             }
         }
-        val streamContent = buildString {
-            append("BT\n/F1 11 Tf\n40 790 Td\n16 TL\n")
-            lines.forEachIndexed { index, line ->
-                val escaped = line.replace("\\", "\\\\").replace("(", "\\(").replace(")", "\\)")
-                if (index == 0) append("($escaped) Tj\n") else append("T* ($escaped) Tj\n")
-            }
-            append("ET\n")
-        }
-        val objects = listOf(
-            "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n",
-            "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n",
-            "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n",
-            "4 0 obj << /Length ${streamContent.toByteArray(Charsets.US_ASCII).size} >> stream\n$streamContent\nendstream endobj\n",
-            "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n"
-        )
-        val header = "%PDF-1.4\n"
-        val offsets = mutableListOf<Int>()
-        val body = StringBuilder(header)
-        objects.forEach { obj ->
-            offsets.add(body.length)
-            body.append(obj)
-        }
-        val xrefStart = body.length
-        body.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
-        offsets.forEach { offset ->
-            body.append(String.format("%010d 00000 n \n", offset))
-        }
-        body.append("trailer << /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
-        file.writeText(body.toString(), Charsets.US_ASCII)
+        AllPicksPdfGenerator.writeSimpleMultiPagePdf(file, PAGE_WIDTH, PAGE_HEIGHT, pageChunks)
     }
 }

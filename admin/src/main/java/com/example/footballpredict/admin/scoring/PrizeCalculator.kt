@@ -12,9 +12,28 @@ data class PrizePools(
     val second: Int = 0,
     val third: Int = 0,
     val fourth: Int = 0,
-    val fifth: Int = 0
+    val fifth: Int = 0,
+    val mode: String = MODE_NAKFA,
+    val firstDecimal: Double = first.toDouble(),
+    val secondDecimal: Double = second.toDouble(),
+    val thirdDecimal: Double = third.toDouble(),
+    val fourthDecimal: Double = fourth.toDouble(),
+    val fifthDecimal: Double = fifth.toDouble()
 ) {
+    val isPercentMode: Boolean
+        get() = mode.equals(MODE_PERCENT, ignoreCase = true)
+
     fun asList(): List<Int> = listOf(first, second, third, fourth, fifth)
+
+    fun asDecimalList(): List<Double> = listOf(
+        firstDecimal,
+        secondDecimal,
+        thirdDecimal,
+        fourthDecimal,
+        fifthDecimal
+    )
+
+    fun totalDecimal(): Double = asDecimalList().sum()
 
     fun poolForRank(rank: Int): Int = when (rank) {
         1 -> first
@@ -25,8 +44,33 @@ data class PrizePools(
         else -> 0
     }
 
-    fun hasAnyPositivePrize(): Boolean =
-        first > 0 || second > 0 || third > 0 || fourth > 0 || fifth > 0
+    fun hasAnyPositivePrize(): Boolean = asDecimalList().any { it > 0.0 }
+
+    /**
+     * Converts either Nakfa amounts or direct Percentage inputs into 5 tier percentage weights
+     * (each 0.0..100.0) so the User App ONLY receives percentage shares and never the total Nakfa pool.
+     */
+    fun toPercentageWeights(): List<Double> {
+        val raw = asDecimalList()
+        val total = raw.sum()
+        if (total <= 0.0) return listOf(0.0, 0.0, 0.0, 0.0, 0.0)
+        if (isPercentMode) {
+            return raw.map {
+                BigDecimal.valueOf(it.coerceAtLeast(0.0))
+                    .setScale(4, RoundingMode.HALF_UP)
+                    .toDouble()
+            }
+        }
+        val totalBd = BigDecimal.valueOf(total)
+        val hundred = BigDecimal.valueOf(100L)
+        return raw.map { v ->
+            if (v <= 0.0) 0.0
+            else BigDecimal.valueOf(v)
+                .multiply(hundred)
+                .divide(totalBd, 4, RoundingMode.HALF_UP)
+                .toDouble()
+        }
+    }
 
     fun toJsonObject(): JSONObject = JSONObject().apply {
         put("first", first)
@@ -34,6 +78,24 @@ data class PrizePools(
         put("third", third)
         put("fourth", fourth)
         put("fifth", fifth)
+    }
+
+    fun toPercentageJsonObject(): JSONObject {
+        val weights = toPercentageWeights()
+        return JSONObject().apply {
+            put("first", weights[0])
+            put("second", weights[1])
+            put("third", weights[2])
+            put("fourth", weights[3])
+            put("fifth", weights[4])
+        }
+    }
+
+    fun toCompactPercentageArray(): JSONArray {
+        val weights = toPercentageWeights()
+        return JSONArray().apply {
+            weights.forEach { put(it) }
+        }
     }
 
     fun toCompactArray(): JSONArray = JSONArray().apply {
@@ -45,19 +107,37 @@ data class PrizePools(
     }
 
     companion object {
+        const val MODE_NAKFA = "NAKFA"
+        const val MODE_PERCENT = "PERCENT"
+
         fun fromStrings(
             first: String,
             second: String,
             third: String,
             fourth: String = "",
-            fifth: String = ""
-        ): PrizePools = PrizePools(
-            first = (first.trim().toIntOrNull() ?: 0).coerceAtLeast(0),
-            second = (second.trim().toIntOrNull() ?: 0).coerceAtLeast(0),
-            third = (third.trim().toIntOrNull() ?: 0).coerceAtLeast(0),
-            fourth = (fourth.trim().toIntOrNull() ?: 0).coerceAtLeast(0),
-            fifth = (fifth.trim().toIntOrNull() ?: 0).coerceAtLeast(0)
-        )
+            fifth: String = "",
+            mode: String = MODE_NAKFA
+        ): PrizePools {
+            val d1 = (first.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+            val d2 = (second.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+            val d3 = (third.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+            val d4 = (fourth.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+            val d5 = (fifth.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+            val normalizedMode = if (mode.equals(MODE_PERCENT, ignoreCase = true)) MODE_PERCENT else MODE_NAKFA
+            return PrizePools(
+                first = d1.toInt(),
+                second = d2.toInt(),
+                third = d3.toInt(),
+                fourth = d4.toInt(),
+                fifth = d5.toInt(),
+                mode = normalizedMode,
+                firstDecimal = d1,
+                secondDecimal = d2,
+                thirdDecimal = d3,
+                fourthDecimal = d4,
+                fifthDecimal = d5
+            )
+        }
     }
 }
 
@@ -94,19 +174,32 @@ object PrizeCalculator {
     }
 
     /**
-     * Computes per-player payouts using absorbed-position prize splitting:
-     * - Groups consecutive entries in [ranked] that share the same score/rank.
-     * - If a tied group of k entries starts at 1-based position r, sums prizePool indices
-     *   (r - 1) through (r + k - 2), treating out-of-bounds indices as 0.
-     * - Divides that combined sum equally by k and rounds DOWN to 2 decimal places so total
-     *   payouts never exceed the prize pool.
-     * - Advances the position counter by k (skipping absorbed positions) for the next group.
+     * Computes per-player payouts (in Nakfa when [pools.mode] is NAKFA, or in % when PERCENT)
+     * using absorbed-position prize splitting, rounded DOWN to 2 decimal places.
      */
     fun computePrizeShares(
         ranked: List<Pair<Int, LeaderboardRow>>,
         pools: PrizePools
     ): Map<Int, Double> {
-        val prizePool = pools.asList()
+        val prizePool = pools.asDecimalList()
+        return computeSharesFromTierValues(ranked, prizePool)
+    }
+
+    /**
+     * Always computes per-player percentage shares (0..100%) using absorbed-position tie splitting.
+     */
+    fun computePercentageShares(
+        ranked: List<Pair<Int, LeaderboardRow>>,
+        pools: PrizePools
+    ): Map<Int, Double> {
+        val weights = pools.toPercentageWeights()
+        return computeSharesFromTierValues(ranked, weights)
+    }
+
+    private fun computeSharesFromTierValues(
+        ranked: List<Pair<Int, LeaderboardRow>>,
+        tierValues: List<Double>
+    ): Map<Int, Double> {
         val shares = mutableMapOf<Int, Double>()
         var i = 0
         var position = 1
@@ -117,14 +210,14 @@ object PrizeCalculator {
                 j++
             }
             val k = j - i
-            var combinedSum = 0L
+            var combinedSum = BigDecimal.ZERO
             for (idx in (position - 1)..(position + k - 2)) {
-                if (idx in prizePool.indices) {
-                    combinedSum += prizePool[idx].toLong()
+                if (idx in tierValues.indices && tierValues[idx] > 0.0) {
+                    combinedSum = combinedSum.add(BigDecimal.valueOf(tierValues[idx]))
                 }
             }
-            val payout = if (combinedSum > 0L && k > 0) {
-                BigDecimal.valueOf(combinedSum)
+            val payout = if (combinedSum > BigDecimal.ZERO && k > 0) {
+                combinedSum
                     .divide(BigDecimal.valueOf(k.toLong()), 2, RoundingMode.DOWN)
                     .toDouble()
             } else {
@@ -141,6 +234,17 @@ object PrizeCalculator {
         return String.format(Locale.US, "%.2f", amount.coerceAtLeast(0.0))
     }
 
+    fun formatPercent(percent: Double): String {
+        val safe = percent.coerceAtLeast(0.0)
+        val scaled = BigDecimal.valueOf(safe).setScale(2, RoundingMode.DOWN).stripTrailingZeros()
+        return "${scaled.toPlainString()}%"
+    }
+
+    fun formatShareBadge(share: Double, isPercentMode: Boolean): String {
+        if (share <= 0.0) return ""
+        return if (isPercentMode) formatPercent(share) else "${formatAmount(share)} Nfk"
+    }
+
     fun ordinalRankLabel(rank: Int): String = when (rank) {
         1 -> "1st"
         2 -> "2nd"
@@ -150,8 +254,12 @@ object PrizeCalculator {
         else -> "${rank}th"
     }
 
-    fun formatPrizeShareText(rank: Int, share: Double): String {
+    fun formatPrizeShareText(rank: Int, share: Double, isPercentMode: Boolean = false): String {
         if (share <= 0.0) return ""
-        return "${formatAmount(share)} Nakfa (${ordinalRankLabel(rank)} Place Share)"
+        return if (isPercentMode) {
+            "${formatPercent(share)} (${ordinalRankLabel(rank)} Place Share)"
+        } else {
+            "${formatAmount(share)} Nakfa (${ordinalRankLabel(rank)} Place Share)"
+        }
     }
 }

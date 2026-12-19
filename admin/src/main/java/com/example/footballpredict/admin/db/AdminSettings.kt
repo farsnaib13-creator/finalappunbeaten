@@ -48,6 +48,7 @@ object AdminSettings {
         val thirdPrize: String = "",
         val fourthPrize: String = "",
         val fifthPrize: String = "",
+        val prizeMode: String = "NAKFA",
         val entryFee: String = ""
     )
 
@@ -95,6 +96,9 @@ object AdminSettings {
     private val _fifthPrize = MutableStateFlow("")
     val fifthPrize: StateFlow<String> = _fifthPrize.asStateFlow()
 
+    private val _prizeMode = MutableStateFlow("NAKFA")
+    val prizeMode: StateFlow<String> = _prizeMode.asStateFlow()
+
     private val _entryFee = MutableStateFlow("")
     val entryFee: StateFlow<String> = _entryFee.asStateFlow()
 
@@ -126,6 +130,7 @@ object AdminSettings {
         _thirdPrize.value = state.thirdPrize
         _fourthPrize.value = state.fourthPrize
         _fifthPrize.value = state.fifthPrize
+        _prizeMode.value = state.prizeMode
         _entryFee.value = state.entryFee
     }
 
@@ -146,6 +151,7 @@ object AdminSettings {
                 put("thirdPrize", st.thirdPrize)
                 put("fourthPrize", st.fourthPrize)
                 put("fifthPrize", st.fifthPrize)
+                put("prizeMode", st.prizeMode)
                 put("entryFee", st.entryFee)
             })
         }
@@ -176,6 +182,7 @@ object AdminSettings {
                     thirdPrize = obj.optString("thirdPrize", ""),
                     fourthPrize = obj.optString("fourthPrize", ""),
                     fifthPrize = obj.optString("fifthPrize", ""),
+                    prizeMode = obj.optString("prizeMode", "NAKFA").ifBlank { "NAKFA" },
                     entryFee = obj.optString("entryFee", "")
                 )
             }
@@ -291,6 +298,35 @@ object AdminSettings {
         }
     }
 
+    private fun sanitizePrizeInput(raw: String, allowDecimal: Boolean): String {
+        if (!allowDecimal) return raw.filter { it.isDigit() }
+        val sb = StringBuilder()
+        var dotSeen = false
+        for (ch in raw) {
+            if (ch.isDigit()) {
+                sb.append(ch)
+            } else if (ch == '.' && !dotSeen) {
+                dotSeen = true
+                sb.append(ch)
+            }
+        }
+        return sb.toString()
+    }
+
+    @Synchronized
+    fun setPrizeMode(mode: String, matchweek: Int = _selectedMatchweek.value) {
+        val normalized = if (mode.equals("PERCENT", ignoreCase = true)) "PERCENT" else "NAKFA"
+        val current = getOrCreateMwState(matchweek)
+        mwStates[matchweek] = current.copy(prizeMode = normalized)
+        if (_selectedMatchweek.value == matchweek) {
+            _prizeMode.value = normalized
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
     @Synchronized
     fun setPrizes(
         first: String,
@@ -298,20 +334,28 @@ object AdminSettings {
         third: String,
         fourth: String = "",
         fifth: String = "",
-        matchweek: Int = _selectedMatchweek.value
+        matchweek: Int = _selectedMatchweek.value,
+        mode: String? = null
     ) {
-        val p1 = first.filter { it.isDigit() }
-        val p2 = second.filter { it.isDigit() }
-        val p3 = third.filter { it.isDigit() }
-        val p4 = fourth.filter { it.isDigit() }
-        val p5 = fifth.filter { it.isDigit() }
         val current = getOrCreateMwState(matchweek)
+        val resolvedMode = when {
+            mode == null -> current.prizeMode
+            mode.equals("PERCENT", ignoreCase = true) -> "PERCENT"
+            else -> "NAKFA"
+        }
+        val allowDecimal = resolvedMode == "PERCENT"
+        val p1 = sanitizePrizeInput(first, allowDecimal)
+        val p2 = sanitizePrizeInput(second, allowDecimal)
+        val p3 = sanitizePrizeInput(third, allowDecimal)
+        val p4 = sanitizePrizeInput(fourth, allowDecimal)
+        val p5 = sanitizePrizeInput(fifth, allowDecimal)
         mwStates[matchweek] = current.copy(
             firstPrize = p1,
             secondPrize = p2,
             thirdPrize = p3,
             fourthPrize = p4,
-            fifthPrize = p5
+            fifthPrize = p5,
+            prizeMode = resolvedMode
         )
         if (_selectedMatchweek.value == matchweek) {
             _firstPrize.value = p1
@@ -319,6 +363,7 @@ object AdminSettings {
             _thirdPrize.value = p3
             _fourthPrize.value = p4
             _fifthPrize.value = p5
+            _prizeMode.value = resolvedMode
         }
         val statesJson = serializeMwStates()
         persist { prefs ->

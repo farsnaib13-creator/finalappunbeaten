@@ -86,8 +86,7 @@ fun MyPicksScreen(
     val context = LocalContext.current
     val activeMatchweek by viewModel.activeMatchweek.collectAsState()
     val participantPredictions by viewModel.participantPredictions.collectAsState()
-    val fixturesForPicks by viewModel.fixturesForPicks.collectAsState()
-    val fixturesById = remember(fixturesForPicks) { fixturesForPicks.associateBy { it.fixtureId } }
+    val parsedParticipantPicks by viewModel.parsedParticipantPicks.collectAsState()
     val currentUsername by viewModel.currentUsername.collectAsState()
     val scanMessage by viewModel.scanMessage.collectAsState()
     val animatedQrBitmaps by viewModel.animatedQrBitmaps.collectAsState()
@@ -102,23 +101,22 @@ fun MyPicksScreen(
     val localDeviceId = remember { viewModel.localDeviceId }
     var searchQuery by remember { mutableStateOf("") }
 
-    val sortedParticipantPredictions = remember(participantPredictions, localDeviceId, searchQuery) {
-        participantPredictions
-            .filter { item ->
-                searchQuery.isBlank() ||
-                    item.username.contains(searchQuery, ignoreCase = true) ||
-                    item.predictionsJson.contains(searchQuery, ignoreCase = true)
-            }
-            .sortedWith(
-                compareByDescending<com.example.footballpredict.data.db.ParticipantPredictionEntity> {
-                    localDeviceId.isNotBlank() && it.deviceId.equals(localDeviceId, ignoreCase = true)
-                }.thenBy { it.username }
-            )
+    val sortedParticipantPicks = remember(parsedParticipantPicks, searchQuery) {
+        val q = searchQuery.trim().lowercase()
+        val filtered = if (q.isBlank()) {
+            parsedParticipantPicks
+        } else {
+            parsedParticipantPicks.filter { it.searchableText.contains(q) }
+        }
+        filtered.sortedWith(
+            compareByDescending<MyPicksViewModel.ParsedParticipantPick> { it.isOwnDevice }
+                .thenBy { it.entity.username }
+        )
     }
 
-    val duplicateBaseNames = remember(participantPredictions) {
-        participantPredictions
-            .groupingBy { it.username.substringBefore(" (").trim().lowercase() }
+    val duplicateBaseNames = remember(parsedParticipantPicks) {
+        parsedParticipantPicks
+            .groupingBy { it.entity.username.substringBefore(" (").trim().lowercase() }
             .eachCount()
             .filter { it.value > 1 }
             .keys
@@ -166,10 +164,16 @@ fun MyPicksScreen(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background
     ) { innerPadding ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding),
+            contentAlignment = Alignment.TopCenter
+        ) {
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(innerPadding)
+                .widthIn(max = 720.dp)
                 .testTag("my_picks_list"),
             contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 96.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -337,7 +341,7 @@ fun MyPicksScreen(
 
             item {
                 Text(
-                    text = AppStrings.format("saved_preds_count", sortedParticipantPredictions.size, participantPredictions.size),
+                    text = AppStrings.format("saved_preds_count", sortedParticipantPicks.size, parsedParticipantPicks.size),
                     fontWeight = FontWeight.Bold,
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.primary,
@@ -345,7 +349,7 @@ fun MyPicksScreen(
                 )
             }
 
-            if (sortedParticipantPredictions.isEmpty()) {
+            if (sortedParticipantPicks.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -362,42 +366,16 @@ fun MyPicksScreen(
                     }
                 }
             } else {
-                items(sortedParticipantPredictions, key = { it.id }) { item ->
+                items(sortedParticipantPicks, key = { it.entity.id }) { parsedPick ->
+                        val item = parsedPick.entity
                         val initials = remember(item.username) {
                             UsernameUtils.initials(item.username)
                         }
-                        val isThisDevice = remember(item.deviceId, localDeviceId) {
-                            localDeviceId.isNotBlank() && item.deviceId.equals(localDeviceId, ignoreCase = true)
-                        }
+                        val isThisDevice = parsedPick.isOwnDevice
                         val isDupName = remember(item.username, duplicateBaseNames) {
                             item.username.substringBefore(" (").trim().lowercase() in duplicateBaseNames
                         }
-
-                        val parsedPredictions = remember(item.predictionsJson, fixturesForPicks) {
-                            val list = mutableListOf<Pair<String, String>>()
-                            try {
-                                val arr = JSONArray(item.predictionsJson)
-                                for (i in 0 until arr.length()) {
-                                    val obj = arr.getJSONObject(i)
-                                    val fid = obj.optInt("fixtureId", obj.optInt("id", -1))
-                                    val fix = fixturesById[fid] ?: fixturesForPicks.getOrNull(i)
-                                    val rawHome = obj.optString("home", obj.optString("h", "")).trim()
-                                    val rawAway = obj.optString("away", obj.optString("a", "")).trim()
-                                    val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                                        fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-                                    } else rawHome
-                                    val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                                        fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-                                    } else rawAway
-                                    val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
-                                    val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
-                                    list.add("$home vs $away" to "$hScore - $aScore")
-                                }
-                            } catch (e: Exception) {
-                                e.printStackTrace()
-                            }
-                            list
-                        }
+                        val parsedPredictions = parsedPick.matchPicks
 
                         Card(
                             modifier = Modifier.fillMaxWidth(),
@@ -665,19 +643,19 @@ fun MyPicksScreen(
                                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    parsedPredictions.forEach { (match, score) ->
+                                    parsedPredictions.forEach { mp ->
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            Text(match, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                            Text("${mp.homeName} vs ${mp.awayName}", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
                                             Surface(
                                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
                                                 Text(
-                                                    text = score,
+                                                    text = "${mp.homeScore} - ${mp.awayScore}",
                                                     fontWeight = FontWeight.Bold,
                                                     fontSize = 12.sp,
                                                     color = MaterialTheme.colorScheme.primary,
@@ -692,6 +670,7 @@ fun MyPicksScreen(
                     }
                 }
             }
+        }
         }
 
     if (showReceiveOptionsDialog) {

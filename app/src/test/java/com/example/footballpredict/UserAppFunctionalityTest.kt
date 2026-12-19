@@ -6,10 +6,12 @@ import android.util.Base64
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
@@ -853,12 +855,17 @@ class UserAppFunctionalityTest {
                     exactScores = if (idx == 1) 4 else 1,
                     marginScores = 1,
                     outcomeScores = 2,
-                    prizeText = if (idx == 1) "500 Nfk" else "",
-                    prizeAmount = if (idx == 1) 500 else 0
+                    prizeText = if (idx == 1) "50%" else "",
+                    prizeAmount = 0
                 )
             }
             db.footballDao().insertLeaderboardEntries(manyStandings)
         }
+        AppSettings.setActiveMatchweek(11)
+        AppSettings.setPrizePoolForMatchweek(
+            11,
+            com.example.footballpredict.data.scoring.PrizePools.fromPercentages(50.0, 30.0, 20.0)
+        )
 
         val standingsVm = StandingsViewModel(app)
         composeTestRule.setContent {
@@ -868,9 +875,21 @@ class UserAppFunctionalityTest {
         }
         waitUntil { standingsVm.participantLeaderboard.value.size == 12 }
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("standings_prize_icon_Champion1", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("500 Nfk", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("@Champion12").performScrollTo().assertIsDisplayed()
+        // No separate Prize Shares tab; live Prize Share labels sit right at top of Standings
+        composeTestRule.onNodeWithTag("standings_mode_tabs").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_live_prize_labels_card"))
+        composeTestRule.onNodeWithTag("standings_live_prize_labels_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true)
+            .assertTextEquals("50%")
+
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_Champion1"))
+        // Per-row prize badges are removed from leaderboard rows
+        composeTestRule.onNodeWithTag("standings_prize_icon_Champion1", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_Champion12"))
+        composeTestRule.onNodeWithTag("standings_row_Champion12").assertIsDisplayed()
     }
 
     @Test
@@ -1556,13 +1575,13 @@ class UserAppFunctionalityTest {
 
         // Theme dropdown starts collapsed initially
         composeTestRule.onNodeWithTag("theme_mode_Dark").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("settings_theme_toggle").performClick()
+        composeTestRule.onNodeWithTag("settings_theme_toggle").performScrollTo().performClick()
         composeTestRule.waitForIdle()
 
         // Dark, Light, System buttons exist and are visible
-        composeTestRule.onNodeWithTag("theme_mode_Dark").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("theme_mode_Light").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("theme_mode_System").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_mode_Dark").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_mode_Light").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("theme_mode_System").performScrollTo().assertIsDisplayed()
 
         // All 6 themes + both their Dark and Light preview tiles exist
         styles.forEach { style ->
@@ -1797,10 +1816,15 @@ class UserAppFunctionalityTest {
         }
         assertTrue(standingsVm.participantLeaderboard.value.all { it.points == 0 })
         composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
-        composeTestRule.onAllNodesWithText("@T1A", useUnmergedTree = true).onLast().performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithText("@T4B").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_T1A"))
+        composeTestRule.onNodeWithTag("standings_row_T1A").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_T4B"))
+        composeTestRule.onNodeWithTag("standings_row_T4B").assertIsDisplayed()
 
-        // 4. Now enter match score 2-1 -> T1A/T1B/T1C tie for 1st (333.33 Nfk) and T4A/T4B tie for 4th (75.00 Nfk)
+        // 4. Now enter match score 2-1 -> pools [500, 300, 200, 100, 50] total 1150 ->
+        // T1A/T1B/T1C tie for 1st ((1000/1150)*100 / 3 = 28.98%) and T4A/T4B tie for 4th ((150/1150)*100 / 2 = 6.52%)
         standingsVm.saveMatchScoresAndCalculateStandingsLocally(
             resultMap = mapOf(f1.fixtureId to (2 to 1)),
             statusMap = mapOf(f1.fixtureId to true)
@@ -1810,17 +1834,34 @@ class UserAppFunctionalityTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_T1A"))
+        // Per-row prize badges must NOT appear on leaderboard rows anymore
         composeTestRule.onNodeWithTag("standings_prize_icon_T1A", useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
+            .assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_prize_T1A", useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextEquals("333.33 Nfk")
+            .assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_prize_T4A", useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextEquals("75.00 Nfk")
+            .assertDoesNotExist()
+
+        // No separate tab; live Prize Share labels are displayed inline at the top of Standings
+        composeTestRule.onNodeWithTag("standings_mode_tabs").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_live_prize_labels_card"))
+        composeTestRule.onNodeWithTag("standings_live_prize_labels_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true)
+            .assertTextEquals("28.98%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_2", useUnmergedTree = true)
+            .assertExists()
+        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_3", useUnmergedTree = true)
+            .assertExists()
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_4", useUnmergedTree = true)
+            .assertTextEquals("6.52%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_5", useUnmergedTree = true)
+            .assertExists()
+        // Never expose Nakfa totals to User app
+        composeTestRule.onNodeWithText("1150", substring = true).assertDoesNotExist()
+        composeTestRule.onNodeWithText("Nfk", substring = true).assertDoesNotExist()
     }
 
     @Test
@@ -2067,25 +2108,38 @@ class UserAppFunctionalityTest {
 
         composeTestRule.onNodeWithTag("standings_summary_metrics_row").assertIsDisplayed()
         composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
-        composeTestRule.onNodeWithTag("standings_row_LongPredictorName").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_LongPredictorName"))
+        composeTestRule.onNodeWithTag("standings_row_LongPredictorName").assertIsDisplayed()
         composeTestRule.onNodeWithTag("standings_stats_row_LongPredictorName", useUnmergedTree = true)
-            .performScrollTo()
             .assertIsDisplayed()
+        // Per-row prize badges are removed from leaderboard rows
         composeTestRule.onNodeWithTag("standings_prize_icon_LongPredictorName", useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
+            .assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_prize_LongPredictorName", useUnmergedTree = true)
-            .performScrollTo()
-            .assertIsDisplayed()
-            .assertTextEquals("500.00 Nfk")
+            .assertDoesNotExist()
 
-        // Expand row and verify single-line breakdown row with compact Exact +3 badge
+        // Expand row and verify neutral breakdown bar with right-side color-coded Exact +3 circle
         composeTestRule.onNodeWithTag("standings_row_LongPredictorName").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_LongPredictorName"))
         composeTestRule.onNodeWithTag("standings_breakdown_row_LongPredictorName_0", useUnmergedTree = true)
-            .performScrollTo()
             .assertIsDisplayed()
-        composeTestRule.onAllNodesWithText("Exact +3", useUnmergedTree = true).onLast().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_accuracy_circle_LongPredictorName_0", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assert(hasContentDescription("Exact +3"))
+
+        // Verify inline live Prize Share labels at top of Standings show 50% / 30% / 20%
+        composeTestRule.onNodeWithTag("standings_mode_tabs").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_live_prize_labels_card"))
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true)
+            .assertTextEquals("50%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_2", useUnmergedTree = true)
+            .assertTextEquals("30%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_3", useUnmergedTree = true)
+            .assertTextEquals("20%")
     }
 
     @Test
@@ -2154,14 +2208,17 @@ class UserAppFunctionalityTest {
         composeTestRule.waitForIdle()
 
         // 1. Compact Legend Bar visible
-        composeTestRule.onNodeWithTag("standings_legend_bar").performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_legend_bar"))
+        composeTestRule.onNodeWithTag("standings_legend_bar").assertIsDisplayed()
 
-        // 2. Floating "Find Me" pill visible for 20+ players & tapping expands user row
+        // 2. Floating "Find Me" pill visible for 20+ players & tapping scrolls to and expands user row
         composeTestRule.onNodeWithTag("standings_find_me_fab").assertIsDisplayed()
         composeTestRule.onNodeWithTag("standings_find_me_fab").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_LocalClimber"))
         composeTestRule.onNodeWithTag("standings_breakdown_row_LocalClimber_0", useUnmergedTree = true)
-            .performScrollTo()
             .assertIsDisplayed()
 
         // 3. Enter match 2 final score (3-1) -> LocalClimber climbs up (▲) and Player02 drops down (▼)!
@@ -2175,12 +2232,14 @@ class UserAppFunctionalityTest {
         }
         composeTestRule.waitForIdle()
 
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_LocalClimber"))
         composeTestRule.onNodeWithTag("standings_rank_delta_LocalClimber", useUnmergedTree = true)
-            .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("▲", substring = true)
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_Player02"))
         composeTestRule.onNodeWithTag("standings_rank_delta_Player02", useUnmergedTree = true)
-            .performScrollTo()
             .assertIsDisplayed()
             .assertTextContains("▼", substring = true)
     }
@@ -2451,13 +2510,18 @@ class UserAppFunctionalityTest {
         waitUntil { standingsVm.participantLeaderboard.value.size == 3 }
         composeTestRule.waitForIdle()
 
-        composeTestRule.onNodeWithTag("standings_you_badge_MyTicketA", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
-        composeTestRule.onNodeWithTag("standings_you_badge_MyTicketB", useUnmergedTree = true).performScrollTo().assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_MyTicketA"))
+        composeTestRule.onNodeWithTag("standings_you_badge_MyTicketA", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_MyTicketB"))
+        composeTestRule.onNodeWithTag("standings_you_badge_MyTicketB", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_RivalPro"))
         composeTestRule.onNodeWithTag("standings_you_badge_RivalPro", useUnmergedTree = true).assertDoesNotExist()
 
         // Part 3: Open Head-to-Head comparison against RivalPro
         composeTestRule.onNodeWithTag("standings_compare_button_RivalPro", useUnmergedTree = true)
-            .performScrollTo()
             .performClick()
         composeTestRule.waitForIdle()
 
@@ -2492,12 +2556,504 @@ class UserAppFunctionalityTest {
         // Close dialog and test comparing one of your OWN entries (MyTicketA) -> compares MyTicketB vs MyTicketA!
         composeTestRule.onNodeWithTag("h2h_close_button").performClick()
         composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_MyTicketA"))
         composeTestRule.onNodeWithTag("standings_compare_button_MyTicketA", useUnmergedTree = true)
-            .performScrollTo()
             .performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("h2h_left_username").assertTextEquals("@MyTicketB")
         composeTestRule.onNodeWithTag("h2h_right_username").assertTextEquals("@MyTicketA")
+    }
+
+    @Test
+    fun newFixturesClearPreviousMatchweekPicksAndStandings_andAutoConnectStatusCheckWorks(): Unit = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+
+        // 1. Seed Game #12 fixtures, participant picks, and leaderboard entries
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(12, "mw_12_old"))
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(12).first().size == 2 } }
+        val oldFixtures = db.footballDao().getFixturesForMatchweek(12).first()
+        predictionsVm.updatePredictorIdentity("OldWeekPlayer")
+        predictionsVm.submitPrediction(oldFixtures[0], 2, 1)
+        predictionsVm.submitPrediction(oldFixtures[1], 1, 0)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(12).first().count { it.predictedHomeScore != null } == 2 } }
+        predictionsVm.lockAndSavePredictions()
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(12).first().size == 1 } }
+        standingsVm.saveMatchScoresAndCalculateStandingsLocally(
+            resultMap = mapOf(oldFixtures[0].fixtureId to (2 to 1)),
+            statusMap = mapOf(oldFixtures[0].fixtureId to true)
+        )
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(12).first().size == 1 } }
+
+        // 2. Import fresh Game #13 fixtures -> ALL previous Game #12 picks and standings MUST be cleared!
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(13, "mw_13_new"))
+        waitUntil {
+            AppSettings.activeMatchweek.value == 13 &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(12).first().isEmpty() } &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(13).first().isEmpty() } &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(12).first().isEmpty() } &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(13).first().isEmpty() }
+        }
+        assertTrue(db.footballDao().getParticipantPredictions(12).first().isEmpty())
+        assertTrue(db.footballDao().getLeaderboardForMatchweek(12).first().isEmpty())
+
+        // 3. Verify Wi-Fi auto-connect status check runs cleanly
+        val autoStatus = WifiDirectTransferHelper.checkAutoConnectStatus(app)
+        assertNotNull(autoStatus)
+        if (!autoStatus.isReadyForAutoConnect) {
+            assertTrue(autoStatus.missingRequirementsSummary().isNotBlank())
+        }
+    }
+
+    @Test
+    fun userAppUpdater_downloadsVerifiesSha256AndPromptsUnknownAppsPermissionInSettings(): Unit = runBlocking {
+        // 1. Verify QR JSON round-trip matches Admin's UNBEATEN_APK_UPDATE format
+        val sampleBytes = ByteArray(150 * 1024) { idx -> ((idx * 17 + 3) and 0xFF).toByte() }
+        val sourceFile = java.io.File(app.cacheDir, "mock_admin_source.apk").apply { writeBytes(sampleBytes) }
+        val expectedSha = com.example.footballpredict.util.AppUpdateManager.computeSha256(sourceFile)
+        val qrInfo = com.example.footballpredict.util.AppUpdateQrInfo(
+            mode = "hotspot",
+            ssid = "AndroidShare_Admin",
+            passphrase = "pass1234",
+            host = "127.0.0.1",
+            port = 49152,
+            token = "tok12345",
+            packageName = app.packageName,
+            versionCode = 9L,
+            versionName = "3.0",
+            sizeBytes = sampleBytes.size.toLong(),
+            sha256 = expectedSha
+        )
+        val parsedQr = com.example.footballpredict.util.AppUpdateQrInfo.parse(qrInfo.toQrJson())
+        assertNotNull(parsedQr)
+        assertEquals(qrInfo, parsedQr)
+
+        // 2. Start a local TCP server implementing Admin's PULL_APK binary protocol
+        val server = kotlinx.coroutines.withContext(Dispatchers.IO) { java.net.ServerSocket(0) }
+        val serverJob = launch(Dispatchers.IO) {
+            repeat(2) {
+                val client = server.accept()
+                client.use { sock ->
+                    val reader = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream()))
+                    val req = reader.readLine()?.trim()
+                    val out = sock.getOutputStream()
+                    if (req == "PULL_APK tok12345") {
+                        out.write("OK ${sampleBytes.size} $expectedSha\n".toByteArray(Charsets.UTF_8))
+                        out.write(sampleBytes)
+                        out.flush()
+                    } else {
+                        out.write("ERR_UNAUTHORIZED\n".toByteArray(Charsets.UTF_8))
+                        out.flush()
+                    }
+                }
+            }
+        }
+
+        // Valid download with SHA-256 verification and progress callbacks
+        val destFile = java.io.File(app.cacheDir, "downloaded_valid.apk")
+        var maxProgressSeen = 0L
+        val okRes = com.example.footballpredict.util.AppUpdateManager.downloadApkFromServer(
+            host = "127.0.0.1",
+            port = server.localPort,
+            token = "tok12345",
+            expectedSize = sampleBytes.size.toLong(),
+            expectedSha256 = expectedSha,
+            targetFile = destFile,
+            onProgress = { read, _ -> if (read > maxProgressSeen) maxProgressSeen = read }
+        )
+        assertTrue(okRes.success)
+        assertEquals(sampleBytes.size.toLong(), maxProgressSeen)
+        assertTrue(sampleBytes.contentEquals(destFile.readBytes()))
+
+        // Corrupted / mismatched SHA-256 must fail and delete the target file
+        val badDestFile = java.io.File(app.cacheDir, "downloaded_corrupt.apk")
+        val badRes = com.example.footballpredict.util.AppUpdateManager.downloadApkFromServer(
+            host = "127.0.0.1",
+            port = server.localPort,
+            token = "tok12345",
+            expectedSize = sampleBytes.size.toLong(),
+            expectedSha256 = "0000000000000000000000000000000000000000000000000000000000000000",
+            targetFile = badDestFile
+        )
+        assertFalse(badRes.success)
+        assertTrue(badRes.message.contains("checksum", ignoreCase = true))
+        assertFalse(badDestFile.exists())
+
+        serverJob.join()
+        server.close()
+        sourceFile.delete()
+        destFile.delete()
+
+        // 3. Verify SettingsScreen shows App Update card, version text, Unknown Apps prompt, and opens Update Dialog
+        composeTestRule.setContent {
+            MaterialTheme {
+                com.example.footballpredict.ui.settings.SettingsScreen()
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_app_update_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("settings_app_version_text").assertIsDisplayed()
+        if (!com.example.footballpredict.util.AppUpdateManager.canRequestPackageInstalls(app)) {
+            composeTestRule.onNodeWithTag("settings_unknown_apps_prompt").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("settings_enable_unknown_apps_button").assertIsDisplayed()
+        }
+        composeTestRule.onNodeWithTag("settings_receive_update_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("user_app_update_dialog").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("update_pick_apk_button").performScrollTo().assertIsDisplayed()
+    }
+
+    @Test
+    fun peerToPeerAppUpdate_autoLocatesInstalledApkStreamsToPeerAndRendersShareDialog(): Unit = runBlocking {
+        // 1. Point ApplicationInfo.publicSourceDir to a staged binary file to simulate installed base.apk
+        val fakeBaseApk = java.io.File(app.cacheDir, "simulated_base.apk")
+        val apkBytes = ByteArray(140 * 1024) { idx -> ((idx * 29 + 11) and 0xFF).toByte() }
+        fakeBaseApk.writeBytes(apkBytes)
+        val originalPublicSourceDir = app.applicationInfo.publicSourceDir
+        val originalSourceDir = app.applicationInfo.sourceDir
+        app.applicationInfo.publicSourceDir = fakeBaseApk.absolutePath
+        app.applicationInfo.sourceDir = fakeBaseApk.absolutePath
+
+        try {
+            // Auto-locate installed APK with zero manual file picking
+            val located = com.example.footballpredict.util.AppUpdateManager.locateInstalledSelfApk(app).getOrThrow()
+            assertEquals(app.packageName, located.packageName)
+            assertEquals(apkBytes.size.toLong(), located.sizeBytes)
+            assertEquals(fakeBaseApk.absolutePath, located.apkFile.absolutePath)
+            assertEquals(com.example.footballpredict.util.AppUpdateManager.computeSha256(fakeBaseApk), located.sha256)
+
+            // 2. Host the auto-located APK via User App's Hotspot Update Server
+            val readyState = CompletableDeferred<com.example.footballpredict.util.HotspotQrSessionState>()
+            val sharedCounts = mutableListOf<Int>()
+            val serverJob = launch(Dispatchers.IO) {
+                WifiDirectTransferHelper.startHotspotApkUpdateServer(
+                    context = app,
+                    apkMeta = located,
+                    onStateChanged = { st ->
+                        if (!st.isStarting && !st.qrJson.isNullOrBlank() && !readyState.isCompleted) {
+                            readyState.complete(st)
+                        }
+                    },
+                    onClientTransferred = { count ->
+                        synchronized(sharedCounts) { sharedCounts.add(count) }
+                    }
+                )
+            }
+
+            val session = withTimeout(5000L) { readyState.await() }
+            val qrInfo = com.example.footballpredict.util.AppUpdateQrInfo.parse(session.qrJson!!)!!
+            assertEquals(located.sha256, qrInfo.sha256)
+            assertEquals(located.sizeBytes, qrInfo.sizeBytes)
+
+            // 3. Peer User App downloads and verifies the streamed APK byte-for-byte
+            val receivedFile = java.io.File(app.cacheDir, "peer_received_update.apk")
+            val downloadRes = com.example.footballpredict.util.AppUpdateManager.downloadApkFromServer(
+                host = "127.0.0.1",
+                port = qrInfo.port,
+                token = qrInfo.token,
+                expectedSize = qrInfo.sizeBytes,
+                expectedSha256 = qrInfo.sha256,
+                targetFile = receivedFile
+            )
+            assertTrue(downloadRes.success)
+            assertTrue(apkBytes.contentEquals(receivedFile.readBytes()))
+            waitUntil { synchronized(sharedCounts) { sharedCounts.any { it >= 1 } } }
+            serverJob.cancelAndJoin()
+            receivedFile.delete()
+
+            // 4. Verify SettingsScreen has Share My App button and opens UserShareAppUpdateDialog with auto-located summary + QR
+            composeTestRule.setContent {
+                MaterialTheme {
+                    com.example.footballpredict.ui.settings.SettingsScreen()
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_share_app_update_button").performScrollTo().performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("user_share_app_update_dialog").assertIsDisplayed()
+            waitUntil {
+                runCatching {
+                    composeTestRule.onNodeWithTag("user_share_apk_summary").assertExists()
+                    true
+                }.getOrDefault(false)
+            }
+            composeTestRule.onNodeWithTag("user_share_apk_summary").performScrollTo().assertIsDisplayed()
+            waitUntil {
+                runCatching {
+                    composeTestRule.onNodeWithTag("user_share_apk_qr_image").assertExists()
+                    true
+                }.getOrDefault(false)
+            }
+            composeTestRule.onNodeWithTag("user_share_apk_qr_image").performScrollTo().assertIsDisplayed()
+        } finally {
+            app.applicationInfo.publicSourceDir = originalPublicSourceDir
+            app.applicationInfo.sourceDir = originalSourceDir
+            fakeBaseApk.delete()
+        }
+    }
+
+    private fun extractPdfPageCount(pdfFile: java.io.File): Int {
+        assertTrue("PDF file must exist and be non-empty", pdfFile.exists() && pdfFile.length() > 100L)
+        val raw = pdfFile.readBytes().toString(Charsets.ISO_8859_1)
+        assertTrue("File must begin with %PDF-", raw.startsWith("%PDF-"))
+        val countMatch = Regex("/Type\\s*/Pages[\\s\\S]{0,200}?/Count\\s+(\\d+)").find(raw)
+            ?: Regex("/Count\\s+(\\d+)").find(raw)
+        if (countMatch != null) {
+            return countMatch.groupValues[1].toInt()
+        }
+        return Regex("/Type\\s*/Page\\b").findAll(raw).count()
+    }
+
+    @Test
+    fun multiPagePdfGeneration_paginatesLargeAllPicksAndStandingsAcrossMultiplePages(): Unit = runBlocking {
+        // 1. All Picks PDF with 20 players x 6 matches must span multiple pages
+        val samplePicksJson = JSONArray().apply {
+            for (m in 1..6) {
+                put(JSONObject().apply {
+                    put("fixtureId", 4000 + m)
+                    put("home", "Arsenal $m")
+                    put("away", "Chelsea $m")
+                    put("homeScore", m % 3)
+                    put("awayScore", (m + 1) % 3)
+                })
+            }
+        }.toString()
+        val participants = (1..20).map { i ->
+            ParticipantPredictionEntity(
+                matchweek = 40,
+                username = "Predictor_$i",
+                deviceId = "dev_$i",
+                predictionsJson = samplePicksJson,
+                isSharedToAdmin = true
+            )
+        }
+        val allPicksUri = com.example.footballpredict.util.AllPicksPdfGenerator.generateAllPicksPdf(
+            context = app,
+            matchweek = 40,
+            predictions = participants
+        )
+        assertNotNull(allPicksUri)
+        val allPicksFile = java.io.File(app.cacheDir, "Game_40_All_Picks.pdf")
+        val allPicksPages = extractPdfPageCount(allPicksFile)
+        assertTrue("Expected multi-page All Picks PDF for 20 players, got $allPicksPages page(s)", allPicksPages >= 2)
+
+        // 2. Standings PDF with 60 players must span multiple pages (no 25-row cap)
+        val ranked = (1..60).map { idx ->
+            idx to LeaderboardEntity(
+                matchweek = 40,
+                username = "StandingPlayer_$idx",
+                deviceId = "dev_$idx",
+                points = (65 - idx).coerceAtLeast(0),
+                exactScores = (60 - idx) / 10,
+                marginScores = idx % 3,
+                outcomeScores = idx % 4,
+                prizeText = if (idx <= 3) "${40 - idx * 10}%" else ""
+            )
+        }
+        val standingsUri = com.example.footballpredict.util.StandingsPdfGenerator.generateStandingsPdf(
+            context = app,
+            matchweek = 40,
+            rankedLeaderboard = ranked
+        )
+        assertNotNull(standingsUri)
+        val standingsFile = java.io.File(app.cacheDir, "Game_40_User_Standings.pdf")
+        val standingsPages = extractPdfPageCount(standingsFile)
+        assertTrue("Expected multi-page Standings PDF for 60 players, got $standingsPages page(s)", standingsPages >= 2)
+    }
+
+    @Test
+    fun topThreeCelebration_triggersAfterEnteringScoresForTop3AndDismissesCleanly(): Unit = runBlocking {
+        val standingsVm = StandingsViewModel(app)
+        AppSettings.setActiveMatchweek(33, "mw_33_cel")
+        AppSettings.setPrizePoolForMatchweek(
+            33,
+            com.example.footballpredict.data.scoring.PrizePools(first = 50, second = 30, third = 20)
+        )
+
+        val teams = listOf(
+            TeamEntity(id = 3301, name = "Arsenal", shortName = "ARS", logoUrl = ""),
+            TeamEntity(id = 3302, name = "Chelsea", shortName = "CHE", logoUrl = ""),
+            TeamEntity(id = 3303, name = "Liverpool", shortName = "LIV", logoUrl = ""),
+            TeamEntity(id = 3304, name = "Everton", shortName = "EVE", logoUrl = "")
+        )
+        db.footballDao().insertTeams(teams)
+        db.footballDao().insertFixtures(
+            listOf(
+                FixtureEntity(id = 331, matchweek = 33, homeTeamId = 3301, awayTeamId = 3302, kickoffTimestamp = System.currentTimeMillis(), league = "Premier League", sortOrder = 0),
+                FixtureEntity(id = 332, matchweek = 33, homeTeamId = 3303, awayTeamId = 3304, kickoffTimestamp = System.currentTimeMillis(), league = "Premier League", sortOrder = 1)
+            )
+        )
+
+        fun picks(h1: Int, a1: Int, h2: Int, a2: Int): String = JSONArray().apply {
+            put(JSONObject().apply { put("fixtureId", 331); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", h1); put("awayScore", a1) })
+            put(JSONObject().apply { put("fixtureId", 332); put("home", "Liverpool"); put("away", "Everton"); put("homeScore", h2); put("awayScore", a2) })
+        }.toString()
+
+        db.footballDao().insertParticipantPredictions(
+            listOf(
+                ParticipantPredictionEntity(matchweek = 33, username = "ChampPlayer", deviceId = standingsVm.localDeviceId, predictionsJson = picks(2, 1, 3, 0), isSharedToAdmin = true),
+                ParticipantPredictionEntity(matchweek = 33, username = "RivalA", deviceId = "dev_rival_a", predictionsJson = picks(0, 2, 0, 2), isSharedToAdmin = true),
+                ParticipantPredictionEntity(matchweek = 33, username = "RivalB", deviceId = "dev_rival_b", predictionsJson = picks(0, 2, 0, 2), isSharedToAdmin = true),
+                ParticipantPredictionEntity(matchweek = 33, username = "RivalC", deviceId = "dev_rival_c", predictionsJson = picks(0, 2, 0, 2), isSharedToAdmin = true)
+            )
+        )
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(33).first().size == 4 } }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_top3_celebration_banner").assertDoesNotExist()
+
+        // Enter scores where ChampPlayer gets 6 pts (#1) -> triggers Top 3 celebration
+        standingsVm.saveMatchScoresAndCalculateStandingsLocally(
+            resultMap = mapOf(331 to (2 to 1), 332 to (3 to 0)),
+            statusMap = mapOf(331 to true, 332 to true)
+        )
+        waitUntil { standingsVm.topThreeCelebration.value != null }
+        assertEquals(1, standingsVm.topThreeCelebration.value?.rank)
+        assertEquals("ChampPlayer", standingsVm.topThreeCelebration.value?.username)
+        assertEquals(6, standingsVm.topThreeCelebration.value?.points)
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_top3_celebration_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("1st Place! Leading the Table", useUnmergedTree = true).assertIsDisplayed()
+
+        // Dismiss button clears celebration cleanly
+        composeTestRule.onNodeWithTag("standings_top3_celebration_dismiss").performClick()
+        composeTestRule.waitForIdle()
+        assertNull(standingsVm.topThreeCelebration.value)
+        composeTestRule.onNodeWithTag("standings_top3_celebration_banner").assertDoesNotExist()
+
+        // Enter scores where all 3 rivals get 6 pts and ChampPlayer drops to 4th -> NO celebration
+        standingsVm.saveMatchScoresAndCalculateStandingsLocally(
+            resultMap = mapOf(331 to (0 to 2), 332 to (0 to 2)),
+            statusMap = mapOf(331 to true, 332 to true)
+        )
+        waitUntil {
+            runBlocking(Dispatchers.IO) {
+                db.footballDao().getLeaderboardForMatchweek(33).first()
+                    .firstOrNull { it.username == "ChampPlayer" }?.points == 0
+            }
+        }
+        composeTestRule.waitForIdle()
+        assertNull(standingsVm.topThreeCelebration.value)
+        composeTestRule.onNodeWithTag("standings_top3_celebration_banner").assertDoesNotExist()
+    }
+
+    @Test
+    fun userStandings_precomputesLarge250PlayerSnapshotAndRendersCleanly(): Unit = runBlocking {
+        val standingsVm = StandingsViewModel(app)
+        AppSettings.setActiveMatchweek(46, "mw_46_perf")
+        AppSettings.setPrizePoolForMatchweek(
+            46,
+            com.example.footballpredict.data.scoring.PrizePools(first = 50, second = 30, third = 20)
+        )
+
+        db.footballDao().insertTeams(
+            listOf(
+                TeamEntity(id = 4601, name = "Arsenal", shortName = "ARS", logoUrl = ""),
+                TeamEntity(id = 4602, name = "Chelsea", shortName = "CHE", logoUrl = "")
+            )
+        )
+        db.footballDao().insertFixtures(
+            listOf(
+                FixtureEntity(
+                    id = 461,
+                    matchweek = 46,
+                    homeTeamId = 4601,
+                    awayTeamId = 4602,
+                    kickoffTimestamp = System.currentTimeMillis(),
+                    homeScore = 2,
+                    awayScore = 1,
+                    isFinished = true,
+                    isCanceled = false,
+                    league = "Premier League",
+                    sortOrder = 0
+                )
+            )
+        )
+
+        val preds = (1..250).map { idx ->
+            val h = if (idx == 1) 2 else idx % 4
+            val a = if (idx == 1) 1 else (idx + 1) % 3
+            val json = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("fixtureId", 461)
+                    put("home", "Arsenal")
+                    put("away", "Chelsea")
+                    put("homeScore", h)
+                    put("awayScore", a)
+                })
+            }.toString()
+            ParticipantPredictionEntity(
+                matchweek = 46,
+                username = "FastUser_$idx",
+                deviceId = if (idx == 1) standingsVm.localDeviceId else "dev_fast_$idx",
+                predictionsJson = json,
+                isSharedToAdmin = true
+            )
+        }
+        db.footballDao().insertParticipantPredictions(preds)
+
+        waitUntil(timeoutMs = 8000) { standingsVm.standingsSnapshot.value.rankedLeaderboard.size == 250 }
+        val snap = standingsVm.standingsSnapshot.value
+        assertEquals(250, snap.rankedLeaderboard.size)
+        assertEquals(250, snap.predictionsByName.size)
+        assertEquals("FastUser_1", snap.rankedLeaderboard.first().second.username)
+        assertEquals(3, snap.rankedLeaderboard.first().second.points)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_FastUser_1"))
+        composeTestRule.onNodeWithTag("standings_row_FastUser_1").assertIsDisplayed()
+    }
+
+    @Test
+    @Suppress("DEPRECATION")
+    fun wifiSharing_autoEnablesWifiAndPromptsHotspotSettingsWhenNeeded() {
+        val wifiManager = app.getSystemService(android.content.Context.WIFI_SERVICE) as android.net.wifi.WifiManager
+        wifiManager.setWifiEnabled(false)
+        val shadowApp = org.robolectric.Shadows.shadowOf(app)
+        while (shadowApp.nextStartedActivity != null) { /* drain prior intents */ }
+
+        // 1. Receiver dialog automatically opens Wi-Fi panel when Wi-Fi is off
+        composeTestRule.setContent {
+            MaterialTheme {
+                com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog(
+                    onDismiss = {},
+                    onDataReceived = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        val launchedIntents = mutableListOf<android.content.Intent>()
+        while (true) {
+            val next = shadowApp.nextStartedActivity ?: break
+            launchedIntents.add(next)
+        }
+        assertTrue(
+            "Expected Wi-Fi settings/panel to launch automatically when Wi-Fi is off; saw ${launchedIntents.map { it.action }}",
+            launchedIntents.any {
+                it.action == android.provider.Settings.Panel.ACTION_WIFI ||
+                    it.action == android.provider.Settings.ACTION_WIFI_SETTINGS
+            }
+        )
+        composeTestRule.onNodeWithTag("wifi_auto_connect_prompt").assertExists()
+
+        // 2. Host helper opens Hotspot/Tethering Settings when auto-hotspot cannot open
+        wifiManager.setWifiEnabled(true)
+        com.example.footballpredict.util.WifiDirectTransferHelper.openHotspotSettings(app)
+        val hotspotIntent = shadowApp.nextStartedActivity
+        assertNotNull("Expected Hotspot/Tethering settings intent to start", hotspotIntent)
     }
 }
 

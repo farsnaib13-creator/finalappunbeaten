@@ -73,8 +73,21 @@ object PayloadSigner {
             }
         }
         is String -> JSONObject.quote(value)
-        is Number, is Boolean -> value.toString()
+        is Number -> canonicalNumber(value)
+        is Boolean -> value.toString()
         else -> JSONObject.quote(value.toString())
+    }
+
+    private fun canonicalNumber(value: Number): String {
+        return when (value) {
+            is Int, is Long, is Short, is Byte -> value.toString()
+            else -> {
+                val d = value.toDouble()
+                if (!d.isFinite()) return "0"
+                val bd = java.math.BigDecimal.valueOf(d).stripTrailingZeros()
+                if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+            }
+        }
     }
 
     private fun computeHmac(secret: String, data: String): String {

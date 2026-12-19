@@ -48,12 +48,82 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
 
     val localDeviceId: String = activationManager.getDeviceId()
 
+    data class ParsedMatchPick(
+        val fixtureId: Int,
+        val homeName: String,
+        val awayName: String,
+        val homeScore: Int,
+        val awayScore: Int,
+        val league: String
+    )
+
+    data class ParsedParticipantPick(
+        val entity: ParticipantPredictionEntity,
+        val isOwnDevice: Boolean,
+        val matchPicks: List<ParsedMatchPick>,
+        val searchableText: String
+    )
+
     val participantPredictions: StateFlow<List<ParticipantPredictionEntity>> = activeMatchweek
         .flatMapLatest { mw -> dao.getParticipantPredictions(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val fixturesForPicks: StateFlow<List<FixtureWithTeams>> = activeMatchweek
         .flatMapLatest { mw -> dao.getFixturesForMatchweek(mw) }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val parsedParticipantPicks: StateFlow<List<ParsedParticipantPick>> = combine(
+        participantPredictions,
+        fixturesForPicks
+    ) { preds, fixtures ->
+        val fixturesById = fixtures.associateBy { it.fixtureId }
+        preds.map { item ->
+            val matchPicks = mutableListOf<ParsedMatchPick>()
+            runCatching {
+                val arr = JSONArray(item.predictionsJson)
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val fId = obj.optInt("fixtureId", obj.optInt("id", -1))
+                    val fix = fixturesById[fId] ?: fixtures.getOrNull(i)
+                    val rawHome = obj.optString("home", obj.optString("h", "")).trim()
+                    val rawAway = obj.optString("away", obj.optString("a", "")).trim()
+                    val hName = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
+                        fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
+                    } else rawHome
+                    val aName = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
+                        fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
+                    } else rawAway
+                    matchPicks.add(
+                        ParsedMatchPick(
+                            fixtureId = fId,
+                            homeName = hName,
+                            awayName = aName,
+                            homeScore = obj.optInt("homeScore", obj.optInt("hs", 0)),
+                            awayScore = obj.optInt("awayScore", obj.optInt("as", 0)),
+                            league = fix?.league ?: "Premier League"
+                        )
+                    )
+                }
+            }
+            val searchBlob = buildString {
+                append(item.username.lowercase())
+                matchPicks.forEach { mp ->
+                    append(' ')
+                    append(mp.homeName.lowercase())
+                    append(' ')
+                    append(mp.awayName.lowercase())
+                }
+            }
+            ParsedParticipantPick(
+                entity = item,
+                isOwnDevice = item.deviceId.isNotBlank() && item.deviceId.equals(localDeviceId, ignoreCase = true),
+                matchPicks = matchPicks,
+                searchableText = searchBlob
+            )
+        }
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _scanMessage = MutableStateFlow<String?>(null)
@@ -199,7 +269,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 put("batchId", batch)
             }
             if (prizePools.hasAnyPositivePrize()) {
-                put("prizePool", prizePools.toJsonObject())
+                put("prizePercent", prizePools.toPercentageJsonObject())
             }
             put("matchweek", targetMw)
             put("allPredictions", arr)
@@ -391,7 +461,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                                 put("lockedAt", lockedAtTs)
                             }
                             if (prizePools.hasAnyPositivePrize()) {
-                                put("pp", prizePools.toCompactArray())
+                                put("ppPct", prizePools.toCompactPercentageArray())
                             }
                             put("mw", mw)
                             put("batchId", batchTag)
@@ -661,7 +731,15 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                         )
                     }
                     if (shouldLockAll) {
-                        dao.deleteParticipantPredictionsForMatchweek(mw)
+                        val previousActiveMw = AppSettings.activeMatchweek.value
+                        if (previousActiveMw != mw) {
+                            dao.clearAllParticipantPredictions()
+                            dao.clearAllLeaderboard()
+                            AppSettings.clearPrizePoolForMatchweek(previousActiveMw)
+                        } else {
+                            dao.deleteParticipantPredictionsForMatchweek(mw)
+                            dao.deleteLeaderboardForMatchweek(mw)
+                        }
                         dao.insertParticipantPredictions(allCombined)
                         dao.markAllMatchweekPredictionsShared(mw)
                         dao.clearAllDraftPredictions()
