@@ -875,21 +875,29 @@ class UserAppFunctionalityTest {
         }
         waitUntil { standingsVm.participantLeaderboard.value.size == 12 }
         composeTestRule.waitForIdle()
-        // No separate Prize Shares tab; live Prize Share labels sit right at top of Standings
+        // No separate Prize Shares tab; Admin base Prize Shares sit at top of Standings
         composeTestRule.onNodeWithTag("standings_mode_tabs").assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_scroll_container")
-            .performScrollToNode(hasTestTag("standings_live_prize_labels_card"))
-        composeTestRule.onNodeWithTag("standings_live_prize_labels_card").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("standings_prize_shares_card"))
+        composeTestRule.onNodeWithTag("standings_prize_shares_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true)
             .assertTextEquals("50%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_2", useUnmergedTree = true)
+            .assertTextEquals("30%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_3", useUnmergedTree = true)
+            .assertTextEquals("20%")
 
+        // Winner in ranks 1..5 shows their percentage share next to points
         composeTestRule.onNodeWithTag("standings_scroll_container")
             .performScrollToNode(hasTestTag("standings_row_Champion1"))
-        // Per-row prize badges are removed from leaderboard rows
-        composeTestRule.onNodeWithTag("standings_prize_icon_Champion1", useUnmergedTree = true).assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_prize_Champion1", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assertTextEquals("50%")
         composeTestRule.onNodeWithTag("standings_scroll_container")
             .performScrollToNode(hasTestTag("standings_row_Champion12"))
         composeTestRule.onNodeWithTag("standings_row_Champion12").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_Champion12", useUnmergedTree = true)
+            .assertDoesNotExist()
     }
 
     @Test
@@ -1834,31 +1842,35 @@ class UserAppFunctionalityTest {
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("standings_prize_pool_summary").assertDoesNotExist()
+        // Winners in ranks 1..5 display their exact earned % share right next to points
         composeTestRule.onNodeWithTag("standings_scroll_container")
             .performScrollToNode(hasTestTag("standings_row_T1A"))
-        // Per-row prize badges must NOT appear on leaderboard rows anymore
-        composeTestRule.onNodeWithTag("standings_prize_icon_T1A", useUnmergedTree = true)
-            .assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_prize_T1A", useUnmergedTree = true)
-            .assertDoesNotExist()
+            .assertIsDisplayed()
+            .assertTextEquals("28.98%")
+        composeTestRule.onNodeWithTag("standings_scroll_container")
+            .performScrollToNode(hasTestTag("standings_row_T4A"))
         composeTestRule.onNodeWithTag("standings_prize_T4A", useUnmergedTree = true)
-            .assertDoesNotExist()
+            .assertIsDisplayed()
+            .assertTextEquals("6.52%")
 
-        // No separate tab; live Prize Share labels are displayed inline at the top of Standings
+        // Top banner shows Admin's base 1st..5th shares (converted to % — NOT live divided shares)
         composeTestRule.onNodeWithTag("standings_mode_tabs").assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_scroll_container")
-            .performScrollToNode(hasTestTag("standings_live_prize_labels_card"))
-        composeTestRule.onNodeWithTag("standings_live_prize_labels_card").assertIsDisplayed()
+            .performScrollToNode(hasTestTag("standings_prize_shares_card"))
+        composeTestRule.onNodeWithTag("standings_prize_shares_card").assertIsDisplayed()
         composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true)
-            .assertTextEquals("28.98%")
-        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_2", useUnmergedTree = true)
-            .assertExists()
-        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_3", useUnmergedTree = true)
-            .assertExists()
+            .assertTextEquals("43.48%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_2", useUnmergedTree = true)
+            .assertTextEquals("26.09%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_3", useUnmergedTree = true)
+            .assertTextEquals("17.39%")
         composeTestRule.onNodeWithTag("standings_prize_tier_pct_4", useUnmergedTree = true)
-            .assertTextEquals("6.52%")
-        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_5", useUnmergedTree = true)
-            .assertExists()
+            .assertTextEquals("8.7%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_5", useUnmergedTree = true)
+            .assertTextEquals("4.35%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_absorbed_2", useUnmergedTree = true)
+            .assertDoesNotExist()
         // Never expose Nakfa totals to User app
         composeTestRule.onNodeWithText("1150", substring = true).assertDoesNotExist()
         composeTestRule.onNodeWithText("Nfk", substring = true).assertDoesNotExist()
@@ -2113,27 +2125,28 @@ class UserAppFunctionalityTest {
         composeTestRule.onNodeWithTag("standings_row_LongPredictorName").assertIsDisplayed()
         composeTestRule.onNodeWithTag("standings_stats_row_LongPredictorName", useUnmergedTree = true)
             .assertIsDisplayed()
-        // Per-row prize badges are removed from leaderboard rows
-        composeTestRule.onNodeWithTag("standings_prize_icon_LongPredictorName", useUnmergedTree = true)
-            .assertDoesNotExist()
+        // Rank 1 winner shows percentage share next to points
         composeTestRule.onNodeWithTag("standings_prize_LongPredictorName", useUnmergedTree = true)
-            .assertDoesNotExist()
+            .assertIsDisplayed()
+            .assertTextEquals("50%")
 
-        // Expand row and verify neutral breakdown bar with right-side color-coded Exact +3 circle
+        // Expand row and verify match breakdown card with styled pill badge (no circle fill)
         composeTestRule.onNodeWithTag("standings_row_LongPredictorName").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("standings_scroll_container")
             .performScrollToNode(hasTestTag("standings_row_LongPredictorName"))
         composeTestRule.onNodeWithTag("standings_breakdown_row_LongPredictorName_0", useUnmergedTree = true)
             .assertIsDisplayed()
-        composeTestRule.onNodeWithTag("standings_accuracy_circle_LongPredictorName_0", useUnmergedTree = true)
+        composeTestRule.onNodeWithTag("standings_match_badge_LongPredictorName_0", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assert(hasContentDescription("Exact +3"))
+            .assert(hasContentDescription("+3 (Exact!)"))
+        composeTestRule.onNodeWithTag("standings_accuracy_circle_LongPredictorName_0", useUnmergedTree = true)
+            .assertDoesNotExist()
 
-        // Verify inline live Prize Share labels at top of Standings show 50% / 30% / 20%
+        // Verify top Admin Prize Share labels show base 50% / 30% / 20%
         composeTestRule.onNodeWithTag("standings_mode_tabs").assertDoesNotExist()
         composeTestRule.onNodeWithTag("standings_scroll_container")
-            .performScrollToNode(hasTestTag("standings_live_prize_labels_card"))
+            .performScrollToNode(hasTestTag("standings_prize_shares_card"))
         composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true)
             .assertTextEquals("50%")
         composeTestRule.onNodeWithTag("standings_prize_tier_pct_2", useUnmergedTree = true)

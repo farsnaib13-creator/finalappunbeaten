@@ -50,6 +50,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.zIndex
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -2026,14 +2027,25 @@ data class LeaderboardRow(
     val predictionsJson: String = ""
 )
 
+private data class AdminMatchBreakdownRow(
+    val home: String,
+    val away: String,
+    val predHome: Int,
+    val predAway: Int,
+    val actualHome: Int?,
+    val actualAway: Int?,
+    val isCanceled: Boolean,
+    val accuracyType: ScoringCalculator.AccuracyType?
+)
+
 private fun parseAdminPredictionBreakdownRows(
     predictionsJson: String,
     matchResultsMap: Map<Int, AdminMatchResultEntity>,
     fixturesById: Map<Int, AdminFixtureEntity>,
     fixtures: List<AdminFixtureEntity>
-): List<Triple<String, String, ScoringCalculator.AccuracyType?>> {
+): List<AdminMatchBreakdownRow> {
     if (predictionsJson.isBlank()) return emptyList()
-    val predRows = mutableListOf<Triple<String, String, ScoringCalculator.AccuracyType?>>()
+    val predRows = mutableListOf<AdminMatchBreakdownRow>()
     try {
         val pArray = JSONArray(predictionsJson)
         for (i in 0 until pArray.length()) {
@@ -2066,15 +2078,18 @@ private fun parseAdminPredictionBreakdownRows(
             } else {
                 null
             }
-            val label = when (accuracyType) {
-                ScoringCalculator.AccuracyType.EXACT -> "Exact +3"
-                ScoringCalculator.AccuracyType.MARGIN -> "Margin +2"
-                ScoringCalculator.AccuracyType.OUTCOME -> "Outcome +1"
-                ScoringCalculator.AccuracyType.MISS -> "Miss 0"
-                ScoringCalculator.AccuracyType.CANCELED -> "Canceled"
-                null -> "Pending"
-            }
-            predRows.add(Triple("$home|$pHome-$pAway|$away", label, accuracyType))
+            predRows.add(
+                AdminMatchBreakdownRow(
+                    home = home,
+                    away = away,
+                    predHome = pHome,
+                    predAway = pAway,
+                    actualHome = actual?.takeIf { !it.isCanceled }?.homeScore,
+                    actualAway = actual?.takeIf { !it.isCanceled }?.awayScore,
+                    isCanceled = actual?.isCanceled == true,
+                    accuracyType = accuracyType
+                )
+            )
         }
     } catch (e: Exception) {
         e.printStackTrace()
@@ -2797,7 +2812,7 @@ fun AdminStandingsTab(
                     }
                 }
 
-                // Slim 1-line color circle accuracy legend
+                // Slim 1-line accuracy legend
                 item {
                     Surface(
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
@@ -2815,7 +2830,7 @@ fun AdminStandingsTab(
                         ) {
                             AdminAccuracyLegendDot(Color(0xFF15803D), "Exact +3")
                             AdminAccuracyLegendDot(Color(0xFF7C3AED), "Margin +2")
-                            AdminAccuracyLegendDot(Color(0xFF0284C7), "Out +1")
+                            AdminAccuracyLegendDot(Color(0xFFD97706), "Out +1")
                             AdminAccuracyLegendDot(Color(0xFFE11D48), "Miss 0")
                         }
                     }
@@ -2850,6 +2865,13 @@ fun AdminStandingsTab(
                     val rowKey = "${item.deviceId}_${item.username}"
                     val isExpanded = expandedUserKey == rowKey
 
+                    val cardBorder = when (rank) {
+                        1 -> BorderStroke(2.dp, Color(0xFFFFD700)) // Gold
+                        2 -> BorderStroke(2.dp, Color(0xFFC0C0C0)) // Silver
+                        3 -> BorderStroke(2.dp, Color(0xFFCD7F32)) // Bronze
+                        else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                    }
+
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2858,15 +2880,16 @@ fun AdminStandingsTab(
                                 expandedUserKey = if (isExpanded) null else rowKey
                             },
                         shape = RoundedCornerShape(16.dp),
+                        border = cardBorder,
                         colors = CardDefaults.cardColors(
                             containerColor = if (rank == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = if (rank in 1..3) 4.dp else 2.dp)
                     ) {
                         val shareNearPoints = sharesByRank[rank] ?: 0.0
                         val rankBadgeColor = when (rank) {
                             1 -> Color(0xFFFFD700)
-                            2 -> Color(0xFFC0D0D0)
+                            2 -> Color(0xFFC0C0C0)
                             3 -> Color(0xFFCD7F32)
                             4 -> Color(0xFF10B981)
                             5 -> Color(0xFF38BDF8)
@@ -2983,7 +3006,7 @@ fun AdminStandingsTab(
                                         ) {
                                             AdminAccuracyStatChip("EX:${item.exact}", Color(0xFF15803D))
                                             AdminAccuracyStatChip("MG:${item.margin}", Color(0xFF7C3AED))
-                                            AdminAccuracyStatChip("OT:${item.outcome}", Color(0xFF0284C7))
+                                            AdminAccuracyStatChip("OT:${item.outcome}", Color(0xFFD97706))
                                         }
                                         AdminPointsAndPrizeRow(
                                             points = item.points,
@@ -3008,126 +3031,43 @@ fun AdminStandingsTab(
                                     ) {
                                         AdminAccuracyStatChip("EX: ${item.exact}", Color(0xFF15803D))
                                         AdminAccuracyStatChip("MG: ${item.margin}", Color(0xFF7C3AED))
-                                        AdminAccuracyStatChip("OT: ${item.outcome}", Color(0xFF0284C7))
+                                        AdminAccuracyStatChip("OT: ${item.outcome}", Color(0xFFD97706))
                                     }
                                 }
 
                                 if (isExpanded) {
-                                    val expandedPredRows = remember(rowKey, item.predictionRows, item.predictionsJson, matchResultsMap, fixturesById, fixtures) {
-                                        if (item.predictionRows.isNotEmpty()) {
-                                            item.predictionRows
-                                        } else {
-                                            parseAdminPredictionBreakdownRows(
-                                                predictionsJson = item.predictionsJson,
-                                                matchResultsMap = matchResultsMap,
-                                                fixturesById = fixturesById,
-                                                fixtures = fixtures
-                                            )
-                                        }
+                                    val expandedPredRows = remember(rowKey, item.predictionsJson, matchResultsMap, fixturesById, fixtures) {
+                                        parseAdminPredictionBreakdownRows(
+                                            predictionsJson = item.predictionsJson,
+                                            matchResultsMap = matchResultsMap,
+                                            fixturesById = fixturesById,
+                                            fixtures = fixtures
+                                        )
                                     }
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
                                             .padding(10.dp),
-                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
                                         Text(
-                                            "Match Predictions & Accuracy:",
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            text = stringResource(R.string.match_breakdown_header),
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.sp,
+                                            letterSpacing = 0.6.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
                                         )
 
-                                        expandedPredRows.forEachIndexed { idx, triple ->
-                                            val predText = triple.first
-                                            val label = triple.second
-                                            val accuracyType = triple.third
-                                            val circleColor = when (accuracyType) {
-                                                ScoringCalculator.AccuracyType.EXACT -> Color(0xFF15803D)
-                                                ScoringCalculator.AccuracyType.MARGIN -> Color(0xFF7C3AED)
-                                                ScoringCalculator.AccuracyType.OUTCOME -> Color(0xFF0284C7)
-                                                ScoringCalculator.AccuracyType.MISS -> Color(0xFFE11D48)
-                                                ScoringCalculator.AccuracyType.CANCELED -> Color(0xFFD97706)
-                                                null -> Color(0xFF94A3B8)
-                                            }
-
-                                            val parts = predText.split("|")
-
-                                            // Neutral match bar with filled color-coded circle on the right side
-                                            Surface(
-                                                color = MaterialTheme.colorScheme.surface,
-                                                shape = RoundedCornerShape(10.dp),
-                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .testTag("admin_standings_pred_row_${item.username}_$idx")
-                                            ) {
-                                                Row(
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    verticalAlignment = Alignment.CenterVertically
-                                                ) {
-                                                    if (parts.size == 3) {
-                                                        Text(
-                                                            text = parts[0],
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 11.5.sp,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            textAlign = TextAlign.End,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                        Surface(
-                                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                                            shape = RoundedCornerShape(6.dp)
-                                                        ) {
-                                                            Text(
-                                                                text = parts[1],
-                                                                fontWeight = FontWeight.ExtraBold,
-                                                                fontSize = 11.5.sp,
-                                                                color = MaterialTheme.colorScheme.onSurface,
-                                                                maxLines = 1,
-                                                                softWrap = false,
-                                                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                                            )
-                                                        }
-                                                        Text(
-                                                            text = parts[2],
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 11.5.sp,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            textAlign = TextAlign.Start,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                    } else {
-                                                        Text(
-                                                            text = predText,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            fontSize = 11.5.sp,
-                                                            color = MaterialTheme.colorScheme.onSurface,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis,
-                                                            modifier = Modifier.weight(1f)
-                                                        )
-                                                    }
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(16.dp)
-                                                            .background(circleColor, CircleShape)
-                                                            .semantics { contentDescription = label }
-                                                            .testTag("admin_standings_accuracy_circle_${item.username}_$idx")
-                                                    )
-                                                }
-                                            }
+                                        expandedPredRows.forEachIndexed { idx, rowData ->
+                                            AdminMatchBreakdownBar(
+                                                rowData = rowData,
+                                                username = item.username,
+                                                index = idx,
+                                                isDark = isDarkRowSurface
+                                            )
                                         }
                                     }
                                 }
@@ -3250,6 +3190,131 @@ fun AdminStandingsTab(
                 coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
             }
         )
+    }
+}
+
+@Composable
+private fun AdminMatchBreakdownBar(
+    rowData: AdminMatchBreakdownRow,
+    username: String,
+    index: Int,
+    isDark: Boolean
+) {
+    val actualText = when {
+        rowData.isCanceled -> stringResource(R.string.match_breakdown_canceled_badge)
+        rowData.actualHome != null && rowData.actualAway != null -> "${rowData.actualHome}-${rowData.actualAway}"
+        else -> "---"
+    }
+    val pickText = if (rowData.predHome == rowData.predAway) {
+        "${rowData.predHome} - ${rowData.predAway} ${stringResource(R.string.match_breakdown_draw_suffix)}"
+    } else {
+        "${rowData.predHome} - ${rowData.predAway}"
+    }
+
+    val badgeLabel = when (rowData.accuracyType) {
+        ScoringCalculator.AccuracyType.EXACT -> stringResource(R.string.match_breakdown_exact_badge)
+        ScoringCalculator.AccuracyType.MARGIN -> stringResource(R.string.match_breakdown_margin_badge)
+        ScoringCalculator.AccuracyType.OUTCOME -> if (rowData.predHome == rowData.predAway) {
+            stringResource(R.string.match_breakdown_draw_badge)
+        } else {
+            stringResource(R.string.match_breakdown_winner_badge)
+        }
+        ScoringCalculator.AccuracyType.MISS -> stringResource(R.string.match_breakdown_miss_badge)
+        ScoringCalculator.AccuracyType.CANCELED -> stringResource(R.string.match_breakdown_canceled_badge)
+        null -> stringResource(R.string.match_breakdown_pending_badge)
+    }
+
+    val badgeBorderColor: Color
+    val badgeBgColor: Color
+    val badgeTextColor: Color
+    when (rowData.accuracyType) {
+        ScoringCalculator.AccuracyType.EXACT -> {
+            badgeBorderColor = if (isDark) Color(0xFF10B981) else Color(0xFF15803D)
+            badgeBgColor = if (isDark) Color(0xFF065F46).copy(alpha = 0.55f) else Color(0xFFDCFCE7)
+            badgeTextColor = if (isDark) Color(0xFF6EE7B7) else Color(0xFF166534)
+        }
+        ScoringCalculator.AccuracyType.MARGIN -> {
+            badgeBorderColor = if (isDark) Color(0xFFA78BFA) else Color(0xFF7C3AED)
+            badgeBgColor = if (isDark) Color(0xFF4C1D95).copy(alpha = 0.50f) else Color(0xFFEDE9FE)
+            badgeTextColor = if (isDark) Color(0xFFDDD6FE) else Color(0xFF5B21B6)
+        }
+        ScoringCalculator.AccuracyType.OUTCOME -> {
+            badgeBorderColor = if (isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+            badgeBgColor = if (isDark) Color(0xFF78350F).copy(alpha = 0.55f) else Color(0xFFFEF3C7)
+            badgeTextColor = if (isDark) Color(0xFFFDE68A) else Color(0xFF92400E)
+        }
+        ScoringCalculator.AccuracyType.MISS -> {
+            badgeBorderColor = if (isDark) Color(0xFFEF4444) else Color(0xFFE11D48)
+            badgeBgColor = if (isDark) Color(0xFF7F1D1D).copy(alpha = 0.55f) else Color(0xFFFFE4E6)
+            badgeTextColor = if (isDark) Color(0xFFFCA5A5) else Color(0xFF9F1239)
+        }
+        ScoringCalculator.AccuracyType.CANCELED -> {
+            badgeBorderColor = if (isDark) Color(0xFFF59E0B) else Color(0xFFD97706)
+            badgeBgColor = if (isDark) Color(0xFF78350F).copy(alpha = 0.4f) else Color(0xFFFEF3C7)
+            badgeTextColor = if (isDark) Color(0xFFFCD34D) else Color(0xFF92400E)
+        }
+        null -> {
+            badgeBorderColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            badgeBgColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+            badgeTextColor = MaterialTheme.colorScheme.onSurfaceVariant
+        }
+    }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("admin_standings_pred_row_${username}_$index")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Text(
+                    text = "${rowData.home} vs ${rowData.away}",
+                    fontSize = 13.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = stringResource(R.string.match_breakdown_actual_pick, actualText, pickText),
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                color = badgeBgColor,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.5.dp, badgeBorderColor),
+                modifier = Modifier
+                    .semantics { contentDescription = badgeLabel }
+                    .testTag("admin_standings_match_badge_${username}_$index")
+            ) {
+                Text(
+                    text = badgeLabel,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = badgeTextColor,
+                    maxLines = 1,
+                    softWrap = false,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                )
+            }
+        }
     }
 }
 

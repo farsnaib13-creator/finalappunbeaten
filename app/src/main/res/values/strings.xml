@@ -7,8 +7,16 @@
     <string name="celebration_pts_format">\@%1$s • %2$d Pts</string>
     <string name="celebration_dismiss_desc">Dismiss celebration</string>
     <string name="celebration_trophy_desc">Top 3 trophy</string>
-    <string name="prize_shares_live_banner_title">LIVE PRIZE SHARES</string>
-    <string name="prize_shares_rule_badge">1224 Tie-Split</string>
-    <string name="prize_shares_tied_each">each (×%1$d tied)</string>
-    <string name="prize_shares_absorbed_short">→ #%1$d tie</string>
+    <string name="prize_shares_banner_title">PRIZE SHARES</string>
+    <string name="prize_shares_pool_badge">1st – 5th Pool</string>
+    <string name="match_breakdown_header">MATCH-BY-MATCH BREAKDOWN</string>
+    <string name="match_breakdown_exact_badge">+3 (Exact!)</string>
+    <string name="match_breakdown_margin_badge">+2 (Margin)</string>
+    <string name="match_breakdown_winner_badge">+1 (Winner)</string>
+    <string name="match_breakdown_draw_badge">+1 (Draw)</string>
+    <string name="match_breakdown_miss_badge">0 pts</string>
+    <string name="match_breakdown_canceled_badge">Canceled</string>
+    <string name="match_breakdown_pending_badge">Pending</string>
+    <string name="match_breakdown_actual_pick">Actual: %1$s | Pick: %2$s</string>
+    <string name="match_breakdown_draw_suffix">(Draw)</string>
 </resources>

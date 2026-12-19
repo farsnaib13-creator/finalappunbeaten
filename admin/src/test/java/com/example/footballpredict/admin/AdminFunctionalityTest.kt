@@ -1566,10 +1566,11 @@ class AdminFunctionalityTest {
         composeTestRule.waitForIdle()
 
         composeTestRule.onNodeWithTag("admin_standings_pred_row_LongTeamTester_0", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("2-1", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Exact +3", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Wolverhampton Wanderers", useUnmergedTree = true).assertIsDisplayed()
-        composeTestRule.onNodeWithText("Brighton & Hove Albion", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Wolverhampton Wanderers vs Brighton & Hove Albion", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Actual: 2-1 | Pick: 2 - 1", useUnmergedTree = true).assertIsDisplayed()
+        composeTestRule.onNodeWithTag("admin_standings_match_badge_LongTeamTester_0", useUnmergedTree = true)
+            .assertIsDisplayed()
+            .assert(hasContentDescription("+3 (Exact!)"))
     }
 
     @Test
@@ -2521,14 +2522,16 @@ class AdminFunctionalityTest {
             .assertIsDisplayed()
             .assertTextEquals("50%")
 
-        // Expand row and verify right-side filled accuracy circle has Exact +3 semantics
+        // Expand row and verify styled match breakdown badge pill (no circle fill)
         composeTestRule.onNodeWithTag("admin_standings_row_PctWinner").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_standings_list")
             .performScrollToNode(hasTestTag("admin_standings_row_PctWinner"))
-        composeTestRule.onNodeWithTag("admin_standings_accuracy_circle_PctWinner_0", useUnmergedTree = true)
+        composeTestRule.onNodeWithTag("admin_standings_match_badge_PctWinner_0", useUnmergedTree = true)
             .assertIsDisplayed()
-            .assert(hasContentDescription("Exact +3"))
+            .assert(hasContentDescription("+3 (Exact!)"))
+        composeTestRule.onNodeWithTag("admin_standings_accuracy_circle_PctWinner_0", useUnmergedTree = true)
+            .assertDoesNotExist()
 
         // Verify Wi-Fi auto-connect check works cleanly in admin module
         val autoStatus = WifiDirectTransferHelper.checkAutoConnectStatus(app)

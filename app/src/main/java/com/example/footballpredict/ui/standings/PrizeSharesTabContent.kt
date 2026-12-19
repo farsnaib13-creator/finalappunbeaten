@@ -23,13 +23,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.footballpredict.R
-import com.example.footballpredict.data.db.LeaderboardEntity
 import com.example.footballpredict.data.scoring.PrizeCalculator
 import com.example.footballpredict.data.scoring.PrizePools
-import com.example.footballpredict.data.scoring.PrizeTierDistribution
+import java.math.BigDecimal
+import java.math.RoundingMode
 
-private val TierGold = Color(0xFFF59E0B)
-private val TierSilver = Color(0xFF94A3B8)
+private val TierGold = Color(0xFFFFD700)
+private val TierSilver = Color(0xFFC0C0C0)
 private val TierBronze = Color(0xFFCD7F32)
 private val TierEmerald = Color(0xFF10B981)
 private val TierSky = Color(0xFF0EA5E9)
@@ -47,23 +47,40 @@ private fun tierBadgeForeground(rank: Int): Color = when (rank) {
     else -> Color.White
 }
 
+private data class AdminBasePrizeTier(
+    val rank: Int,
+    val percent: Double
+)
+
+private fun formatBaseTierPercent(percent: Double): String {
+    val safe = percent.coerceAtLeast(0.0)
+    val scaled = BigDecimal.valueOf(safe).setScale(2, RoundingMode.HALF_UP).stripTrailingZeros()
+    return "${scaled.toPlainString()}%"
+}
+
 /**
- * Compact, high-contrast live Prize Shares label strip displayed at the top of User Standings.
- * Shows the exact percentage share each place (1st..5th) gets in the current standings state
- * under the 1224 absorbed-position tie-splitting rule, converting Nakfa pools to % automatically
- * without ever exposing Nakfa totals.
+ * Compact Prize Shares banner displayed at the top of User Standings.
+ * Shows ONLY the base 1st–5th percentage shares configured by the Admin
+ * (automatically converting Nakfa pools to percentages without ever exposing Nakfa totals,
+ * and without live tie-splitting/division here — earned shares appear next to each winner's points).
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun StandingsLivePrizeSharesBanner(
+fun StandingsAdminPrizeSharesBanner(
     activePrizePools: PrizePools,
-    allRankedLeaderboard: List<Pair<Int, LeaderboardEntity>>,
     modifier: Modifier = Modifier
 ) {
-    val distributions = remember(allRankedLeaderboard, activePrizePools) {
-        PrizeCalculator.computeTierDistributions(allRankedLeaderboard, activePrizePools)
+    val tiers = remember(activePrizePools) {
+        if (!activePrizePools.hasAnyPositivePrize()) {
+            emptyList()
+        } else {
+            activePrizePools.effectivePercentageWeights()
+                .mapIndexedNotNull { idx, weight ->
+                    if (weight > 0.0) AdminBasePrizeTier(rank = idx + 1, percent = weight) else null
+                }
+        }
     }
-    if (!activePrizePools.hasAnyPositivePrize() || distributions.isEmpty()) return
+    if (tiers.isEmpty()) return
 
     val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
     val bannerBrush = if (isDark) {
@@ -80,9 +97,9 @@ fun StandingsLivePrizeSharesBanner(
     Card(
         modifier = modifier
             .fillMaxWidth()
-            .testTag("standings_live_prize_labels_card"),
+            .testTag("standings_prize_shares_card"),
         shape = RoundedCornerShape(18.dp),
-        border = BorderStroke(1.dp, TierGold.copy(alpha = 0.35f)),
+        border = BorderStroke(1.dp, TierGold.copy(alpha = 0.4f)),
         elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
     ) {
         Column(
@@ -111,14 +128,14 @@ fun StandingsLivePrizeSharesBanner(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.EmojiEvents,
-                                contentDescription = stringResource(R.string.prize_shares_live_banner_title),
+                                contentDescription = stringResource(R.string.prize_shares_banner_title),
                                 tint = Color(0xFFFDE68A),
                                 modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                     Text(
-                        text = stringResource(R.string.prize_shares_live_banner_title),
+                        text = stringResource(R.string.prize_shares_banner_title),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.6.sp,
@@ -132,7 +149,7 @@ fun StandingsLivePrizeSharesBanner(
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.prize_shares_rule_badge),
+                        text = stringResource(R.string.prize_shares_pool_badge),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFFDE68A),
@@ -143,40 +160,37 @@ fun StandingsLivePrizeSharesBanner(
                 }
             }
 
-            // Proportional visual split bar (live active tiers)
-            val barTiers = distributions.filter { !it.isAbsorbed && it.combinedPercent > 0.0 }
-            val barSum = barTiers.sumOf { it.combinedPercent }.coerceAtLeast(1.0)
-            if (barTiers.isNotEmpty()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(7.dp)
-                        .clip(RoundedCornerShape(999.dp))
-                        .background(Color.White.copy(alpha = 0.14f)),
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    barTiers.forEach { dist ->
-                        val weight = (dist.combinedPercent / barSum).toFloat().coerceAtLeast(0.05f)
-                        Box(
-                            modifier = Modifier
-                                .weight(weight)
-                                .fillMaxHeight()
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(tierAccentColor(dist.tierRank))
-                        )
-                    }
+            // Proportional visual bar for Admin's 1st–5th shares
+            val barSum = tiers.sumOf { it.percent }.coerceAtLeast(1.0)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(7.dp)
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(Color.White.copy(alpha = 0.14f)),
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                tiers.forEach { tier ->
+                    val weight = (tier.percent / barSum).toFloat().coerceAtLeast(0.05f)
+                    Box(
+                        modifier = Modifier
+                            .weight(weight)
+                            .fillMaxHeight()
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(tierAccentColor(tier.rank))
+                    )
                 }
             }
 
-            // Live Prize Share Labels (1st .. 5th)
+            // Admin Base Prize Share Labels (1st .. 5th)
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                distributions.forEach { dist ->
-                    LivePrizeTierLabelPill(
-                        distribution = dist,
+                tiers.forEach { tier ->
+                    AdminBasePrizeTierPill(
+                        tier = tier,
                         pctHighlight = pctHighlight
                     )
                 }
@@ -186,55 +200,19 @@ fun StandingsLivePrizeSharesBanner(
 }
 
 @Composable
-private fun LivePrizeTierLabelPill(
-    distribution: PrizeTierDistribution,
+private fun AdminBasePrizeTierPill(
+    tier: AdminBasePrizeTier,
     pctHighlight: Color
 ) {
-    val accent = tierAccentColor(distribution.tierRank)
-    val badgeFg = tierBadgeForeground(distribution.tierRank)
-    val ordinal = PrizeCalculator.ordinalRankLabel(distribution.tierRank)
-
-    if (distribution.isAbsorbed) {
-        Surface(
-            color = Color.White.copy(alpha = 0.08f),
-            shape = RoundedCornerShape(12.dp),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.16f)),
-            modifier = Modifier.testTag("standings_prize_tier_absorbed_${distribution.tierRank}")
-        ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
-            ) {
-                Text(
-                    text = ordinal,
-                    fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = Color.White.copy(alpha = 0.65f),
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = stringResource(
-                        R.string.prize_shares_absorbed_short,
-                        distribution.absorbedIntoRank ?: 1
-                    ),
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = Color.White.copy(alpha = 0.72f),
-                    maxLines = 1,
-                    softWrap = false
-                )
-            }
-        }
-        return
-    }
+    val accent = tierAccentColor(tier.rank)
+    val badgeFg = tierBadgeForeground(tier.rank)
+    val ordinal = PrizeCalculator.ordinalRankLabel(tier.rank)
 
     Surface(
         color = Color.White.copy(alpha = 0.13f),
         shape = RoundedCornerShape(12.dp),
         border = BorderStroke(1.dp, accent.copy(alpha = 0.75f)),
-        modifier = Modifier.testTag("standings_prize_tier_card_${distribution.tierRank}")
+        modifier = Modifier.testTag("standings_prize_tier_card_${tier.rank}")
     ) {
         Row(
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
@@ -257,28 +235,15 @@ private fun LivePrizeTierLabelPill(
                     )
                 }
             }
-            Column {
-                Text(
-                    text = PrizeCalculator.formatPercent(distribution.effectivePerPlayerPercent),
-                    fontSize = 13.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = pctHighlight,
-                    maxLines = 1,
-                    softWrap = false,
-                    modifier = Modifier.testTag("standings_prize_tier_pct_${distribution.tierRank}")
-                )
-                if (distribution.isTied) {
-                    Text(
-                        text = stringResource(R.string.prize_shares_tied_each, distribution.tiedCount),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = Color(0xFFFDE68A),
-                        maxLines = 1,
-                        softWrap = false,
-                        modifier = Modifier.testTag("standings_prize_tier_tie_note_${distribution.tierRank}")
-                    )
-                }
-            }
+            Text(
+                text = formatBaseTierPercent(tier.percent),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.ExtraBold,
+                color = pctHighlight,
+                maxLines = 1,
+                softWrap = false,
+                modifier = Modifier.testTag("standings_prize_tier_pct_${tier.rank}")
+            )
         }
     }
 }

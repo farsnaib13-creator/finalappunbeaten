@@ -1,3 +1,13 @@
 <resources>
     <string name="app_name">Unbeaten admin</string>
+    <string name="match_breakdown_header">MATCH-BY-MATCH BREAKDOWN</string>
+    <string name="match_breakdown_exact_badge">+3 (Exact!)</string>
+    <string name="match_breakdown_margin_badge">+2 (Margin)</string>
+    <string name="match_breakdown_winner_badge">+1 (Winner)</string>
+    <string name="match_breakdown_draw_badge">+1 (Draw)</string>
+    <string name="match_breakdown_miss_badge">0 pts</string>
+    <string name="match_breakdown_canceled_badge">Canceled</string>
+    <string name="match_breakdown_pending_badge">Pending</string>
+    <string name="match_breakdown_actual_pick">Actual: %1$s | Pick: %2$s</string>
+    <string name="match_breakdown_draw_suffix">(Draw)</string>
 </resources>
