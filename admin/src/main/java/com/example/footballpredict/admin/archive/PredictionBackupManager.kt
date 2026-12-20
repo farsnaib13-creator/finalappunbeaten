@@ -197,6 +197,7 @@ object PredictionBackupManager {
                     put("fourth", AdminSettings.fourthPrize.value)
                     put("fifth", AdminSettings.fifthPrize.value)
                 })
+                put("prizeMode", AdminSettings.prizeMode.value)
                 put("entryFee", AdminSettings.entryFee.value)
                 put("fixtures", fixturesArr)
                 put("predictions", predsArr)
@@ -593,18 +594,30 @@ object PredictionBackupManager {
     ): RestoreBackupResult = withContext(Dispatchers.IO) {
         try {
             val type = json.optString("type", "")
-            val isLegacyPredictionsFile = type.isBlank() && json.has("predictions")
+            val isLegacyPredictionsFile = type.isBlank() && (json.has("predictions") || json.has("allPredictions"))
             val isSupported = type == BACKUP_TYPE ||
                 type == "FP_ALL_PICKS_EXPORT" ||
                 type == "FP_STANDINGS_RESULTS_EXPORT" ||
                 type == "FP_GAMEWEEK_ARCHIVE" ||
+                type == "FP_MASTER_ACCESS_REPORT" ||
+                type == "FP_GAMEWEEK_SYNC" ||
+                type == "FP_GAMEWEEK_RESULTS" ||
+                type == "FP_PEER_STANDINGS_SHARE" ||
                 isLegacyPredictionsFile
             if (!isSupported) {
                 return@withContext RestoreBackupResult(false, "File is not a valid Admin prediction backup, archive, or export file.")
             }
 
-            if (json.has(PayloadSigner.SIGNATURE_FIELD) && !PayloadSigner.verifyAdminPayload(json)) {
-                return@withContext RestoreBackupResult(false, "Backup signature verification failed (file may be tampered).")
+            if (json.has(PayloadSigner.SIGNATURE_FIELD)) {
+                val fromAdmin = json.optBoolean("fromAdmin", type != "FP_PEER_STANDINGS_SHARE")
+                val sigOk = if (fromAdmin) {
+                    PayloadSigner.verifyAdminPayload(json)
+                } else {
+                    PayloadSigner.verifyUserPayload(json)
+                }
+                if (!sigOk) {
+                    return@withContext RestoreBackupResult(false, "Backup signature verification failed (file may be tampered).")
+                }
             }
 
             val allPredsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
@@ -613,21 +626,28 @@ object PredictionBackupManager {
             }
 
             val currentSelectedMw = AdminSettings.selectedMatchweek.value
-            val backupMw = if (json.has("matchweek")) {
-                json.optInt("matchweek", currentSelectedMw).coerceAtLeast(1)
-            } else {
-                val hasCurrent = (0 until allPredsArr.length()).any {
-                    allPredsArr.optJSONObject(it)?.optInt("matchweek", -1) == currentSelectedMw
+            val backupMw = when {
+                json.has("matchweek") -> json.optInt("matchweek", currentSelectedMw).coerceAtLeast(1)
+                json.has("mw") -> json.optInt("mw", currentSelectedMw).coerceAtLeast(1)
+                else -> {
+                    val hasCurrent = (0 until allPredsArr.length()).any {
+                        val item = allPredsArr.optJSONObject(it)
+                        val itemMw = item?.optInt("matchweek", item.optInt("mw", -1)) ?: -1
+                        itemMw == currentSelectedMw
+                    }
+                    if (hasCurrent) currentSelectedMw
+                    else {
+                        val firstItem = allPredsArr.optJSONObject(0)
+                        (firstItem?.optInt("matchweek", firstItem.optInt("mw", currentSelectedMw)) ?: currentSelectedMw).coerceAtLeast(1)
+                    }
                 }
-                if (hasCurrent) currentSelectedMw
-                else (allPredsArr.optJSONObject(0)?.optInt("matchweek", currentSelectedMw) ?: currentSelectedMw).coerceAtLeast(1)
             }
             val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
-            val predsArr = if (isLegacyPredictionsFile) {
+            val predsArr = if (isLegacyPredictionsFile || type == "FP_MASTER_ACCESS_REPORT") {
                 JSONArray().apply {
                     for (i in 0 until allPredsArr.length()) {
                         val obj = allPredsArr.optJSONObject(i) ?: continue
-                        if (obj.optInt("matchweek", backupMw) == backupMw) put(obj)
+                        if (obj.optInt("matchweek", obj.optInt("mw", backupMw)) == backupMw) put(obj)
                     }
                 }
             } else {
@@ -708,8 +728,11 @@ object PredictionBackupManager {
                 val submittedAt = pObj.optLong("submittedAtTimestamp", System.currentTimeMillis())
 
                 val rawPredsArr: JSONArray = when {
-                    pObj.has("predictionsJson") -> runCatching { JSONArray(pObj.getString("predictionsJson")) }.getOrElse { JSONArray() }
-                    pObj.has("predictions") -> pObj.optJSONArray("predictions") ?: JSONArray()
+                    pObj.has("predictionsJson") -> pObj.optJSONArray("predictionsJson")
+                        ?: runCatching { JSONArray(pObj.optString("predictionsJson", "[]")) }.getOrElse { JSONArray() }
+                    pObj.has("predictions") -> pObj.optJSONArray("predictions")
+                        ?: runCatching { JSONArray(pObj.optString("predictions", "[]")) }.getOrElse { JSONArray() }
+                    pObj.has("p") -> pObj.optJSONArray("p") ?: JSONArray()
                     else -> JSONArray()
                 }
 
@@ -774,15 +797,36 @@ object PredictionBackupManager {
                 }
             }
 
-            // Restore prizes if present
-            json.optJSONObject("prizes")?.let { pr ->
-                val p1 = pr.optString("first", "")
-                val p2 = pr.optString("second", "")
-                val p3 = pr.optString("third", "")
-                val p4 = pr.optString("fourth", "")
-                val p5 = pr.optString("fifth", "")
+            // Restore prizes & prize mode if present (supports legacy Nakfa backups and newer Percent exports)
+            val savedPrizeMode = json.optString("prizeMode", "NAKFA").ifBlank { "NAKFA" }
+            val prizesObj = json.optJSONObject("prizes")
+            val prizePercentObj = json.optJSONObject("prizePercent")
+            if (prizesObj != null) {
+                val p1 = prizesObj.optString("first", "")
+                val p2 = prizesObj.optString("second", "")
+                val p3 = prizesObj.optString("third", "")
+                val p4 = prizesObj.optString("fourth", "")
+                val p5 = prizesObj.optString("fifth", "")
                 if (listOf(p1, p2, p3, p4, p5).any { it.isNotBlank() }) {
-                    AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw)
+                    AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw, mode = savedPrizeMode)
+                }
+            } else if (prizePercentObj != null) {
+                fun pctStr(key: String): String {
+                    val v = prizePercentObj.optDouble(key, 0.0)
+                    if (!v.isFinite() || v <= 0.0) return ""
+                    return if (kotlin.math.abs(v - kotlin.math.round(v)) < 0.005) {
+                        kotlin.math.round(v).toInt().toString()
+                    } else {
+                        String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
+                    }
+                }
+                val p1 = pctStr("first")
+                val p2 = pctStr("second")
+                val p3 = pctStr("third")
+                val p4 = pctStr("fourth")
+                val p5 = pctStr("fifth")
+                if (listOf(p1, p2, p3, p4, p5).any { it.isNotBlank() }) {
+                    AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw, mode = "PERCENT")
                 }
             }
 

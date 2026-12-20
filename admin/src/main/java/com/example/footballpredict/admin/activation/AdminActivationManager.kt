@@ -58,7 +58,12 @@ class AdminActivationManager(private val context: Context) {
 
     fun getDeviceDisplayName(): String {
         val sysName = runCatching {
-            Settings.Global.getString(context.contentResolver, Settings.Global.DEVICE_NAME)
+            val key = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.N_MR1) {
+                Settings.Global.DEVICE_NAME
+            } else {
+                "device_name"
+            }
+            Settings.Global.getString(context.contentResolver, key)
         }.getOrNull()?.trim()
         val manufacturer = android.os.Build.MANUFACTURER?.trim().orEmpty()
         val model = android.os.Build.MODEL?.trim().orEmpty()

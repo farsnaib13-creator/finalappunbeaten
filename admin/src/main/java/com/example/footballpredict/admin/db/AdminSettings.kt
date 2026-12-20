@@ -34,6 +34,14 @@ object AdminSettings {
     private val KEY_FIXTURES_POSTED = booleanPreferencesKey("is_fixtures_posted")
     private val KEY_STANDINGS_CALCULATED = booleanPreferencesKey("is_standings_calculated")
     private val KEY_STANDINGS_PDF_SAVED = booleanPreferencesKey("is_standings_pdf_saved")
+    // Legacy top-level keys from older Admin builds (read-only migration fallback)
+    private val KEY_LEGACY_FIRST_PRIZE = stringPreferencesKey("first_prize")
+    private val KEY_LEGACY_SECOND_PRIZE = stringPreferencesKey("second_prize")
+    private val KEY_LEGACY_THIRD_PRIZE = stringPreferencesKey("third_prize")
+    private val KEY_LEGACY_FOURTH_PRIZE = stringPreferencesKey("fourth_prize")
+    private val KEY_LEGACY_FIFTH_PRIZE = stringPreferencesKey("fifth_prize")
+    private val KEY_LEGACY_PRIZE_MODE = stringPreferencesKey("prize_mode")
+    private val KEY_LEGACY_ENTRY_FEE = stringPreferencesKey("entry_fee")
 
     private data class MatchweekState(
         val batchId: String,
@@ -166,25 +174,27 @@ object AdminSettings {
             val keys = root.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                val mw = k.toIntOrNull() ?: continue
-                val obj = root.optJSONObject(k) ?: continue
-                val lockedAtVal = obj.optLong("lockedAt", 0L).takeIf { it > 0L }
-                mwStates[mw] = MatchweekState(
-                    batchId = obj.optString("batchId", "mw_${mw}_init").ifBlank { "mw_${mw}_init" },
-                    isLocked = obj.optBoolean("isLocked", false),
-                    lockedAt = lockedAtVal,
-                    isAllPicksShared = obj.optBoolean("isAllPicksShared", false),
-                    isFixturesPosted = obj.optBoolean("isFixturesPosted", false),
-                    isStandingsCalculated = obj.optBoolean("isStandingsCalculated", false),
-                    isStandingsPdfSaved = obj.optBoolean("isStandingsPdfSaved", false),
-                    firstPrize = obj.optString("firstPrize", ""),
-                    secondPrize = obj.optString("secondPrize", ""),
-                    thirdPrize = obj.optString("thirdPrize", ""),
-                    fourthPrize = obj.optString("fourthPrize", ""),
-                    fifthPrize = obj.optString("fifthPrize", ""),
-                    prizeMode = obj.optString("prizeMode", "NAKFA").ifBlank { "NAKFA" },
-                    entryFee = obj.optString("entryFee", "")
-                )
+                runCatching {
+                    val mw = k.toIntOrNull() ?: return@runCatching
+                    val obj = root.optJSONObject(k) ?: return@runCatching
+                    val lockedAtVal = obj.optLong("lockedAt", 0L).takeIf { it > 0L }
+                    mwStates[mw] = MatchweekState(
+                        batchId = obj.optString("batchId", "mw_${mw}_init").ifBlank { "mw_${mw}_init" },
+                        isLocked = obj.optBoolean("isLocked", false),
+                        lockedAt = lockedAtVal,
+                        isAllPicksShared = obj.optBoolean("isAllPicksShared", false),
+                        isFixturesPosted = obj.optBoolean("isFixturesPosted", false),
+                        isStandingsCalculated = obj.optBoolean("isStandingsCalculated", false),
+                        isStandingsPdfSaved = obj.optBoolean("isStandingsPdfSaved", false),
+                        firstPrize = obj.optString("firstPrize", ""),
+                        secondPrize = obj.optString("secondPrize", ""),
+                        thirdPrize = obj.optString("thirdPrize", ""),
+                        fourthPrize = obj.optString("fourthPrize", ""),
+                        fifthPrize = obj.optString("fifthPrize", ""),
+                        prizeMode = obj.optString("prizeMode", "NAKFA").ifBlank { "NAKFA" },
+                        entryFee = obj.optString("entryFee", "")
+                    )
+                }
             }
         }
     }
@@ -212,7 +222,14 @@ object AdminSettings {
                         isAllPicksShared = prefs[KEY_ALL_PICKS_SHARED] ?: false,
                         isFixturesPosted = prefs[KEY_FIXTURES_POSTED] ?: false,
                         isStandingsCalculated = prefs[KEY_STANDINGS_CALCULATED] ?: false,
-                        isStandingsPdfSaved = prefs[KEY_STANDINGS_PDF_SAVED] ?: false
+                        isStandingsPdfSaved = prefs[KEY_STANDINGS_PDF_SAVED] ?: false,
+                        firstPrize = prefs[KEY_LEGACY_FIRST_PRIZE].orEmpty(),
+                        secondPrize = prefs[KEY_LEGACY_SECOND_PRIZE].orEmpty(),
+                        thirdPrize = prefs[KEY_LEGACY_THIRD_PRIZE].orEmpty(),
+                        fourthPrize = prefs[KEY_LEGACY_FOURTH_PRIZE].orEmpty(),
+                        fifthPrize = prefs[KEY_LEGACY_FIFTH_PRIZE].orEmpty(),
+                        prizeMode = prefs[KEY_LEGACY_PRIZE_MODE]?.takeIf { it.isNotBlank() } ?: "NAKFA",
+                        entryFee = prefs[KEY_LEGACY_ENTRY_FEE].orEmpty()
                     )
                 }
                 applyStateFlowsForMw(activeMw)

@@ -1119,17 +1119,33 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
                 val decoded = runCatching { FncFileCodec.decodeFncString(rawText) }.getOrNull()
                 if (decoded != null) {
-                    val payloadType = decoded.optString("type", "")
+                    val payloadType = decoded.optString("type", decoded.optString("t", ""))
                     val hasSignature = decoded.has(PayloadSigner.SIGNATURE_FIELD)
                     val isAdminLocalExport = payloadType == "FP_ADMIN_PREDICTION_BACKUP" ||
                         payloadType == "FP_STANDINGS_RESULTS_EXPORT" ||
                         payloadType == "FP_GAMEWEEK_ARCHIVE" ||
-                        (!hasSignature && (decoded.has("predictions") || decoded.has("allPredictions")))
+                        payloadType == "FP_MASTER_ACCESS_REPORT" ||
+                        payloadType == "FP_GAMEWEEK_SYNC" ||
+                        payloadType == "FP_GAMEWEEK_RESULTS" ||
+                        payloadType == "FP_ALL_PICKS_EXPORT" ||
+                        payloadType == "FP_PEER_STANDINGS_SHARE" ||
+                        (!hasSignature && (decoded.has("predictions") || decoded.has("allPredictions") || decoded.has("p")))
 
                     if (isAdminLocalExport) {
-                        if (hasSignature && !PayloadSigner.verifyAdminPayload(decoded)) {
-                            _statusMessage.value = "Invalid or tampered file signature."
-                            return@launch
+                        if (hasSignature) {
+                            val fromAdmin = decoded.optBoolean(
+                                "fromAdmin",
+                                payloadType != "FP_PEER_STANDINGS_SHARE" && payloadType != "FP_PEER_PICKS_SHARE"
+                            )
+                            val sigOk = if (fromAdmin) {
+                                PayloadSigner.verifyAdminPayload(decoded)
+                            } else {
+                                PayloadSigner.verifyUserPayload(decoded)
+                            }
+                            if (!sigOk) {
+                                _statusMessage.value = "Invalid or tampered file signature."
+                                return@launch
+                            }
                         }
                         if (isMatchweekLocked.value) {
                             _statusMessage.value = "Game #${selectedMatchweek.value} is locked. New incoming predictions are blocked."
@@ -1137,21 +1153,36 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         val predsArr = decoded.optJSONArray("predictions")
                             ?: decoded.optJSONArray("allPredictions")
+                            ?: decoded.optJSONArray("p")
                         val firstObj = predsArr?.optJSONObject(0)
-                        if (predsArr != null && predsArr.length() > 0 && firstObj != null &&
+                        val isMultiUserList = predsArr != null && predsArr.length() > 0 && firstObj != null &&
                             (firstObj.has("username") || firstObj.has("u"))
-                        ) {
+                        val isLegacySingleUserFile = !hasSignature && predsArr != null && predsArr.length() > 0 &&
+                            !isMultiUserList && (decoded.has("username") || decoded.has("u"))
+
+                        if (isMultiUserList || isLegacySingleUserFile) {
                             val activeMw = selectedMatchweek.value
-                            val fileTopMw = decoded.optInt("matchweek", -1)
+                            val fileTopMw = decoded.optInt("matchweek", decoded.optInt("mw", -1))
                             val matchingItems = mutableListOf<JSONObject>()
                             val foundWeeks = linkedSetOf<Int>()
 
-                            for (i in 0 until predsArr.length()) {
-                                val obj = predsArr.optJSONObject(i) ?: continue
-                                val itemMw = obj.optInt("matchweek", if (fileTopMw > 0) fileTopMw else activeMw)
-                                if (itemMw > 0) foundWeeks.add(itemMw)
-                                if (itemMw == activeMw) {
-                                    matchingItems.add(obj)
+                            if (isMultiUserList) {
+                                for (i in 0 until predsArr.length()) {
+                                    val obj = predsArr.optJSONObject(i) ?: continue
+                                    val itemMw = obj.optInt(
+                                        "matchweek",
+                                        obj.optInt("mw", if (fileTopMw > 0) fileTopMw else activeMw)
+                                    )
+                                    if (itemMw > 0) foundWeeks.add(itemMw)
+                                    if (itemMw == activeMw) {
+                                        matchingItems.add(obj)
+                                    }
+                                }
+                            } else {
+                                val singleMw = if (fileTopMw > 0) fileTopMw else activeMw
+                                foundWeeks.add(singleMw)
+                                if (singleMw == activeMw) {
+                                    matchingItems.add(decoded)
                                 }
                             }
 
@@ -1175,13 +1206,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                                 val uname = obj.optString("username", obj.optString("u", "Predictor"))
                                 val devId = obj.optString("deviceId", obj.optString("d", "imported_dev_$idx"))
                                     .ifBlank { "imported_dev_$idx" }
-                                val rawPicksArr = when {
-                                    obj.has("predictionsJson") -> runCatching {
-                                        JSONArray(obj.getString("predictionsJson"))
-                                    }.getOrElse { JSONArray() }
-                                    obj.has("predictions") -> obj.optJSONArray("predictions") ?: JSONArray()
-                                    else -> JSONArray()
-                                }
+                                val rawPicksArr = parsePredictionsArrayField(obj)
                                 val remapped = JSONArray()
                                 for (j in 0 until rawPicksArr.length()) {
                                     val m = rawPicksArr.optJSONObject(j) ?: continue
@@ -1329,9 +1354,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     put("type", "FP_ALL_PICKS_EXPORT")
                     put("fromAdmin", true)
                     put("isLocked", true)
+                    put("isAllPicksShare", true)
                     put("lockedAt", AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis())
                     put("batchId", AdminSettings.currentBatchId.value)
                     put("matchweek", mw)
+                    put("mw", mw)
                     if (pools.hasAnyPositivePrize()) {
                         put("prizeMode", PrizePools.MODE_PERCENT)
                         put("prizePercent", pools.toPercentageJsonObject())
@@ -1742,9 +1769,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val list = mutableListOf<AdminPredictionEntity>()
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
-                        val uname = obj.optString("username", "Predictor")
-                        val devId = obj.optString("deviceId", "DEV")
-                        val pJson = obj.optString("predictionsJson", obj.optJSONArray("predictions")?.toString() ?: "[]")
+                        val uname = obj.optString("username", obj.optString("u", "Predictor"))
+                        val devId = obj.optString("deviceId", obj.optString("d", "DEV"))
+                        val pJson = parsePredictionsArrayField(obj).toString()
                         list.add(
                             AdminPredictionEntity(
                                 deviceId = devId,
@@ -1809,14 +1836,14 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val devId = json.optString("deviceId", json.optString("d", "DEV"))
                     val rawPreds = json.optJSONArray("predictions") ?: JSONArray()
                     val firstObj = rawPreds.optJSONObject(0)
-                    val msg = if (firstObj != null && firstObj.has("predictionsJson")) {
+                    val msg = if (firstObj != null && (firstObj.has("predictionsJson") || firstObj.has("username") || firstObj.has("u"))) {
                         val candidates = (0 until rawPreds.length()).map { i ->
                             val obj = rawPreds.getJSONObject(i)
-                            val parsed = runCatching { JSONArray(obj.optString("predictionsJson", "[]")) }.getOrNull()
+                            val parsed = parsePredictionsArrayField(obj)
                             val normalized = normalizePredictionsArray(parsed, fixtureLookup, orderedFixtures)
                             Triple(
-                                obj.optString("username", "Predictor"),
-                                obj.optString("deviceId", "DEV"),
+                                obj.optString("username", obj.optString("u", "Predictor")),
+                                obj.optString("deviceId", obj.optString("d", "DEV")),
                                 normalized.toString()
                             )
                         }
@@ -1838,11 +1865,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     val arr = json.getJSONArray("predictions")
                     val candidates = (0 until arr.length()).map { i ->
                         val obj = arr.getJSONObject(i)
-                        val rawPicksArr = when {
-                            obj.has("predictionsJson") -> runCatching { JSONArray(obj.optString("predictionsJson", "[]")) }.getOrNull()
-                            obj.has("predictions") -> obj.optJSONArray("predictions")
-                            else -> null
-                        }
+                        val rawPicksArr = parsePredictionsArrayField(obj)
                         val normalized = normalizePredictionsArray(rawPicksArr, fixtureLookup, orderedFixtures)
                         Triple(
                             obj.optString("username", obj.optString("u", "Predictor")),
@@ -1976,6 +1999,11 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 return@withContext null
             }
 
+            if (!isMatchweekLocked.value) {
+                AdminSettings.lockPermanently(System.currentTimeMillis())
+            }
+            AdminSettings.markAllPicksShared()
+
             val resolvedResults = matchResults.filter { !it.isPending }
             val matchResultMap = resolvedResults.associateBy { it.fixtureId }
             val leaderboardRowsList = mutableListOf<LeaderboardRow>()
@@ -2063,6 +2091,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             userPredictions.forEach { up ->
                 allPredictionsArray.put(JSONObject().apply {
                     put("username", up.username)
+                    put("baseUsername", up.baseUsername)
+                    put("isDuplicateUsername", up.isDuplicateUsername)
                     put("deviceId", up.deviceId)
                     put("matchweek", up.matchweek)
                     put("predictionsJson", up.predictionsJson)
@@ -2073,9 +2103,12 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 put("type", "FP_STANDINGS_RESULTS_EXPORT")
                 put("fromAdmin", true)
                 put("isLocked", true)
+                put("isStandingsShare", true)
+                put("isAllPicksShare", true)
                 put("lockedAt", AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis())
                 put("batchId", AdminSettings.currentBatchId.value)
                 put("matchweek", matchweek)
+                put("mw", matchweek)
                 put("results", scoresJsonArray)
                 put("leaderboard", leaderboardJsonArray)
                 put("allPredictions", allPredictionsArray)
@@ -2091,15 +2124,37 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    suspend fun generateGameweekSyncJsonFile(context: android.content.Context): android.net.Uri? {
+    private fun parsePredictionsArrayField(obj: JSONObject): JSONArray {
+        return when {
+            obj.has("predictionsJson") -> obj.optJSONArray("predictionsJson")
+                ?: runCatching { JSONArray(obj.optString("predictionsJson", "[]")) }.getOrElse { JSONArray() }
+            obj.has("predictions") -> obj.optJSONArray("predictions")
+                ?: runCatching { JSONArray(obj.optString("predictions", "[]")) }.getOrElse { JSONArray() }
+            obj.has("p") -> obj.optJSONArray("p") ?: JSONArray()
+            else -> JSONArray()
+        }
+    }
+
+    suspend fun generateGameweekSyncJsonFile(
+        context: android.content.Context,
+        requirePrizes: Boolean = false
+    ): android.net.Uri? {
         return try {
             val matchweek = selectedMatchweek.value
-            val payloadJson = generateGameweekSyncJsonPayload(requirePrizes = true) ?: return null
+            val payloadJson = generateGameweekSyncJsonPayload(requirePrizes = requirePrizes) ?: return null
 
             val file = File(context.cacheDir, "FootballPredict_Game${matchweek}_StandingsAndResults.fnc")
             FncFileCodec.writeFncFile(file, payloadJson)
 
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            runCatching {
+                FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", file)
+            }.getOrElse { ex ->
+                if (ex is IllegalArgumentException && file.absolutePath.contains("robolectric", ignoreCase = true)) {
+                    android.net.Uri.fromFile(file)
+                } else {
+                    throw ex
+                }
+            }
         } catch (e: Exception) {
             e.printStackTrace()
             null

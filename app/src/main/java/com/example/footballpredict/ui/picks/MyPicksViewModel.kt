@@ -10,8 +10,10 @@ import androidx.lifecycle.viewModelScope
 import com.example.footballpredict.data.activation.ActivationManager
 import com.example.footballpredict.data.db.FixtureWithTeams
 import com.example.footballpredict.data.db.FootballDatabase
+import com.example.footballpredict.data.db.LeaderboardEntity
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
 import com.example.footballpredict.data.scoring.PrizePools
+import com.example.footballpredict.data.scoring.ScoringCalculator
 import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
@@ -633,13 +635,20 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             ?.let { it.has("predictionsJson") || it.has("username") } == true
         val isAdminAllPicks = fromAdmin && (
             payloadType == "FP_ALL_PICKS_EXPORT" ||
+                payloadType == "FP_STANDINGS_RESULTS_EXPORT" ||
+                payloadType == "FP_GAMEWEEK_RESULTS" ||
+                payloadType == "FP_GAMEWEEK_SYNC" ||
+                json.optBoolean("isLocked", false) ||
                 json.has("allPredictions") ||
+                json.has("leaderboard") ||
+                json.has("results") ||
                 hasMultiUserPredictionsArray
             )
         val isPeerAdminLockRelay = !fromAdmin &&
-            payloadType == "FP_ALL_PICKS_EXPORT" &&
-            json.optBoolean("isLocked", false) &&
-            json.optBoolean("isAllPicksShare", false)
+            json.optBoolean("isLocked", false) && (
+            (payloadType == "FP_ALL_PICKS_EXPORT" && json.optBoolean("isAllPicksShare", false)) ||
+                (payloadType == "FP_PEER_STANDINGS_SHARE" && json.optBoolean("isStandingsShare", false))
+            )
         val shouldLockAll = isAdminAllPicks || isPeerAdminLockRelay
 
         val sigValid = if (fromAdmin) {
@@ -741,18 +750,20 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             dao.deleteLeaderboardForMatchweek(mw)
                         }
                         dao.insertParticipantPredictions(allCombined)
+                        applyStandingsResultsAndLeaderboardIfPresent(json, mw)
                         dao.markAllMatchweekPredictionsShared(mw)
                         dao.clearAllDraftPredictions()
                         AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
                         AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
                         _scanMessage.value = if (fromAdmin) {
-                            "All participant picks successfully imported (${allCombined.size} picks) & locked by Admin!"
+                            "Game #$mw Standings & All-Picks imported (${allCombined.size} picks) & locked by Admin!"
                         } else {
-                            "All participant picks imported (${allCombined.size} picks) & locked for Game #$mw!"
+                            "Game #$mw Standings & All-Picks imported (${allCombined.size} picks) & locked!"
                         }
                     } else {
                         allCombined.forEach { dao.deleteParticipantPredictionForUser(it.matchweek, it.username) }
                         dao.insertParticipantPredictions(allCombined)
+                        applyStandingsResultsAndLeaderboardIfPresent(json, mw)
                         if (!AppSettings.isAdminLocked.value && mw != AppSettings.activeMatchweek.value) {
                             AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
                         }
@@ -876,9 +887,95 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                     _scanMessage.value = "Invalid prediction payload structure."
                 }
             }
+            json.has("results") ||
+                json.has("leaderboard") ||
+                payloadType == "FP_STANDINGS_RESULTS_EXPORT" ||
+                payloadType == "FP_PEER_STANDINGS_SHARE" ||
+                payloadType == "FP_GAMEWEEK_RESULTS" ||
+                payloadType == "FP_GAMEWEEK_SYNC" -> {
+                applyStandingsResultsAndLeaderboardIfPresent(json, mw)
+                if (shouldLockAll) {
+                    dao.markAllMatchweekPredictionsShared(mw)
+                    dao.clearAllDraftPredictions()
+                    AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
+                    AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
+                    _scanMessage.value = if (fromAdmin) {
+                        "Game #$mw Standings & Results imported! Predictions locked by Admin."
+                    } else {
+                        "Game #$mw Standings & Results imported! Predictions are now locked."
+                    }
+                } else {
+                    if (!AppSettings.isAdminLocked.value && mw != AppSettings.activeMatchweek.value) {
+                        AppSettings.setActiveMatchweek(mw, batchId.ifBlank { AppSettings.currentBatchId.value })
+                    }
+                    _scanMessage.value = "Peer Standings & Results imported for Game #$mw."
+                }
+                _scanProgressText.value = _scanMessage.value
+                _scanComplete.value = true
+            }
             else -> {
                 _scanMessage.value = "Unrecognized prediction payload."
             }
+        }
+    }
+
+    private suspend fun applyStandingsResultsAndLeaderboardIfPresent(json: JSONObject, matchweek: Int) {
+        if (json.has("results")) {
+            val resultsArray = json.getJSONArray("results")
+            val resultMap = mutableMapOf<Int, Triple<Int, Int, Boolean>>()
+            for (i in 0 until resultsArray.length()) {
+                val resObj = resultsArray.getJSONObject(i)
+                val fixtureId = resObj.getInt("fixtureId")
+                val homeScore = resObj.optInt("homeScore", 0)
+                val awayScore = resObj.optInt("awayScore", 0)
+                val isCanceled = resObj.optBoolean("isCanceled", false)
+                resultMap[fixtureId] = Triple(homeScore, awayScore, isCanceled)
+                if (isCanceled) {
+                    dao.updateFixtureResult(fixtureId, null, null, isFinished = true, isCanceled = true)
+                    dao.updatePredictionPoints(fixtureId, 0)
+                } else {
+                    dao.updateFixtureResult(fixtureId, homeScore, awayScore, isFinished = true, isCanceled = false)
+                }
+            }
+            val userFixtures = dao.getFixturesForMatchweek(matchweek).first()
+            userFixtures.forEach { f ->
+                if (f.predictedHomeScore != null && f.predictedAwayScore != null) {
+                    val actual = resultMap[f.fixtureId]
+                    if (actual != null) {
+                        val pts = ScoringCalculator.calculatePoints(
+                            predHome = f.predictedHomeScore,
+                            predAway = f.predictedAwayScore,
+                            actualHome = actual.first,
+                            actualAway = actual.second,
+                            isCanceled = actual.third
+                        )
+                        dao.updatePredictionPoints(f.fixtureId, pts)
+                    }
+                }
+            }
+        }
+
+        if (json.has("leaderboard")) {
+            val leaderboardArray = json.getJSONArray("leaderboard")
+            val leaderboardEntries = mutableListOf<LeaderboardEntity>()
+            for (i in 0 until leaderboardArray.length()) {
+                val lObj = leaderboardArray.getJSONObject(i)
+                leaderboardEntries.add(
+                    LeaderboardEntity(
+                        matchweek = matchweek,
+                        username = lObj.getString("username"),
+                        deviceId = lObj.getString("deviceId"),
+                        points = lObj.getInt("points"),
+                        exactScores = lObj.optInt("exact", 0),
+                        marginScores = lObj.optInt("margin", 0),
+                        outcomeScores = lObj.optInt("outcome", 0),
+                        prizeText = lObj.optString("prize", ""),
+                        prizeAmount = lObj.optInt("prizeAmount", 0)
+                    )
+                )
+            }
+            dao.deleteLeaderboardForMatchweek(matchweek)
+            dao.insertLeaderboardEntries(leaderboardEntries)
         }
     }
 

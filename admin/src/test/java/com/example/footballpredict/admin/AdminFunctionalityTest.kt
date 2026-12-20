@@ -1344,8 +1344,11 @@ class AdminFunctionalityTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_backup_restore_window").assertIsDisplayed()
 
-        waitUntil { viewModel.availableBackups.value.any { it.matchesCurrentFixtures && it.predictionCount == 2 } }
+        waitUntil { !viewModel.isScanningBackups.value && viewModel.availableBackups.value.any { it.matchesCurrentFixtures && it.predictionCount == 2 } }
         val targetBackup = viewModel.availableBackups.value.first { it.matchesCurrentFixtures && it.predictionCount == 2 }
+        composeTestRule.waitUntil(5000) {
+            composeTestRule.onAllNodes(hasTestTag("admin_backup_list")).fetchSemanticsNodes().isNotEmpty()
+        }
         composeTestRule.waitForIdle()
 
         // Scroll to the matching backup card and tap Restore -> confirm modal -> restores all 2 predictions!
@@ -2146,11 +2149,10 @@ class AdminFunctionalityTest {
             }
         }
 
-        // Verify Room v6 -> v7 migration preserves predictions and adds isPaid/paidAtTimestamp safely
-        val migCount = AdminDatabase.ALL_MIGRATIONS.size
-        assertEquals(6, migCount)
-        assertEquals(6, AdminDatabase.ALL_MIGRATIONS.last().startVersion)
-        assertEquals(7, AdminDatabase.ALL_MIGRATIONS.last().endVersion)
+        // Verify Room migrations include step (6->7) and direct-jump (1->7) paths preserving predictions
+        assertTrue(AdminDatabase.ALL_MIGRATIONS.size >= 6)
+        assertTrue(AdminDatabase.ALL_MIGRATIONS.any { it.startVersion == 6 && it.endVersion == 7 })
+        assertTrue(AdminDatabase.ALL_MIGRATIONS.any { it.startVersion == 1 && it.endVersion == 7 })
     }
 
     @Test
@@ -2836,7 +2838,177 @@ class AdminFunctionalityTest {
                 wifiIntent.action == android.provider.Settings.ACTION_WIFI_SETTINGS
         )
     }
+
+    @Test
+    fun standingsShareInsteadOfAllPicks_locksAdminAndExportsFullPayload() = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(14)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(14).first().size == 1 } }
+        val fId = db.adminDao().getFixturesForMatchweek(14).first().first().id
+
+        val d = CompletableDeferred<Boolean>()
+        viewModel.placeAdminPrediction("Alice", mapOf(fId to (2 to 1))) { ok, _ -> d.complete(ok) }
+        waitUntil { d.isCompleted }
+        assertTrue(d.await())
+
+        assertFalse("Matchweek should be unlocked before sharing standings", viewModel.isMatchweekLocked.value)
+        assertFalse("All picks should not be marked shared yet", viewModel.isAllPicksShared.value)
+
+        // Admin shares Standings directly (instead of All Picks), even without setting prizes
+        val syncPayload = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)
+        assertNotNull(syncPayload)
+        assertEquals("FP_STANDINGS_RESULTS_EXPORT", syncPayload!!.getString("type"))
+        assertTrue(syncPayload.getBoolean("fromAdmin"))
+        assertTrue(syncPayload.getBoolean("isLocked"))
+        assertTrue(syncPayload.getBoolean("isStandingsShare"))
+        assertTrue(PayloadSigner.verifyAdminPayload(syncPayload))
+        assertEquals(1, syncPayload.getJSONArray("allPredictions").length())
+        assertEquals(1, syncPayload.getJSONArray("leaderboard").length())
+
+        assertTrue("Sharing Standings must lock Admin matchweek", viewModel.isMatchweekLocked.value)
+        assertTrue("Sharing Standings must mark picks shared", viewModel.isAllPicksShared.value)
+
+        // Share FNC file also works directly without requiring prizes
+        val fncUri = viewModel.generateGameweekSyncJsonFile(app)
+        assertNotNull("Share Standings FNC should succeed directly without requiring All Picks or prizes first", fncUri)
+    }
+
+    @Test
+    fun adminBackwardCompatibility_handlesLegacyDbMigrationPlainJsonMasterReportAndPercentBackup() = runBlocking {
+        // 1. Verify FncFileCodec reads legacy plain JSON with UTF-8 BOM cleanly via readFncFile()
+        val legacyPlainFile = java.io.File(app.cacheDir, "legacy_plain_bom.fnc")
+        legacyPlainFile.writeText("\uFEFF" + """{"type":"FP_MASTER_ACCESS_REPORT","mw":15,"predictions":[]}""")
+        val decodedPlain = com.example.footballpredict.admin.util.FncFileCodec.readFncFile(legacyPlainFile)
+        assertEquals("FP_MASTER_ACCESS_REPORT", decodedPlain.getString("type"))
+        assertEquals(15, decodedPlain.getInt("mw"))
+
+        // 2. Verify Room direct jump migration from legacy v1 schema (missing newer columns) -> v7 preserves data
+        val legacyDbName = "test_legacy_v1_admin_db_${System.nanoTime()}"
+        val dbFile = app.getDatabasePath(legacyDbName)
+        dbFile.parentFile?.mkdirs()
+        val rawSqlite = android.database.sqlite.SQLiteDatabase.openOrCreateDatabase(dbFile, null)
+        rawSqlite.execSQL(
+            """
+            CREATE TABLE admin_predictions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                deviceId TEXT NOT NULL,
+                username TEXT NOT NULL,
+                matchweek INTEGER NOT NULL,
+                predictionsJson TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawSqlite.execSQL(
+            """
+            CREATE TABLE admin_fixtures (
+                id INTEGER PRIMARY KEY NOT NULL,
+                matchweek INTEGER NOT NULL,
+                homeTeamName TEXT NOT NULL,
+                awayTeamName TEXT NOT NULL
+            )
+            """.trimIndent()
+        )
+        rawSqlite.execSQL(
+            "INSERT INTO admin_predictions (deviceId, username, matchweek, predictionsJson) VALUES ('legacy-dev', 'LegacyUser', 9, '[]')"
+        )
+        rawSqlite.execSQL(
+            "INSERT INTO admin_fixtures (id, matchweek, homeTeamName, awayTeamName) VALUES (901, 9, 'Arsenal', 'Chelsea')"
+        )
+        rawSqlite.version = 1
+        rawSqlite.close()
+
+        val migratedDb = androidx.room.Room.databaseBuilder(app, AdminDatabase::class.java, legacyDbName)
+            .addMigrations(*AdminDatabase.ALL_MIGRATIONS)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val migratedPreds = migratedDb.adminDao().getPredictionsForMatchweek(9).first()
+            assertEquals(1, migratedPreds.size)
+            assertEquals("LegacyUser", migratedPreds[0].username)
+            assertEquals("LegacyUser", migratedPreds[0].baseUsername)
+            assertFalse(migratedPreds[0].isPaid)
+
+            val migratedFixtures = migratedDb.adminDao().getFixturesForMatchweekOnce(9)
+            assertEquals(1, migratedFixtures.size)
+            assertEquals("Arsenal", migratedFixtures[0].homeTeamName)
+            assertEquals("Premier League", migratedFixtures[0].league)
+        } finally {
+            migratedDb.close()
+            dbFile.delete()
+        }
+
+        // 3. Verify Admin imports legacy FP_MASTER_ACCESS_REPORT (with predictionsJson as JSONArray) & legacy untyped single-user file with mw
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(15)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "21 Nov 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(15).first().size == 1 } }
+        val fId = db.adminDao().getFixturesForMatchweek(15).first().first().id
+
+        val masterReportFile = java.io.File(app.cacheDir, "legacy_master_report.fnc")
+        masterReportFile.writeText(
+            JSONObject().apply {
+                put("type", "FP_MASTER_ACCESS_REPORT")
+                put("predictions", JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("username", "MasterUser")
+                        put("deviceId", "dev-master")
+                        put("matchweek", 15)
+                        put("predictionsJson", JSONArray().apply {
+                            put(JSONObject().apply {
+                                put("fixtureId", fId)
+                                put("home", "Arsenal")
+                                put("away", "Chelsea")
+                                put("homeScore", 2)
+                                put("awayScore", 0)
+                            })
+                        })
+                    })
+                })
+            }.toString()
+        )
+        viewModel.importPredictionsFromJsonUri(app, android.net.Uri.fromFile(masterReportFile))
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(15).first().any { it.username == "MasterUser" } } }
+
+        val legacySingleFile = java.io.File(app.cacheDir, "legacy_single_user.json")
+        legacySingleFile.writeText(
+            JSONObject().apply {
+                put("u", "OldUser")
+                put("d", "dev-old")
+                put("mw", 15)
+                put("p", JSONArray().apply {
+                    put(JSONObject().apply { put("id", fId); put("hs", 1); put("as", 1) })
+                })
+            }.toString()
+        )
+        viewModel.importPredictionsFromJsonUri(app, android.net.Uri.fromFile(legacySingleFile))
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(15).first().any { it.username == "OldUser" } } }
+
+        // 4. Verify PERCENT prize mode survives backup & restore and outbound standings export carries legacy-compatible fields
+        viewModel.setPrizes("50", "25", "12.5", "7.5", "5", mode = "PERCENT")
+        val backupSummary = com.example.footballpredict.admin.archive.PredictionBackupManager.createBackup(app, db.adminDao(), 15)
+        assertNotNull(backupSummary)
+        viewModel.setPrizes("100", "50", "25", "", "", mode = "NAKFA")
+        val restoreRes = com.example.footballpredict.admin.archive.PredictionBackupManager.restoreFromSummary(
+            context = app,
+            summary = backupSummary!!,
+            dao = db.adminDao(),
+            currentFixtures = db.adminDao().getFixturesForMatchweekOnce(15)
+        )
+        assertTrue(restoreRes.success)
+        assertEquals("PERCENT", AdminSettings.prizeMode.value)
+        assertEquals("12.5", AdminSettings.thirdPrize.value)
+
+        val standingsExport = viewModel.generateGameweekSyncJsonPayload(requirePrizes = true)!!
+        assertEquals(15, standingsExport.getInt("matchweek"))
+        assertEquals(15, standingsExport.getInt("mw"))
+        assertTrue(standingsExport.getBoolean("isAllPicksShare"))
+        assertTrue(standingsExport.getBoolean("isStandingsShare"))
+        assertTrue(standingsExport.getJSONArray("allPredictions").getJSONObject(0).has("baseUsername"))
+    }
 }
+
+
 
 
 

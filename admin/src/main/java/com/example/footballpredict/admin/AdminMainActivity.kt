@@ -2591,7 +2591,7 @@ fun AdminStandingsTab(
                                             }
                                             context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
                                         } else {
-                                            snackbarHostState.showSnackbar("Please enter and save at least one prize amount before sharing the standings!")
+                                            snackbarHostState.showSnackbar("Unable to prepare Standings & Results .fnc file.")
                                         }
                                     }
                                 },
@@ -2676,6 +2676,9 @@ fun AdminStandingsTab(
                             Button(
                                 onClick = {
                                     coroutineScope.launch {
+                                        if (hasUnsavedPrizeEdits) {
+                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
+                                        }
                                         val payload = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)?.toString()
                                         if (payload != null) {
                                             wifiStandingsPayload = payload
@@ -3183,7 +3186,7 @@ fun AdminStandingsTab(
     wifiStandingsPayload?.let { payload ->
         com.example.footballpredict.admin.util.AdminWifiDirectSendDialog(
             title = "Send Standings via Wi-Fi Direct",
-            subtitle = "Send Game #$selectedMatchweek results, canceled matches, and leaderboard directly to participant devices.",
+            subtitle = "Send Game #$selectedMatchweek standings, results, and all picks directly to participant devices (locks user predictions).",
             payloadJson = payload,
             onDismiss = { wifiStandingsPayload = null },
             onSentSuccess = { msg ->

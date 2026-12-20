@@ -285,11 +285,12 @@ class UserAppFunctionalityTest {
         val pdfUri = standingsVm.exportStandingsPdfUri(app, leaderboard.mapIndexed { i, e -> (i + 1) to e })
         assertNotNull(pdfUri)
 
-        // 5a. Receive Admin Results-only sync (NO allPredictions) -> updates results/standings, MUST NOT lock predictions!
+        // 5a. Receive Admin Standings/Results sync (even without allPredictions) -> updates results/standings AND locks predictions!
         val adminResultsOnlyJson = signAsAdminForTest(JSONObject().apply {
             put("type", "FP_STANDINGS_RESULTS_EXPORT")
             put("fromAdmin", true)
             put("isLocked", true)
+            put("isStandingsShare", true)
             put("batchId", "mw_11_batch_a")
             put("matchweek", 11)
             put("results", JSONArray().apply {
@@ -304,8 +305,12 @@ class UserAppFunctionalityTest {
         val encodedResultsOnlyFnc = Base64.encodeToString(adminResultsOnlyJson.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
 
         standingsVm.processScannedAdminResultsQr(encodedResultsOnlyFnc)
-        waitUntil { standingsVm.scanMessage.value != null }
-        assertFalse("Results-only sync without All Picks must NOT lock predictions", AppSettings.isAdminLocked.value)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Admin Standings sync MUST lock predictions", AppSettings.isAdminLocked.value)
+
+        // Reset lock briefly to also verify Admin All-Picks export locks GW 11
+        AppSettings.setAdminLocked(false)
+        assertFalse(AppSettings.isAdminLocked.value)
 
         // 5b. Receive Admin All-Picks export -> permanently locks GW 11 on user app
         val adminAllPicksExportJson = signAsAdminForTest(JSONObject().apply {
@@ -2306,21 +2311,82 @@ class UserAppFunctionalityTest {
         waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(11).first().any { it.username == "PeerUnlocked" } } }
         assertFalse("Unlocked peer share must NOT lock", AppSettings.isAdminLocked.value)
 
-        // 4. Admin Results-only sync (no allPredictions) MUST NOT lock
-        val resultsOnlyPayload = signAsAdminForTest(JSONObject().apply {
-            put("type", "FP_STANDINGS_RESULTS_EXPORT")
-            put("fromAdmin", true)
-            put("isLocked", true)
+        // 4. Unlocked peer standings share MUST NOT lock
+        val unlockedPeerStandings = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("type", "FP_PEER_STANDINGS_SHARE")
+            put("fromAdmin", false)
+            put("isLocked", false)
+            put("isStandingsShare", true)
             put("matchweek", 11)
             put("results", JSONArray().apply {
                 put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 0); put("isCanceled", false) })
             })
         }).toString()
-        standingsVm.processScannedAdminResultsQr(resultsOnlyPayload)
+        standingsVm.clearScanMessage()
+        standingsVm.processScannedAdminResultsQr(unlockedPeerStandings)
         waitUntil { standingsVm.scanMessage.value != null }
-        assertFalse("Results-only sync must NOT lock", AppSettings.isAdminLocked.value)
+        assertFalse("Unlocked peer standings share must NOT lock", AppSettings.isAdminLocked.value)
 
-        // 5. Admin All Picks export DOES lock
+        // 5. Admin Standings/Results sync (even without All Picks first) DOES lock!
+        val adminStandingsPayload = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_STANDINGS_RESULTS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isStandingsShare", true)
+            put("batchId", "mw_11_standings_lock")
+            put("matchweek", 11)
+            put("results", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 0); put("isCanceled", false) })
+            })
+            put("leaderboard", JSONArray().apply {
+                put(JSONObject().apply { put("username", "OfficialPlayer"); put("deviceId", "dev-official"); put("points", 3); put("exact", 1); put("margin", 0); put("outcome", 0) })
+            })
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "OfficialPlayer"); put("deviceId", "dev-official")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1101); put("homeScore", 2); put("awayScore", 0) })
+                        put(JSONObject().apply { put("fixtureId", 1102); put("homeScore", 1); put("awayScore", 1) })
+                    })
+                })
+            })
+        }).toString()
+        standingsVm.clearScanMessage()
+        standingsVm.processScannedAdminResultsQr(adminStandingsPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Admin Standings export MUST lock predictions", AppSettings.isAdminLocked.value)
+
+        // 5b. Locked user relays Standings to another user -> receiver DOES lock (works on Standings, MyPicks, AND Predictions tabs)
+        val peerLockedStandingsPayload = standingsVm.buildStandingsShareJson()
+        val peerLockedStandingsObj = JSONObject(peerLockedStandingsPayload)
+        assertTrue(peerLockedStandingsObj.getBoolean("isLocked"))
+        assertTrue(peerLockedStandingsObj.getBoolean("isStandingsShare"))
+
+        AppSettings.resetForTesting()
+        assertFalse(AppSettings.isAdminLocked.value)
+        standingsVm.clearScanMessage()
+        standingsVm.processScannedAdminResultsQr(peerLockedStandingsPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Peer-relayed locked Standings MUST lock receiver via Standings tab", AppSettings.isAdminLocked.value)
+
+        // Also verify importing Admin Standings from MyPicks tab locks & imports leaderboard + predictions
+        AppSettings.resetForTesting()
+        assertFalse(AppSettings.isAdminLocked.value)
+        myPicksVm.processAdminSyncQr(adminStandingsPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Admin Standings imported on MyPicks tab MUST lock", AppSettings.isAdminLocked.value)
+        val lbAfterMyPicksImport = runBlocking(Dispatchers.IO) { db.footballDao().getLeaderboardForMatchweek(11).first() }
+        assertTrue("Leaderboard must be imported even via MyPicks tab", lbAfterMyPicksImport.any { it.username == "OfficialPlayer" })
+
+        // Also verify importing Admin Standings from Predictions tab locks & imports leaderboard + predictions
+        AppSettings.resetForTesting()
+        assertFalse(AppSettings.isAdminLocked.value)
+        predictionsVm.updateFixturesFromQr(adminStandingsPayload)
+        waitUntil { AppSettings.isAdminLocked.value }
+        assertTrue("Admin Standings imported on Predictions tab MUST lock", AppSettings.isAdminLocked.value)
+
+        // 6. Admin All Picks export also locks & locked user relay locks receiver
+        AppSettings.resetForTesting()
         val adminAllPicksPayload = signAsAdminForTest(JSONObject().apply {
             put("type", "FP_ALL_PICKS_EXPORT")
             put("fromAdmin", true)
@@ -2341,7 +2407,6 @@ class UserAppFunctionalityTest {
         waitUntil { AppSettings.isAdminLocked.value }
         assertTrue("Admin All Picks export MUST lock predictions", AppSettings.isAdminLocked.value)
 
-        // 6. Locked user relays All Picks to another user -> receiver DOES lock
         myPicksVm.generateAllPicksQrData(shareAllUsers = true)
         waitUntil { myPicksVm.allPicksPayloadJson.value?.contains("FP_ALL_PICKS_EXPORT") == true }
         val peerRelayPayload = myPicksVm.allPicksPayloadJson.value!!

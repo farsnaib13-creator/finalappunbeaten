@@ -49,6 +49,18 @@ abstract class AdminDatabase : RoomDatabase() {
                 """.trimIndent()
             )
             val userCols = getExistingColumns(db, "admin_users")
+            if ("username" !in userCols) {
+                db.execSQL("ALTER TABLE `admin_users` ADD COLUMN `username` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("age" !in userCols) {
+                db.execSQL("ALTER TABLE `admin_users` ADD COLUMN `age` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("password" !in userCols) {
+                db.execSQL("ALTER TABLE `admin_users` ADD COLUMN `password` TEXT NOT NULL DEFAULT ''")
+            }
+            if ("activationKey" !in userCols) {
+                db.execSQL("ALTER TABLE `admin_users` ADD COLUMN `activationKey` TEXT NOT NULL DEFAULT ''")
+            }
             if ("registeredAtTimestamp" !in userCols) {
                 db.execSQL("ALTER TABLE `admin_users` ADD COLUMN `registeredAtTimestamp` INTEGER NOT NULL DEFAULT 0")
             }
@@ -148,6 +160,27 @@ abstract class AdminDatabase : RoomDatabase() {
                 """.trimIndent()
             )
             val fixtureCols = getExistingColumns(db, "admin_fixtures")
+            if ("homeTeamId" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `homeTeamId` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("homeTeamName" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `homeTeamName` TEXT NOT NULL DEFAULT 'Home'")
+            }
+            if ("homeTeamShort" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `homeTeamShort` TEXT NOT NULL DEFAULT 'HOM'")
+            }
+            if ("awayTeamId" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `awayTeamId` INTEGER NOT NULL DEFAULT 0")
+            }
+            if ("awayTeamName" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `awayTeamName` TEXT NOT NULL DEFAULT 'Away'")
+            }
+            if ("awayTeamShort" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `awayTeamShort` TEXT NOT NULL DEFAULT 'AWY'")
+            }
+            if ("kickoffTimestamp" !in fixtureCols) {
+                db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `kickoffTimestamp` INTEGER NOT NULL DEFAULT 0")
+            }
             if ("sortOrder" !in fixtureCols) {
                 db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
             }
@@ -162,11 +195,26 @@ abstract class AdminDatabase : RoomDatabase() {
             }
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = (1 until 7).map { fromVersion ->
-            object : Migration(fromVersion, fromVersion + 1) {
-                override fun migrate(db: SupportSQLiteDatabase) {
-                    ensureAdminSchemaUpToV7(db)
-                }
+        val ALL_MIGRATIONS: Array<Migration> = buildList {
+            // Step migrations (1->2, 2->3, ..., 6->7)
+            for (fromVersion in 1 until 7) {
+                add(
+                    object : Migration(fromVersion, fromVersion + 1) {
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            ensureAdminSchemaUpToV7(db)
+                        }
+                    }
+                )
+            }
+            // Direct jump migrations (1->7, 2->7, ..., 5->7) for fast single-pass upgrades from any older release
+            for (fromVersion in 1 until 6) {
+                add(
+                    object : Migration(fromVersion, 7) {
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            ensureAdminSchemaUpToV7(db)
+                        }
+                    }
+                )
             }
         }.toTypedArray()
 

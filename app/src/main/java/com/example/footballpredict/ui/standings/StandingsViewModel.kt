@@ -561,9 +561,16 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             })
         }
 
+        val isLockedByAdmin = AppSettings.isAdminLocked.value
         PayloadSigner.signUserPayload(JSONObject().apply {
             put("type", "FP_PEER_STANDINGS_SHARE")
             put("fromAdmin", false)
+            put("isLocked", isLockedByAdmin)
+            put("isStandingsShare", true)
+            if (isLockedByAdmin) {
+                put("lockedAt", AppSettings.adminLockedAt.value ?: System.currentTimeMillis())
+                put("batchId", AppSettings.currentBatchId.value ?: "")
+            }
             put("matchweek", matchweek)
             if (pools.hasAnyPositivePrize()) {
                 put("prizePercent", pools.toPercentageJsonObject())
@@ -911,15 +918,26 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             updateRankDeltasFromPrevious(matchweek, previousRanks, updatedLive)
         }
 
-        val isAdminAllPicks = fromAdmin && (
+        val isFreshFixturesOnly = effectiveJson.has("fixtures") &&
+            !effectiveJson.has("allPredictions") &&
+            !effectiveJson.has("leaderboard") &&
+            !effectiveJson.has("results")
+        val isAdminAllPicksOrStandings = fromAdmin && !isFreshFixturesOnly && (
             payloadType == "FP_ALL_PICKS_EXPORT" ||
-                effectiveJson.has("allPredictions")
+                payloadType == "FP_STANDINGS_RESULTS_EXPORT" ||
+                payloadType == "FP_GAMEWEEK_RESULTS" ||
+                payloadType == "FP_GAMEWEEK_SYNC" ||
+                effectiveJson.optBoolean("isLocked", false) ||
+                effectiveJson.has("allPredictions") ||
+                effectiveJson.has("leaderboard") ||
+                effectiveJson.has("results")
             )
         val isPeerAdminLockRelay = !fromAdmin &&
-            payloadType == "FP_ALL_PICKS_EXPORT" &&
-            effectiveJson.optBoolean("isLocked", false) &&
-            effectiveJson.optBoolean("isAllPicksShare", false)
-        val shouldLockAll = isAdminAllPicks || isPeerAdminLockRelay
+            effectiveJson.optBoolean("isLocked", false) && (
+            (payloadType == "FP_ALL_PICKS_EXPORT" && effectiveJson.optBoolean("isAllPicksShare", false)) ||
+                (payloadType == "FP_PEER_STANDINGS_SHARE" && effectiveJson.optBoolean("isStandingsShare", false))
+            )
+        val shouldLockAll = isAdminAllPicksOrStandings || isPeerAdminLockRelay
 
         if (shouldLockAll) {
             dao.markAllMatchweekPredictionsShared(matchweek)
@@ -927,16 +945,16 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             AppSettings.setActiveMatchweek(matchweek, batchId.ifBlank { AppSettings.currentBatchId.value })
             AppSettings.setAdminLocked(true, lockedAt, batchId.ifBlank { AppSettings.currentBatchId.value })
             _scanMessage.value = if (fromAdmin) {
-                "Game #$matchweek All-Picks & Standings imported! Predictions locked by Admin."
+                "Game #$matchweek Standings & Picks imported! Predictions locked by Admin."
             } else {
-                "Game #$matchweek All-Picks data imported! Predictions are now locked."
+                "Game #$matchweek Standings & Picks imported! Predictions are now locked."
             }
         } else {
             if (!AppSettings.isAdminLocked.value) {
                 AppSettings.setActiveMatchweek(matchweek, batchId.ifBlank { AppSettings.currentBatchId.value })
             }
             _scanMessage.value = if (fromAdmin) {
-                "Game #$matchweek Standings & Results imported! Predictions remain open until All Picks is shared."
+                "Game #$matchweek fixtures imported."
             } else {
                 "Peer Standings & Results imported for Game #$matchweek."
             }
