@@ -39,7 +39,7 @@ data class PrizePools(
             if (v <= 0) 0.0
             else BigDecimal.valueOf(v.toLong())
                 .multiply(hundred)
-                .divide(totalBd, 4, RoundingMode.HALF_UP)
+                .divide(totalBd, 6, RoundingMode.HALF_UP)
                 .toDouble()
         }
     }
@@ -257,6 +257,26 @@ object PrizeCalculator {
         return shares
     }
 
+    private val ROUNDING_SNAP_EPSILON = BigDecimal("0.00005")
+    private val ONE_CENT = BigDecimal("0.01")
+
+    /**
+     * Divides [combined] by [divisor] and floors to 2 decimal places, snapping up by 0.01
+     * ONLY when within 0.00005 of an exact cent (recovering exact fractions like 99.9999/4 = 25%
+     * without ever rounding true repeating fractions like 100/3 = 33.33% up past 100%).
+     */
+    private fun roundDownPercentShare(combined: BigDecimal, divisor: Int): Double {
+        if (combined <= BigDecimal.ZERO || divisor <= 0) return 0.0
+        val exact = combined.divide(BigDecimal.valueOf(divisor.toLong()), 8, RoundingMode.HALF_UP)
+        val floored = exact.setScale(2, RoundingMode.DOWN)
+        val nextCent = floored.add(ONE_CENT)
+        return if (nextCent.subtract(exact) <= ROUNDING_SNAP_EPSILON) {
+            nextCent.toDouble()
+        } else {
+            floored.toDouble()
+        }
+    }
+
     /**
      * Computes per-player percentage shares (0..100%) using absorbed-position tie splitting,
      * rounded DOWN to 2 decimal places so total shares never exceed 100%.
@@ -282,13 +302,7 @@ object PrizeCalculator {
                     combinedPct = combinedPct.add(BigDecimal.valueOf(weights[idx]))
                 }
             }
-            val pctShare = if (combinedPct > BigDecimal.ZERO && k > 0) {
-                combinedPct
-                    .divide(BigDecimal.valueOf(k.toLong()), 2, RoundingMode.DOWN)
-                    .toDouble()
-            } else {
-                0.0
-            }
+            val pctShare = roundDownPercentShare(combinedPct, k)
             shares[groupRank] = pctShare
             position += k
             i = j
@@ -368,13 +382,7 @@ object PrizeCalculator {
                     absorbed.add(slot)
                 }
             }
-            val perPlayerPct = if (combinedPct > BigDecimal.ZERO && k > 0) {
-                combinedPct
-                    .divide(BigDecimal.valueOf(k.toLong()), 2, RoundingMode.DOWN)
-                    .toDouble()
-            } else {
-                0.0
-            }
+            val perPlayerPct = roundDownPercentShare(combinedPct, k)
 
             if (startPos in 1..5) {
                 spansByRank[startPos] = GroupSpan(
@@ -382,7 +390,7 @@ object PrizeCalculator {
                     startPos = startPos,
                     endPos = endPos,
                     perPlayerPercent = perPlayerPct,
-                    combinedBasePercent = combinedPct.setScale(2, RoundingMode.DOWN).toDouble(),
+                    combinedBasePercent = roundDownPercentShare(combinedPct, 1),
                     absorbedPositions = absorbed,
                     players = playersInGroup
                 )

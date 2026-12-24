@@ -40,7 +40,7 @@ object AppSettings {
     private val _themeMode = MutableStateFlow("Dark") // "Dark", "Light", "System"
     val themeMode: StateFlow<String> = _themeMode
 
-    private val _themeStyle = MutableStateFlow("Classic") // "Classic", "PitchEmerald", "ChampionsGold", "DerbyCrimson", "NeonFloodlight", "RoyalPremier"
+    private val _themeStyle = MutableStateFlow("Classic") // "Classic", "PitchEmerald", "ChampionsGold", "DerbyCrimson", "Habesha", "RoyalPremier"
     val themeStyle: StateFlow<String> = _themeStyle
 
     private val _language = MutableStateFlow("English") // "English", "Arabic", "Tigrinya"

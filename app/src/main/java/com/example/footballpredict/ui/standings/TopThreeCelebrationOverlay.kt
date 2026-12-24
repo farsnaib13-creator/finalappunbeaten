@@ -50,7 +50,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.footballpredict.R
+import com.example.footballpredict.data.settings.AppStrings
 import kotlinx.coroutines.delay
 import kotlin.math.PI
 import kotlin.math.sin
@@ -168,11 +168,11 @@ fun TopThreeCelebrationOverlay(
         ) {
             celebration?.let { info ->
                 val title = when (info.rank) {
-                    1 -> stringResource(R.string.celebration_rank_1_title)
-                    2 -> stringResource(R.string.celebration_rank_2_title)
-                    else -> stringResource(R.string.celebration_rank_3_title)
+                    1 -> AppStrings.get("celebration_rank_1_title")
+                    2 -> AppStrings.get("celebration_rank_2_title")
+                    else -> AppStrings.get("celebration_rank_3_title")
                 }
-                val subtitle = stringResource(R.string.celebration_pts_format, info.username, info.points)
+                val subtitle = AppStrings.format("celebration_pts_format", info.username, info.points)
 
                 Card(
                     modifier = Modifier
@@ -201,7 +201,7 @@ fun TopThreeCelebrationOverlay(
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     imageVector = Icons.Default.EmojiEvents,
-                                    contentDescription = stringResource(R.string.celebration_trophy_desc),
+                                    contentDescription = AppStrings.get("celebration_trophy_desc"),
                                     tint = rankAccent,
                                     modifier = Modifier.size(24.dp)
                                 )
@@ -258,7 +258,7 @@ fun TopThreeCelebrationOverlay(
                         ) {
                             Icon(
                                 imageVector = Icons.Default.Close,
-                                contentDescription = stringResource(R.string.celebration_dismiss_desc),
+                                contentDescription = AppStrings.get("celebration_dismiss_desc"),
                                 tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.size(20.dp)
                             )

@@ -53,6 +53,7 @@
         android:theme="@style/Theme.FootballPredict">
         <activity
             android:name=".MainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
             android:exported="true"
             android:label="@string/app_name"
             android:resizeableActivity="true"

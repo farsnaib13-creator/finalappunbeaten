@@ -408,6 +408,10 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun sendLastSubmissionViaSms(context: Context, phoneNumber: String = "+2917394890") {
+        if (AppSettings.isAdminLocked.value) {
+            _predictionError.value = "Game #${selectedMatchweek.value} is locked. SMS, QR, and Wi-Fi Direct sharing are disabled."
+            return
+        }
         val smsBody = _lastSubmissionSmsText.value
         if (smsBody.isBlank()) {
             _predictionError.value = "Save your prediction first to generate SMS text."
@@ -425,6 +429,10 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     fun copyLastSubmissionSmsText(context: Context) {
+        if (AppSettings.isAdminLocked.value) {
+            _predictionError.value = "Game #${selectedMatchweek.value} is locked. SMS sharing is disabled."
+            return
+        }
         val smsBody = _lastSubmissionSmsText.value
         if (smsBody.isBlank()) {
             _predictionError.value = "Save your prediction first to generate SMS text."

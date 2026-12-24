@@ -8,6 +8,7 @@ import android.net.Uri
 import androidx.core.content.FileProvider
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
 import org.json.JSONArray
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.util.Locale
@@ -28,7 +29,7 @@ object AllPicksPdfGenerator {
             val username: String,
             val deviceId: String,
             val isContinued: Boolean = false
-        ) : PickDrawItem(PARTICIPANT_HEADER_H + 8f)
+        ) : PickDrawItem(PARTICIPANT_HEADER_H + 16f)
 
         data class MatchRow(
             val matchText: String,
@@ -42,12 +43,15 @@ object AllPicksPdfGenerator {
     fun generateAllPicksPdf(
         context: Context,
         matchweek: Int,
-        predictions: List<ParticipantPredictionEntity>
+        predictions: List<ParticipantPredictionEntity>,
+        fixtureTeamMap: Map<Int, Pair<String, String>> = emptyMap()
     ): Uri? {
         if (predictions.isEmpty()) return null
         return try {
             val pdfFile = File(context.cacheDir, "Game_${matchweek}_All_Picks.pdf")
-            val pages = paginatePredictions(predictions)
+            if (pdfFile.exists()) pdfFile.delete()
+            val pages = paginatePredictions(predictions, fixtureTeamMap)
+            val expectedPages = pages.size.coerceAtLeast(1)
 
             val nativePdfSucceeded = run {
                 val pdfDocument = PdfDocument()
@@ -206,8 +210,9 @@ object AllPicksPdfGenerator {
 
                     FileOutputStream(pdfFile).use { outputStream ->
                         pdfDocument.writeTo(outputStream)
+                        outputStream.flush()
                     }
-                    true
+                    verifyPdfHasAtLeastPages(pdfFile, expectedPages)
                 } catch (_: Throwable) {
                     false
                 } finally {
@@ -216,7 +221,7 @@ object AllPicksPdfGenerator {
             }
 
             if (!nativePdfSucceeded) {
-                writeMultiPageFallbackPdf(pdfFile, matchweek, predictions)
+                writeMultiPageFallbackPdf(pdfFile, matchweek, predictions, fixtureTeamMap)
             }
 
             resolveShareUri(context, pdfFile)
@@ -227,7 +232,8 @@ object AllPicksPdfGenerator {
     }
 
     private fun paginatePredictions(
-        predictions: List<ParticipantPredictionEntity>
+        predictions: List<ParticipantPredictionEntity>,
+        fixtureTeamMap: Map<Int, Pair<String, String>> = emptyMap()
     ): List<List<PickDrawItem>> {
         val pages = mutableListOf<MutableList<PickDrawItem>>()
         var currentPage = mutableListOf<PickDrawItem>()
@@ -247,8 +253,10 @@ object AllPicksPdfGenerator {
                 val arr = JSONArray(pred.predictionsJson)
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
-                    val home = obj.optString("home", obj.optString("h", "Home")).ifBlank { "Home" }
-                    val away = obj.optString("away", obj.optString("a", "Away")).ifBlank { "Away" }
+                    val fId = obj.optInt("fixtureId", obj.optInt("f", -1))
+                    val mapped = fixtureTeamMap[fId]
+                    val home = obj.optString("home", obj.optString("h", "")).ifBlank { mapped?.first ?: "Home" }
+                    val away = obj.optString("away", obj.optString("a", "")).ifBlank { mapped?.second ?: "Away" }
                     val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
                     val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
                     matchRows.add(
@@ -316,10 +324,24 @@ object AllPicksPdfGenerator {
         }
     }
 
+    internal fun verifyPdfHasAtLeastPages(pdfFile: File, expectedPages: Int): Boolean {
+        if (!pdfFile.exists() || pdfFile.length() < 200L) return false
+        return runCatching {
+            val content = pdfFile.readBytes().toString(Charsets.ISO_8859_1)
+            if (!content.startsWith("%PDF-") || !content.contains("%%EOF")) return@runCatching false
+            val countMatches = Regex("/Count\\s+(\\d+)").findAll(content).mapNotNull { it.groupValues[1].toIntOrNull() }
+            val maxDeclaredCount = countMatches.maxOrNull() ?: 0
+            if (maxDeclaredCount >= expectedPages) return@runCatching true
+            val pageObjects = Regex("/Type\\s*/Page\\b(?!s)").findAll(content).count()
+            pageObjects >= expectedPages
+        }.getOrDefault(false)
+    }
+
     private fun writeMultiPageFallbackPdf(
         file: File,
         matchweek: Int,
-        predictions: List<ParticipantPredictionEntity>
+        predictions: List<ParticipantPredictionEntity>,
+        fixtureTeamMap: Map<Int, Pair<String, String>> = emptyMap()
     ) {
         val allLines = buildList {
             predictions.forEach { pred ->
@@ -328,8 +350,10 @@ object AllPicksPdfGenerator {
                     val arr = JSONArray(pred.predictionsJson)
                     for (i in 0 until arr.length()) {
                         val obj = arr.getJSONObject(i)
-                        val home = obj.optString("home", obj.optString("h", "Home"))
-                        val away = obj.optString("away", obj.optString("a", "Away"))
+                        val fId = obj.optInt("fixtureId", obj.optInt("f", -1))
+                        val mapped = fixtureTeamMap[fId]
+                        val home = obj.optString("home", obj.optString("h", "")).ifBlank { mapped?.first ?: "Home" }
+                        val away = obj.optString("away", obj.optString("a", "")).ifBlank { mapped?.second ?: "Away" }
                         val hs = obj.optInt("homeScore", obj.optInt("hs", 0))
                         val asScore = obj.optInt("awayScore", obj.optInt("as", 0))
                         add("  $home vs $away : $hs - $asScore")
@@ -358,7 +382,8 @@ object AllPicksPdfGenerator {
         fontSize: Int = 10,
         leading: Int = 15
     ) {
-        val pageCount = pagesOfLines.size.coerceAtLeast(1)
+        val effectivePages = if (pagesOfLines.isEmpty()) listOf(emptyList()) else pagesOfLines
+        val pageCount = effectivePages.size
         // Object layout:
         // 1 = Catalog, 2 = Pages, 3 = Font Helvetica
         // For each page i in 0 until pageCount:
@@ -366,15 +391,15 @@ object AllPicksPdfGenerator {
         //   contentObjId = 5 + i * 2
         val fontObjId = 3
         val pageObjIds = (0 until pageCount).map { 4 + it * 2 }
-        val objects = mutableListOf<String>()
+        val objects = mutableListOf<ByteArray>()
 
-        objects.add("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        objects.add("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".toByteArray(Charsets.US_ASCII))
         val kidsStr = pageObjIds.joinToString(" ") { "$it 0 R" }
-        objects.add("2 0 obj << /Type /Pages /Kids [$kidsStr] /Count $pageCount >> endobj\n")
-        objects.add("$fontObjId 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+        objects.add("2 0 obj\n<< /Type /Pages /Kids [$kidsStr] /Count $pageCount >>\nendobj\n".toByteArray(Charsets.US_ASCII))
+        objects.add("$fontObjId 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".toByteArray(Charsets.US_ASCII))
 
         val startY = pageHeight - 48
-        pagesOfLines.forEachIndexed { idx, lines ->
+        effectivePages.forEachIndexed { idx, lines ->
             val pageObjId = 4 + idx * 2
             val contentObjId = 5 + idx * 2
             val streamContent = buildString {
@@ -390,29 +415,35 @@ object AllPicksPdfGenerator {
                 }
                 append("ET\n")
             }
-            val streamLen = streamContent.toByteArray(Charsets.US_ASCII).size
+            val streamBytes = streamContent.toByteArray(Charsets.US_ASCII)
             objects.add(
-                "$pageObjId 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight] " +
-                    "/Contents $contentObjId 0 R /Resources << /Font << /F1 $fontObjId 0 R >> >> >> endobj\n"
+                ("$pageObjId 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight] " +
+                    "/Contents $contentObjId 0 R /Resources << /Font << /F1 $fontObjId 0 R >> >> >>\nendobj\n")
+                    .toByteArray(Charsets.US_ASCII)
             )
-            objects.add(
-                "$contentObjId 0 obj << /Length $streamLen >> stream\n$streamContent\nendstream endobj\n"
-            )
+            val contentObjOut = ByteArrayOutputStream()
+            contentObjOut.write("$contentObjId 0 obj\n<< /Length ${streamBytes.size} >>\nstream\n".toByteArray(Charsets.US_ASCII))
+            contentObjOut.write(streamBytes)
+            contentObjOut.write("endstream\nendobj\n".toByteArray(Charsets.US_ASCII))
+            objects.add(contentObjOut.toByteArray())
         }
 
-        val header = "%PDF-1.4\n"
+        val out = ByteArrayOutputStream()
+        out.write("%PDF-1.4\n".toByteArray(Charsets.US_ASCII))
         val offsets = mutableListOf<Int>()
-        val body = StringBuilder(header)
-        objects.forEach { obj ->
-            offsets.add(body.length)
-            body.append(obj)
+        objects.forEach { objBytes ->
+            offsets.add(out.size())
+            out.write(objBytes)
         }
-        val xrefStart = body.length
-        body.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+        val xrefStart = out.size()
+        out.write("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n".toByteArray(Charsets.US_ASCII))
         offsets.forEach { offset ->
-            body.append(String.format(Locale.US, "%010d 00000 n \n", offset))
+            out.write(String.format(Locale.US, "%010d 00000 n \n", offset).toByteArray(Charsets.US_ASCII))
         }
-        body.append("trailer << /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
-        file.writeText(body.toString(), Charsets.US_ASCII)
+        out.write("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n".toByteArray(Charsets.US_ASCII))
+        FileOutputStream(file).use { fos ->
+            fos.write(out.toByteArray())
+            fos.flush()
+        }
     }
 }

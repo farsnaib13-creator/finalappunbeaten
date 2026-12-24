@@ -50,6 +50,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,16 +76,17 @@ import coil.compose.AsyncImage
 import com.example.footballpredict.R
 import com.example.footballpredict.data.api.PremierLeagueApiRepository
 import com.example.footballpredict.data.db.LeaderboardEntity
+import com.example.footballpredict.data.scoring.PredictionJsonCache
 import com.example.footballpredict.data.scoring.PrizeCalculator
 import com.example.footballpredict.data.scoring.ScoringCalculator
 import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiDirectReceiveDialog
 import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
 import com.example.footballpredict.util.WifiQrInfo
+import com.example.footballpredict.util.showAutoDismissSnackbar
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
@@ -147,9 +149,9 @@ fun StandingsScreen(
     val coroutineScope = rememberCoroutineScope()
     val lazyListState = rememberLazyListState()
 
-    var searchQuery by remember { mutableStateOf("") }
-    var expandedUserIndex by remember { mutableStateOf<Int?>(null) }
-    var showScanDialog by remember { mutableStateOf(false) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var expandedUserIndex by rememberSaveable { mutableStateOf<Int?>(null) }
+    var showScanDialog by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(scanComplete, showScanDialog) {
         if (scanComplete && showScanDialog) {
@@ -157,10 +159,10 @@ fun StandingsScreen(
             viewModel.resetScanCompletion()
         }
     }
-    var showScoresDialog by remember { mutableStateOf(false) }
-    var showWifiReceiveDialog by remember { mutableStateOf(false) }
-    var pendingWifiQrRaw by remember { mutableStateOf<String?>(null) }
-    var showExportShareDialog by remember { mutableStateOf(false) }
+    var showScoresDialog by rememberSaveable { mutableStateOf(false) }
+    var showWifiReceiveDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
+    var showExportShareDialog by rememberSaveable { mutableStateOf(false) }
     var standingsSharePayloadJson by remember { mutableStateOf<String?>(null) }
     var h2hTargetEntry by remember { mutableStateOf<Pair<Int, LeaderboardEntity>?>(null) }
 
@@ -196,7 +198,7 @@ fun StandingsScreen(
 
     LaunchedEffect(scanMessage) {
         scanMessage?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.showAutoDismissSnackbar(it)
             viewModel.clearScanMessage()
         }
     }
@@ -257,49 +259,92 @@ fun StandingsScreen(
     }
     val hasLivePrizeLabels = activePrizePools.hasAnyPositivePrize()
     val showFindMeFab = rankedLeaderboard.size >= 20 && myVisibleRowIndex >= 0
+    val showScrollToTop by remember {
+        derivedStateOf {
+            lazyListState.firstVisibleItemIndex >= 3
+        }
+    }
+    val scrollToTopDesc = AppStrings.get("scroll_to_top")
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         containerColor = MaterialTheme.colorScheme.background,
         floatingActionButton = {
-            AnimatedVisibility(
-                visible = showFindMeFab,
-                enter = fadeIn() + scaleIn(),
-                exit = fadeOut() + scaleOut()
+            Column(
+                horizontalAlignment = Alignment.End,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                ExtendedFloatingActionButton(
-                    onClick = {
-                        expandedUserIndex = myVisibleRowIndex
-                        coroutineScope.launch {
-                            // Header card + optional live prize labels + search + section header + legend
-                            val headerItemsCount = if (hasLivePrizeLabels) 5 else 4
-                            lazyListState.animateScrollToItem(headerItemsCount + myVisibleRowIndex)
-                        }
-                    },
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .testTag("standings_find_me_fab"),
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    shape = RoundedCornerShape(24.dp),
-                    icon = {
+                AnimatedVisibility(
+                    visible = showScrollToTop,
+                    enter = fadeIn() + scaleIn(),
+                    exit = fadeOut() + scaleOut()
+                ) {
+                    FloatingActionButton(
+                        onClick = {
+                            coroutineScope.launch {
+                                if (lazyListState.firstVisibleItemIndex > 12) {
+                                    lazyListState.scrollToItem(12)
+                                }
+                                lazyListState.animateScrollToItem(0)
+                                if (lazyListState.firstVisibleItemIndex > 0 || lazyListState.firstVisibleItemScrollOffset > 0) {
+                                    lazyListState.scrollToItem(0)
+                                }
+                            }
+                        },
+                        shape = CircleShape,
+                        containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                        contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                        elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("standings_scroll_to_top_fab")
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.MyLocation,
-                            contentDescription = AppStrings.get("find_me"),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    },
-                    text = {
-                        val rankSuffix = userRankAndEntry?.first?.let { " (#$it)" } ?: ""
-                        Text(
-                            text = "${AppStrings.get("find_me")}$rankSuffix",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            maxLines = 1,
-                            softWrap = false
+                            imageVector = Icons.Default.KeyboardArrowUp,
+                            contentDescription = scrollToTopDesc,
+                            modifier = Modifier.size(24.dp)
                         )
                     }
-                )
+                }
+                AnimatedVisibility(
+                    visible = showFindMeFab,
+                    enter = fadeIn() + scaleIn(),
+                    exit = fadeOut() + scaleOut()
+                ) {
+                    ExtendedFloatingActionButton(
+                        onClick = {
+                            expandedUserIndex = myVisibleRowIndex
+                            coroutineScope.launch {
+                                // Header card + optional live prize labels + search + section header + legend
+                                val headerItemsCount = if (hasLivePrizeLabels) 5 else 4
+                                lazyListState.animateScrollToItem(headerItemsCount + myVisibleRowIndex)
+                            }
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("standings_find_me_fab"),
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        shape = RoundedCornerShape(24.dp),
+                        icon = {
+                            Icon(
+                                imageVector = Icons.Default.MyLocation,
+                                contentDescription = AppStrings.get("find_me"),
+                                modifier = Modifier.size(18.dp)
+                            )
+                        },
+                        text = {
+                            val rankSuffix = userRankAndEntry?.first?.let { " (#$it)" } ?: ""
+                            Text(
+                                text = "${AppStrings.get("find_me")}$rankSuffix",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    )
+                }
             }
         }
     ) { innerPadding ->
@@ -1036,52 +1081,39 @@ fun StandingsScreen(
                                     val userPredEntity = predictionsByDeviceAndName["${item.deviceId.lowercase()}|${item.username.lowercase()}"]
                                         ?: predictionsByName[item.username.lowercase()]
                                     val breakdownRows = remember(userPredEntity?.predictionsJson, fixturesForStandings) {
-                                        val rows = mutableListOf<StandingsBreakdownRowData>()
-                                        if (userPredEntity != null) {
-                                            runCatching {
-                                                val arr = JSONArray(userPredEntity.predictionsJson)
-                                                for (i in 0 until arr.length()) {
-                                                    val obj = arr.optJSONObject(i) ?: continue
-                                                    val fixtureId = obj.optInt("fixtureId", obj.optInt("id", -1))
-                                                    val fixture = fixturesById[fixtureId] ?: fixturesForStandings.getOrNull(i)
-                                                    val rawHome = obj.optString("home", obj.optString("h", "")).trim()
-                                                    val rawAway = obj.optString("away", obj.optString("a", "")).trim()
-                                                    val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                                                        fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-                                                    } else rawHome
-                                                    val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                                                        fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-                                                    } else rawAway
-                                                    val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
-                                                    val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
-                                                    val actualH = fixture?.homeScore
-                                                    val actualA = fixture?.awayScore
-                                                    val isMatchCanceled = fixture?.isCanceled == true
-                                                    val accuracyType = if (isMatchCanceled || (actualH != null && actualA != null)) {
-                                                        ScoringCalculator.getAccuracyType(
-                                                            predHome = hScore,
-                                                            predAway = aScore,
-                                                            actualHome = actualH ?: 0,
-                                                            actualAway = actualA ?: 0,
-                                                            isCanceled = isMatchCanceled
-                                                        )
-                                                    } else {
-                                                        null
-                                                    }
-                                                    rows.add(
-                                                        StandingsBreakdownRowData(
-                                                            home = home,
-                                                            away = away,
-                                                            homeScore = hScore,
-                                                            awayScore = aScore,
-                                                            actualHome = actualH,
-                                                            actualAway = actualA,
-                                                            isCanceled = isMatchCanceled,
-                                                            accuracyType = accuracyType
-                                                        )
-                                                    )
-                                                }
+                                        val rawPicks = PredictionJsonCache.parse(userPredEntity?.predictionsJson)
+                                        val rows = ArrayList<StandingsBreakdownRowData>(rawPicks.size)
+                                        for (i in rawPicks.indices) {
+                                            val raw = rawPicks[i]
+                                            val fixture = fixturesById[raw.fixtureId] ?: fixturesForStandings.getOrNull(i)
+                                            val home = PredictionJsonCache.resolveHomeName(raw.home, fixture?.homeTeamName)
+                                            val away = PredictionJsonCache.resolveAwayName(raw.away, fixture?.awayTeamName)
+                                            val actualH = fixture?.homeScore
+                                            val actualA = fixture?.awayScore
+                                            val isMatchCanceled = fixture?.isCanceled == true
+                                            val accuracyType = if (isMatchCanceled || (actualH != null && actualA != null)) {
+                                                ScoringCalculator.getAccuracyType(
+                                                    predHome = raw.homeScore,
+                                                    predAway = raw.awayScore,
+                                                    actualHome = actualH ?: 0,
+                                                    actualAway = actualA ?: 0,
+                                                    isCanceled = isMatchCanceled
+                                                )
+                                            } else {
+                                                null
                                             }
+                                            rows.add(
+                                                StandingsBreakdownRowData(
+                                                    home = home,
+                                                    away = away,
+                                                    homeScore = raw.homeScore,
+                                                    awayScore = raw.awayScore,
+                                                    actualHome = actualH,
+                                                    actualAway = actualA,
+                                                    isCanceled = isMatchCanceled,
+                                                    accuracyType = accuracyType
+                                                )
+                                            )
                                         }
                                         rows
                                     }
@@ -1324,14 +1356,20 @@ fun StandingsScreen(
                 ) {
                     Button(
                         onClick = {
-                            val pdfUri = viewModel.exportStandingsPdfUri(context, rankedLeaderboard)
-                            if (pdfUri != null) {
-                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "application/pdf"
-                                    putExtra(Intent.EXTRA_STREAM, pdfUri)
-                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            coroutineScope.launch {
+                                val pdfUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                    viewModel.exportStandingsPdfUri(context, allRankedLeaderboard)
                                 }
-                                context.startActivity(Intent.createChooser(intent, "Share Standings PDF"))
+                                if (pdfUri != null) {
+                                    val intent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "application/pdf"
+                                        putExtra(Intent.EXTRA_STREAM, pdfUri)
+                                        putExtra(Intent.EXTRA_SUBJECT, "Game_${activeMatchweek}_Standings.pdf")
+                                        clipData = android.content.ClipData.newRawUri("Standings PDF", pdfUri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(intent, "Share Standings PDF"))
+                                }
                             }
                         },
                         modifier = Modifier
@@ -1689,27 +1727,27 @@ private fun StandingsMatchBreakdownBar(
     isDark: Boolean
 ) {
     val actualText = when {
-        rowData.isCanceled -> stringResource(R.string.match_breakdown_canceled_badge)
+        rowData.isCanceled -> AppStrings.get("match_breakdown_canceled_badge")
         rowData.actualHome != null && rowData.actualAway != null -> "${rowData.actualHome}-${rowData.actualAway}"
         else -> "---"
     }
     val pickText = if (rowData.homeScore == rowData.awayScore) {
-        "${rowData.homeScore} - ${rowData.awayScore} ${stringResource(R.string.match_breakdown_draw_suffix)}"
+        "${rowData.homeScore} - ${rowData.awayScore} ${AppStrings.get("match_breakdown_draw_suffix")}"
     } else {
         "${rowData.homeScore} - ${rowData.awayScore}"
     }
 
     val badgeLabel = when (rowData.accuracyType) {
-        ScoringCalculator.AccuracyType.EXACT -> stringResource(R.string.match_breakdown_exact_badge)
-        ScoringCalculator.AccuracyType.MARGIN -> stringResource(R.string.match_breakdown_margin_badge)
+        ScoringCalculator.AccuracyType.EXACT -> AppStrings.get("match_breakdown_exact_badge")
+        ScoringCalculator.AccuracyType.MARGIN -> AppStrings.get("match_breakdown_margin_badge")
         ScoringCalculator.AccuracyType.OUTCOME -> if (rowData.homeScore == rowData.awayScore) {
-            stringResource(R.string.match_breakdown_draw_badge)
+            AppStrings.get("match_breakdown_draw_badge")
         } else {
-            stringResource(R.string.match_breakdown_winner_badge)
+            AppStrings.get("match_breakdown_winner_badge")
         }
-        ScoringCalculator.AccuracyType.MISS -> stringResource(R.string.match_breakdown_miss_badge)
-        ScoringCalculator.AccuracyType.CANCELED -> stringResource(R.string.match_breakdown_canceled_badge)
-        null -> stringResource(R.string.match_breakdown_pending_badge)
+        ScoringCalculator.AccuracyType.MISS -> AppStrings.get("match_breakdown_miss_badge")
+        ScoringCalculator.AccuracyType.CANCELED -> AppStrings.get("match_breakdown_canceled_badge")
+        null -> AppStrings.get("match_breakdown_pending_badge")
     }
 
     val badgeBorderColor: Color
@@ -1776,7 +1814,7 @@ private fun StandingsMatchBreakdownBar(
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = stringResource(R.string.match_breakdown_actual_pick, actualText, pickText),
+                    text = AppStrings.format("match_breakdown_actual_pick", actualText, pickText),
                     fontSize = 11.sp,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,

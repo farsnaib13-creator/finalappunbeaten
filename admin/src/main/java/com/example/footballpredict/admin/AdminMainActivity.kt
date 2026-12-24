@@ -9,7 +9,9 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.os.Bundle
+import com.example.footballpredict.admin.util.showAutoDismissSnackbar
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,6 +22,10 @@ import androidx.camera.core.Preview as CameraPreview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowLeft
@@ -89,6 +95,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -117,6 +124,7 @@ import com.example.footballpredict.admin.api.PremierLeagueApiRepository
 import com.example.footballpredict.admin.db.AdminFixtureEntity
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminPredictionEntity
+import com.example.footballpredict.admin.scoring.AdminPredictionJsonCache
 import com.example.footballpredict.admin.scoring.PrizeCalculator
 import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
@@ -128,7 +136,6 @@ import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.json.JSONArray
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
@@ -172,7 +179,7 @@ class AdminMainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val activationManager = AdminActivationManager(applicationContext)
         setContent {
-            var isDarkTheme by remember { mutableStateOf(true) }
+            var isDarkTheme by rememberSaveable { mutableStateOf(true) }
             val isActivated by activationManager.isActivated.collectAsState()
 
             MaterialTheme(
@@ -244,6 +251,7 @@ fun AdminAppContent(
     val allPredictions by viewModel.allPredictions.collectAsState()
     val currentMatchResults by viewModel.currentMatchResults.collectAsState()
     val currentFixtures by viewModel.currentFixtures.collectAsState()
+    val preParsedPredictionDisplayById by viewModel.preParsedPredictionDisplayById.collectAsState()
     val statusMessage by viewModel.statusMessage.collectAsState()
     val duplicateWarningMessage by viewModel.duplicateWarningMessage.collectAsState()
     val resultsQrBitmap by viewModel.resultsQrBitmap.collectAsState()
@@ -256,8 +264,8 @@ fun AdminAppContent(
     val entryFee by viewModel.entryFee.collectAsState()
 
     val latestReceivingLocked by rememberUpdatedState(isMatchweekLocked)
-    var selectedTab by remember { mutableStateOf(0) } // 0: Fixtures, 1: Results, 2: Standings, 3: Predict, 4: Preds
-    var showAdminScanner by remember { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf(0) } // 0: Fixtures, 1: Results, 2: Standings, 3: Predict, 4: Preds
+    var showAdminScanner by rememberSaveable { mutableStateOf(false) }
 
     LaunchedEffect(scanComplete, showAdminScanner) {
         if (scanComplete && showAdminScanner) {
@@ -265,9 +273,9 @@ fun AdminAppContent(
             viewModel.resetScanCompletion()
         }
     }
-    var showSmsImportDialog by remember { mutableStateOf(false) }
-    var showAdminWifiReceiveQrDialog by remember { mutableStateOf(false) }
-    var pendingAdminWifiQrRaw by remember { mutableStateOf<String?>(null) }
+    var showSmsImportDialog by rememberSaveable { mutableStateOf(false) }
+    var showAdminWifiReceiveQrDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingAdminWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
     var wifiStatusText by remember { mutableStateOf("Listening on port ${WifiDirectTransferHelper.DEFAULT_PORT}") }
     var localIp by remember { mutableStateOf(WifiDirectTransferHelper.getLocalIpAddress()) }
 
@@ -399,9 +407,13 @@ fun AdminAppContent(
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val snackbarHostState = remember { SnackbarHostState() }
 
+    BackHandler(enabled = drawerState.isOpen) {
+        coroutineScope.launch { drawerState.close() }
+    }
+
     LaunchedEffect(statusMessage) {
         statusMessage?.let { msg ->
-            val result = snackbarHostState.showSnackbar(
+            val result = snackbarHostState.showAutoDismissSnackbar(
                 message = msg,
                 actionLabel = if (msg.contains("predictions", ignoreCase = true) || msg.contains("saved", ignoreCase = true)) "View" else null
             )
@@ -766,8 +778,8 @@ fun AdminAppContent(
                         val feePerPlayer = entryFee.toIntOrNull() ?: 0
                         val collectedAmount = paidCount * feePerPlayer
                         val pendingAmount = unpaidCount * feePerPlayer
-                        var paymentFilter by remember(selectedMatchweek) { mutableStateOf("ALL") }
-                        var entryFeeDraft by remember(selectedMatchweek, entryFee) { mutableStateOf(entryFee) }
+                        var paymentFilter by rememberSaveable(selectedMatchweek) { mutableStateOf("ALL") }
+                        var entryFeeDraft by rememberSaveable(selectedMatchweek, entryFee) { mutableStateOf(entryFee) }
                         val filteredPredictions = remember(allPredictions, paymentFilter) {
                             when (paymentFilter) {
                                 "PAID" -> allPredictions.filter { it.isPaid }
@@ -775,11 +787,19 @@ fun AdminAppContent(
                                 else -> allPredictions
                             }
                         }
+                        val receivedPredsListState = rememberLazyListState()
+                        val showReceivedPredsScrollToTop by remember {
+                            derivedStateOf {
+                                receivedPredsListState.firstVisibleItemIndex >= 2
+                            }
+                        }
+                        Box(modifier = Modifier.fillMaxSize()) {
                         LazyColumn(
+                            state = receivedPredsListState,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .testTag("admin_received_preds_list"),
-                            contentPadding = PaddingValues(16.dp),
+                            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 88.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             item {
@@ -1323,13 +1343,14 @@ fun AdminAppContent(
                                     AdminPredictionCard(
                                         pred = pred,
                                         fixtures = currentFixtures,
+                                        preParsedPicks = preParsedPredictionDisplayById[pred.id],
                                         isLocked = isMatchweekLocked,
                                         entryFee = feePerPlayer,
                                         onTogglePaid = { viewModel.togglePredictionPaid(pred) },
                                         onDeleteClick = {
                                             if (isMatchweekLocked) {
                                                 coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar("Game #$selectedMatchweek is locked. Predictions cannot be deleted after locking.")
+                                                    snackbarHostState.showAutoDismissSnackbar("Game #$selectedMatchweek is locked. Predictions cannot be deleted after locking.")
                                                 }
                                             } else {
                                                 predictionPendingDelete = pred
@@ -1338,6 +1359,25 @@ fun AdminAppContent(
                                     )
                                 }
                             }
+                        }
+                        AdminScrollToTopFab(
+                            visible = showReceivedPredsScrollToTop,
+                            testTag = "admin_all_picks_scroll_to_top_fab",
+                            onClick = {
+                                coroutineScope.launch {
+                                    if (receivedPredsListState.firstVisibleItemIndex > 12) {
+                                        receivedPredsListState.scrollToItem(12)
+                                    }
+                                    receivedPredsListState.animateScrollToItem(0)
+                                    if (receivedPredsListState.firstVisibleItemIndex > 0 || receivedPredsListState.firstVisibleItemScrollOffset > 0) {
+                                        receivedPredsListState.scrollToItem(0)
+                                    }
+                                }
+                            },
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(16.dp)
+                        )
                         }
                     }
                     5 -> {
@@ -1769,7 +1809,7 @@ fun AdminAppContent(
             payloadJson = payload,
             onDismiss = { wifiAllPicksPayload = null },
             onSentSuccess = { msg ->
-                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
             }
         )
     }
@@ -1957,7 +1997,7 @@ fun AdminAppContent(
                             if (ok) {
                                 showSmsImportDialog = false
                                 coroutineScope.launch {
-                                    snackbarHostState.showSnackbar(msg)
+                                    snackbarHostState.showAutoDismissSnackbar(msg)
                                 }
                             } else {
                                 smsErrorText = msg
@@ -2045,54 +2085,38 @@ private fun parseAdminPredictionBreakdownRows(
     fixtures: List<AdminFixtureEntity>
 ): List<AdminMatchBreakdownRow> {
     if (predictionsJson.isBlank()) return emptyList()
-    val predRows = mutableListOf<AdminMatchBreakdownRow>()
-    try {
-        val pArray = JSONArray(predictionsJson)
-        for (i in 0 until pArray.length()) {
-            val pObj = pArray.getJSONObject(i)
-            val fixtureId = pObj.optInt("fixtureId", pObj.optInt("id"))
-            val fixture = fixturesById[fixtureId] ?: fixtures.getOrNull(i)
-            val rawHome = pObj.optString("home", pObj.optString("h", "")).trim()
-            val rawAway = pObj.optString("away", pObj.optString("a", "")).trim()
-            val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-            } else {
-                rawHome
-            }
-            val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-            } else {
-                rawAway
-            }
-            val pHome = pObj.optInt("homeScore", pObj.optInt("hs"))
-            val pAway = pObj.optInt("awayScore", pObj.optInt("as"))
-            val actual = matchResultsMap[fixtureId]
-            val accuracyType = if (actual != null) {
-                ScoringCalculator.getAccuracyType(
-                    predHome = pHome,
-                    predAway = pAway,
-                    actualHome = actual.homeScore,
-                    actualAway = actual.awayScore,
-                    isCanceled = actual.isCanceled
-                )
-            } else {
-                null
-            }
-            predRows.add(
-                AdminMatchBreakdownRow(
-                    home = home,
-                    away = away,
-                    predHome = pHome,
-                    predAway = pAway,
-                    actualHome = actual?.takeIf { !it.isCanceled }?.homeScore,
-                    actualAway = actual?.takeIf { !it.isCanceled }?.awayScore,
-                    isCanceled = actual?.isCanceled == true,
-                    accuracyType = accuracyType
-                )
+    val rawPicks = AdminPredictionJsonCache.parse(predictionsJson)
+    if (rawPicks.isEmpty()) return emptyList()
+    val predRows = ArrayList<AdminMatchBreakdownRow>(rawPicks.size)
+    for (i in rawPicks.indices) {
+        val raw = rawPicks[i]
+        val fixture = fixturesById[raw.fixtureId] ?: fixtures.getOrNull(i)
+        val home = AdminPredictionJsonCache.resolveHomeName(raw.home, fixture?.homeTeamName)
+        val away = AdminPredictionJsonCache.resolveAwayName(raw.away, fixture?.awayTeamName)
+        val actual = matchResultsMap[raw.fixtureId]
+        val accuracyType = if (actual != null) {
+            ScoringCalculator.getAccuracyType(
+                predHome = raw.homeScore,
+                predAway = raw.awayScore,
+                actualHome = actual.homeScore,
+                actualAway = actual.awayScore,
+                isCanceled = actual.isCanceled
             )
+        } else {
+            null
         }
-    } catch (e: Exception) {
-        e.printStackTrace()
+        predRows.add(
+            AdminMatchBreakdownRow(
+                home = home,
+                away = away,
+                predHome = raw.homeScore,
+                predAway = raw.awayScore,
+                actualHome = actual?.takeIf { !it.isCanceled }?.homeScore,
+                actualAway = actual?.takeIf { !it.isCanceled }?.awayScore,
+                isCanceled = actual?.isCanceled == true,
+                accuracyType = accuracyType
+            )
+        )
     }
     return predRows
 }
@@ -2113,8 +2137,8 @@ fun AdminStandingsTab(
     val fixturesById = remember(fixtures) {
         fixtures.associateBy { it.id }
     }
-    var expandedUserKey by remember { mutableStateOf<String?>(null) }
-    var searchQuery by remember { mutableStateOf("") }
+    var expandedUserKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val firstPrize by viewModel.firstPrize.collectAsState()
     val secondPrize by viewModel.secondPrize.collectAsState()
@@ -2123,13 +2147,13 @@ fun AdminStandingsTab(
     val fifthPrize by viewModel.fifthPrize.collectAsState()
     val prizeMode by viewModel.prizeMode.collectAsState()
 
-    var tempFirst by remember(selectedMatchweek, firstPrize) { mutableStateOf(firstPrize) }
-    var tempSecond by remember(selectedMatchweek, secondPrize) { mutableStateOf(secondPrize) }
-    var tempThird by remember(selectedMatchweek, thirdPrize) { mutableStateOf(thirdPrize) }
-    var tempFourth by remember(selectedMatchweek, fourthPrize) { mutableStateOf(fourthPrize) }
-    var tempFifth by remember(selectedMatchweek, fifthPrize) { mutableStateOf(fifthPrize) }
-    var tempPrizeMode by remember(selectedMatchweek, prizeMode) { mutableStateOf(prizeMode) }
-    var showConfirmDialog by remember { mutableStateOf(false) }
+    var tempFirst by rememberSaveable(selectedMatchweek, firstPrize) { mutableStateOf(firstPrize) }
+    var tempSecond by rememberSaveable(selectedMatchweek, secondPrize) { mutableStateOf(secondPrize) }
+    var tempThird by rememberSaveable(selectedMatchweek, thirdPrize) { mutableStateOf(thirdPrize) }
+    var tempFourth by rememberSaveable(selectedMatchweek, fourthPrize) { mutableStateOf(fourthPrize) }
+    var tempFifth by rememberSaveable(selectedMatchweek, fifthPrize) { mutableStateOf(fifthPrize) }
+    var tempPrizeMode by rememberSaveable(selectedMatchweek, prizeMode) { mutableStateOf(prizeMode) }
+    var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var wifiStandingsPayload by remember { mutableStateOf<String?>(null) }
 
     val hasUnsavedPrizeEdits = remember(
@@ -2180,8 +2204,17 @@ fun AdminStandingsTab(
         PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode)
     }
 
-    val sharesByRank = remember(rankedLeaderboard, savedPools) {
-        PrizeCalculator.computePrizeShares(rankedLeaderboard, savedPools)
+    val hasScoredMatches = remember(rankedLeaderboard, currentMatchResults) {
+        rankedLeaderboard.any { it.second.points > 0 } ||
+            currentMatchResults.any { !it.isPending && !it.isCanceled }
+    }
+
+    val sharesByRank = remember(rankedLeaderboard, savedPools, hasScoredMatches) {
+        if (hasScoredMatches) {
+            PrizeCalculator.computePrizeShares(rankedLeaderboard, savedPools)
+        } else {
+            emptyMap()
+        }
     }
 
     val topFive = remember(rankedLeaderboard) {
@@ -2206,9 +2239,33 @@ fun AdminStandingsTab(
         }
     }
 
+    val standingsListState = rememberLazyListState()
+    val showStandingsScrollToTop by remember {
+        derivedStateOf {
+            standingsListState.firstVisibleItemIndex >= 2
+        }
+    }
+
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = Color.Transparent
+        containerColor = Color.Transparent,
+        floatingActionButton = {
+            AdminScrollToTopFab(
+                visible = showStandingsScrollToTop,
+                testTag = "admin_standings_scroll_to_top_fab",
+                onClick = {
+                    coroutineScope.launch {
+                        if (standingsListState.firstVisibleItemIndex > 12) {
+                            standingsListState.scrollToItem(12)
+                        }
+                        standingsListState.animateScrollToItem(0)
+                        if (standingsListState.firstVisibleItemIndex > 0 || standingsListState.firstVisibleItemScrollOffset > 0) {
+                            standingsListState.scrollToItem(0)
+                        }
+                    }
+                }
+            )
+        }
     ) { innerPadding ->
         BoxWithConstraints(
             modifier = Modifier
@@ -2220,11 +2277,12 @@ fun AdminStandingsTab(
         val isDarkRowSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
         val rowPrizeColor = if (isDarkRowSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
         LazyColumn(
+            state = standingsListState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
                 .testTag("admin_standings_list"),
-            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+            contentPadding = PaddingValues(start = 14.dp, top = 14.dp, end = 14.dp, bottom = 84.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             item(key = "admin_prize_setup") {
@@ -2396,7 +2454,7 @@ fun AdminStandingsTab(
                                     text = if (isPercentInputMode) {
                                         PrizeCalculator.formatPercent(liveTotalPool)
                                     } else {
-                                        "${liveTotalPool.toInt()} Nfk"
+                                        PrizeCalculator.formatNakfaCompact(liveTotalPool)
                                     },
                                     fontSize = 15.sp,
                                     fontWeight = FontWeight.ExtraBold,
@@ -2591,7 +2649,7 @@ fun AdminStandingsTab(
                                             }
                                             context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
                                         } else {
-                                            snackbarHostState.showSnackbar("Unable to prepare Standings & Results .fnc file.")
+                                            snackbarHostState.showAutoDismissSnackbar("Unable to prepare Standings & Results .fnc file.")
                                         }
                                     }
                                 },
@@ -2629,10 +2687,15 @@ fun AdminStandingsTab(
                                         val effectiveP5 = if (hasUnsavedPrizeEdits) tempFifth else fifthPrize
                                         val effectiveMode = if (hasUnsavedPrizeEdits) tempPrizeMode else prizeMode
                                         val uri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                                            val fullLeaderboard = if (rankedLeaderboard.size >= allPredictions.size && rankedLeaderboard.isNotEmpty()) {
+                                                rankedLeaderboard
+                                            } else {
+                                                AdminViewModel.computeRankedStandings(allPredictions, currentMatchResults)
+                                            }
                                             PdfGenerator.generateStandingsPdf(
                                                 context = context,
                                                 matchweek = selectedMatchweek,
-                                                leaderboard = rankedLeaderboard,
+                                                leaderboard = fullLeaderboard,
                                                 firstPrize = effectiveP1,
                                                 secondPrize = effectiveP2,
                                                 thirdPrize = effectiveP3,
@@ -2646,10 +2709,12 @@ fun AdminStandingsTab(
                                             val intent = Intent(Intent.ACTION_SEND).apply {
                                                 type = "application/pdf"
                                                 putExtra(Intent.EXTRA_STREAM, it)
+                                                putExtra(Intent.EXTRA_SUBJECT, "Game_${selectedMatchweek}_Standings.pdf")
+                                                clipData = android.content.ClipData.newRawUri("Standings PDF", it)
                                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                             }
                                             context.startActivity(Intent.createChooser(intent, "Share Standings PDF"))
-                                        } ?: snackbarHostState.showSnackbar("Unable to export Standings PDF file.")
+                                        } ?: snackbarHostState.showAutoDismissSnackbar("Unable to export Standings PDF file.")
                                     }
                                 },
                                 modifier = Modifier
@@ -2683,7 +2748,7 @@ fun AdminStandingsTab(
                                         if (payload != null) {
                                             wifiStandingsPayload = payload
                                         } else {
-                                            snackbarHostState.showSnackbar("Unable to prepare standings payload.")
+                                            snackbarHostState.showAutoDismissSnackbar("Unable to prepare standings payload.")
                                         }
                                     }
                                 },
@@ -2980,7 +3045,7 @@ fun AdminStandingsTab(
                                             onPrizeClick = {
                                                 expandedUserKey = rowKey
                                                 coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar(
+                                                    snackbarHostState.showAutoDismissSnackbar(
                                                         "${item.username} • #$rank • $prizeShareLabel"
                                                     )
                                                 }
@@ -3019,7 +3084,7 @@ fun AdminStandingsTab(
                                             onPrizeClick = {
                                                 expandedUserKey = rowKey
                                                 coroutineScope.launch {
-                                                    snackbarHostState.showSnackbar(
+                                                    snackbarHostState.showAutoDismissSnackbar(
                                                         "${item.username} • #$rank • $prizeShareLabel"
                                                     )
                                                 }
@@ -3138,7 +3203,7 @@ fun AdminStandingsTab(
                                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
                             Text(
-                                text = if (isPctConfirm) PrizeCalculator.formatPercent(amount) else "${amount.toInt()} Nfk",
+                                text = if (isPctConfirm) PrizeCalculator.formatPercent(amount) else PrizeCalculator.formatNakfaCompact(amount),
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (amount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -3153,7 +3218,7 @@ fun AdminStandingsTab(
                     ) {
                         Text(if (isPctConfirm) "Total Allocated" else "Total Pool", fontSize = 13.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text = if (isPctConfirm) PrizeCalculator.formatPercent(confirmTotal) else "${confirmTotal.toInt()} Nfk",
+                            text = if (isPctConfirm) PrizeCalculator.formatPercent(confirmTotal) else PrizeCalculator.formatNakfaCompact(confirmTotal),
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary
@@ -3167,7 +3232,7 @@ fun AdminStandingsTab(
                         viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
                         showConfirmDialog = false
                         coroutineScope.launch {
-                            snackbarHostState.showSnackbar("Prizes saved for Game #$selectedMatchweek!")
+                            snackbarHostState.showAutoDismissSnackbar("Prizes saved for Game #$selectedMatchweek!")
                         }
                     },
                     modifier = Modifier.testTag("admin_confirm_save_prizes_button")
@@ -3190,7 +3255,7 @@ fun AdminStandingsTab(
             payloadJson = payload,
             onDismiss = { wifiStandingsPayload = null },
             onSentSuccess = { msg ->
-                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
             }
         )
     }
@@ -3872,11 +3937,11 @@ fun AdminFixturePublisherTab(
                     onClick = {
                         if (isMatchweekLocked) {
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Game #$selectedMatchweek is locked after All Picks.")
+                                snackbarHostState.showAutoDismissSnackbar("Game #$selectedMatchweek is locked after All Picks.")
                             }
                         } else if (isFixturesPosted) {
                             coroutineScope.launch {
-                                snackbarHostState.showSnackbar("Tap 'Edit' in the list below before adding new fixtures.")
+                                snackbarHostState.showAutoDismissSnackbar("Tap 'Edit' in the list below before adding new fixtures.")
                             }
                         } else {
                             showAddDialog = true
@@ -4260,7 +4325,7 @@ fun AdminFixturePublisherTab(
                                                     .height(48.dp)
                                                     .clickable {
                                                         coroutineScope.launch {
-                                                            snackbarHostState.showSnackbar("Tap 'Edit' at the bottom of the list first to drag & reorder matches.")
+                                                            snackbarHostState.showAutoDismissSnackbar("Tap 'Edit' at the bottom of the list first to drag & reorder matches.")
                                                         }
                                                     }
                                                     .background(
@@ -4328,7 +4393,7 @@ fun AdminFixturePublisherTab(
                                                     } else {
                                                         "Tap 'Edit' in the list below first to delete a match."
                                                     }
-                                                    snackbarHostState.showSnackbar(reason)
+                                                    snackbarHostState.showAutoDismissSnackbar(reason)
                                                 }
                                             } else {
                                                 viewModel.deleteMatchFixture(fixtureId)
@@ -4858,7 +4923,7 @@ fun AdminFixturePublisherTab(
                     onClick = {
                         showClearConfirmDialog = false
                         viewModel.clearMatchweekAndStartNew(forceClear = true) { _, msg ->
-                            coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                            coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
                         }
                     },
                     modifier = Modifier.testTag("admin_clear_matchweek_confirm_yes")
@@ -4881,7 +4946,7 @@ fun AdminFixturePublisherTab(
             payloadJson = payload,
             onDismiss = { wifiFixturesPayload = null },
             onSentSuccess = { msg ->
-                coroutineScope.launch { snackbarHostState.showSnackbar(msg) }
+                coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
             }
         )
     }
@@ -5945,7 +6010,7 @@ fun AdminSelfPredictTab(
 ) {
     val publishedFixtures by viewModel.publishedFixtures.collectAsState()
     val allPredictions by viewModel.allPredictions.collectAsState()
-    var username by remember { mutableStateOf("") }
+    var username by rememberSaveable { mutableStateOf("") }
     var errorMsg by remember { mutableStateOf<String?>(null) }
     var successMsg by remember { mutableStateOf<String?>(null) }
     var resetCounter by remember { mutableStateOf(0) }
@@ -5971,11 +6036,19 @@ fun AdminSelfPredictTab(
         )
     }
 
+    val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
+    val showScrollToTop by remember {
+        derivedStateOf { scrollState.value > 350 }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
+            .verticalScroll(scrollState)
+            .padding(16.dp)
+            .testTag("admin_predict_scroll_container"),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column {
@@ -6282,7 +6355,52 @@ fun AdminSelfPredictTab(
             ) {
                 Text("Submit Admin Prediction", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
-            Spacer(modifier = Modifier.height(24.dp))
+            Spacer(modifier = Modifier.height(72.dp))
+        }
+    }
+    AdminScrollToTopFab(
+        visible = showScrollToTop,
+        testTag = "admin_predict_scroll_to_top_fab",
+        onClick = {
+            coroutineScope.launch {
+                scrollState.animateScrollTo(0)
+            }
+        },
+        modifier = Modifier
+            .align(Alignment.BottomEnd)
+            .padding(16.dp)
+    )
+    }
+}
+
+@Composable
+private fun AdminScrollToTopFab(
+    visible: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    AnimatedVisibility(
+        visible = visible,
+        enter = fadeIn() + scaleIn(),
+        exit = fadeOut() + scaleOut(),
+        modifier = modifier
+    ) {
+        FloatingActionButton(
+            onClick = onClick,
+            shape = CircleShape,
+            containerColor = MaterialTheme.colorScheme.secondaryContainer,
+            contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+            modifier = Modifier
+                .size(48.dp)
+                .testTag(testTag)
+        ) {
+            Icon(
+                imageVector = Icons.Default.KeyboardArrowUp,
+                contentDescription = "Scroll to top",
+                modifier = Modifier.size(24.dp)
+            )
         }
     }
 }
@@ -6291,6 +6409,7 @@ fun AdminSelfPredictTab(
 fun AdminPredictionCard(
     pred: AdminPredictionEntity,
     fixtures: List<AdminFixtureEntity> = emptyList(),
+    preParsedPicks: List<Pair<String, String>>? = null,
     isLocked: Boolean = false,
     entryFee: Int = 0,
     onTogglePaid: (() -> Unit)? = null,
@@ -6300,36 +6419,16 @@ fun AdminPredictionCard(
         UsernameUtils.initials(pred.username)
     }
 
-    val fixturesById = remember(fixtures) {
-        fixtures.associateBy { it.id }
-    }
-
-    val parsedPredictions = remember(pred.predictionsJson, fixtures) {
-        val list = mutableListOf<Pair<String, String>>()
-        try {
-            val arr = JSONArray(pred.predictionsJson)
-            for (i in 0 until arr.length()) {
-                val obj = arr.getJSONObject(i)
-                val fixtureId = obj.optInt("fixtureId", obj.optInt("id", -1))
-                val fixture = fixturesById[fixtureId] ?: fixtures.getOrNull(i)
-                val rawHome = obj.optString("home", obj.optString("h", "")).trim()
-                val rawAway = obj.optString("away", obj.optString("a", "")).trim()
-                val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                    fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-                } else {
-                    rawHome
-                }
-                val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                    fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-                } else {
-                    rawAway
-                }
-                val hScore = obj.optInt("homeScore", obj.optInt("hs", 0))
-                val aScore = obj.optInt("awayScore", obj.optInt("as", 0))
-                list.add("$home vs $away" to "$hScore - $aScore")
-            }
-        } catch (e: Exception) {
-            e.printStackTrace()
+    val parsedPredictions = preParsedPicks ?: remember(pred.predictionsJson, fixtures) {
+        val rawPicks = AdminPredictionJsonCache.parse(pred.predictionsJson)
+        val fixturesById = fixtures.associateBy { it.id }
+        val list = ArrayList<Pair<String, String>>(rawPicks.size)
+        for (i in rawPicks.indices) {
+            val raw = rawPicks[i]
+            val fixture = fixturesById[raw.fixtureId] ?: fixtures.getOrNull(i)
+            val home = AdminPredictionJsonCache.resolveHomeName(raw.home, fixture?.homeTeamName)
+            val away = AdminPredictionJsonCache.resolveAwayName(raw.away, fixture?.awayTeamName)
+            list.add("$home vs $away" to "${raw.homeScore} - ${raw.awayScore}")
         }
         list
     }

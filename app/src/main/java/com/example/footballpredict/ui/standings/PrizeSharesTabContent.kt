@@ -22,9 +22,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.footballpredict.R
 import com.example.footballpredict.data.scoring.PrizeCalculator
 import com.example.footballpredict.data.scoring.PrizePools
+import com.example.footballpredict.data.settings.AppStrings
 import java.math.BigDecimal
 import java.math.RoundingMode
 
@@ -128,14 +128,14 @@ fun StandingsAdminPrizeSharesBanner(
                         Box(contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Default.EmojiEvents,
-                                contentDescription = stringResource(R.string.prize_shares_banner_title),
+                                contentDescription = AppStrings.get("prize_shares_banner_title"),
                                 tint = Color(0xFFFDE68A),
                                 modifier = Modifier.size(15.dp)
                             )
                         }
                     }
                     Text(
-                        text = stringResource(R.string.prize_shares_banner_title),
+                        text = AppStrings.get("prize_shares_banner_title"),
                         fontSize = 12.sp,
                         fontWeight = FontWeight.ExtraBold,
                         letterSpacing = 0.6.sp,
@@ -149,7 +149,7 @@ fun StandingsAdminPrizeSharesBanner(
                     shape = RoundedCornerShape(999.dp)
                 ) {
                     Text(
-                        text = stringResource(R.string.prize_shares_pool_badge),
+                        text = AppStrings.get("prize_shares_pool_badge"),
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold,
                         color = Color(0xFFFDE68A),

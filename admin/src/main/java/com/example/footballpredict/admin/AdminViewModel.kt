@@ -10,6 +10,7 @@ import com.example.footballpredict.admin.archive.DatabaseArchiver
 import com.example.footballpredict.admin.archive.PredictionBackupManager
 import com.example.footballpredict.admin.archive.PredictionBackupSummary
 import com.example.footballpredict.admin.db.*
+import com.example.footballpredict.admin.scoring.AdminPredictionJsonCache
 import com.example.footballpredict.admin.scoring.PrizeCalculator
 import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
@@ -142,6 +143,34 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { mw -> dao.getFixturesForMatchweek(mw) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val preParsedPredictionDisplayById: StateFlow<Map<Int, List<Pair<String, String>>>> = combine(
+        allPredictions,
+        currentFixtures
+    ) { preds, fixtures ->
+        if (preds.isEmpty()) {
+            emptyMap()
+        } else {
+            val fixturesById = fixtures.associateBy { it.id }
+            val result = HashMap<Int, List<Pair<String, String>>>(preds.size * 2)
+            for (pred in preds) {
+                val rawPicks = AdminPredictionJsonCache.parse(pred.predictionsJson)
+                val rows = ArrayList<Pair<String, String>>(rawPicks.size)
+                for (i in rawPicks.indices) {
+                    val raw = rawPicks[i]
+                    val fixture = fixturesById[raw.fixtureId] ?: fixtures.getOrNull(i)
+                    val home = AdminPredictionJsonCache.resolveHomeName(raw.home, fixture?.homeTeamName)
+                    val away = AdminPredictionJsonCache.resolveAwayName(raw.away, fixture?.awayTeamName)
+                    rows.add("$home vs $away" to "${raw.homeScore} - ${raw.awayScore}")
+                }
+                result[pred.id] = rows
+            }
+            result
+        }
+    }
+        .flowOn(Dispatchers.Default)
+        .distinctUntilChanged()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
     private val _availableBackups = MutableStateFlow<List<PredictionBackupSummary>>(emptyList())
     val availableBackups: StateFlow<List<PredictionBackupSummary>> = _availableBackups.asStateFlow()
 
@@ -261,14 +290,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 }
 
                 val scheduleByWeek = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.allFixturesByMatchweek
-                val scheduleWeek = if (scheduleByWeek.containsKey(targetGameNumber)) {
-                    targetGameNumber
-                } else {
-                    com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27.getRecommendedNextMatchweek(System.currentTimeMillis())
-                }
+                // Always suggest upcoming Premier League fixtures based on the current system date/time,
+                // never on the custom Game Number entered by the Admin.
+                val scheduleWeek = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27
+                    .getRecommendedNextMatchweek(System.currentTimeMillis())
                 val scheduled = scheduleByWeek[scheduleWeek] ?: emptyList()
                 if (scheduled.isEmpty()) {
-                    _statusMessage.value = "No scheduled Premier League fixtures found for Game #$targetGameNumber."
+                    _statusMessage.value = "No upcoming Premier League fixtures found for system date (MW$scheduleWeek)."
                     return@withLock
                 }
 
@@ -318,9 +346,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     localWriteGeneration = 0L
                 }
                 _statusMessage.value = if (clearExistingPredictions && existingPredsCount > 0) {
-                    "Backed up & cleared $existingPredsCount prediction(s), and loaded ${entities.size} suggested fixtures for Game #$targetGameNumber."
+                    "Backed up & cleared $existingPredsCount prediction(s), and loaded ${entities.size} upcoming PL MW$scheduleWeek fixtures for Game #$targetGameNumber."
                 } else {
-                    "Suggested & loaded ${entities.size} GMT+3 fixtures for Game #$targetGameNumber."
+                    "Suggested & loaded ${entities.size} upcoming PL MW$scheduleWeek GMT+3 fixtures for Game #$targetGameNumber."
                 }
             }
         }
@@ -2009,23 +2037,19 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val leaderboardRowsList = mutableListOf<LeaderboardRow>()
 
             userPredictions.forEach { userPred ->
-                val pArray = JSONArray(userPred.predictionsJson)
+                val rawPicks = AdminPredictionJsonCache.parse(userPred.predictionsJson)
                 var userTotalPoints = 0
                 var exactCount = 0
                 var marginCount = 0
                 var outcomeCount = 0
 
-                for (i in 0 until pArray.length()) {
-                    val pObj = pArray.getJSONObject(i)
-                    val fixtureId = pObj.getInt("fixtureId")
-                    val pHome = pObj.getInt("homeScore")
-                    val pAway = pObj.getInt("awayScore")
-
-                    val actual = matchResultMap[fixtureId]
+                for (i in rawPicks.indices) {
+                    val raw = rawPicks[i]
+                    val actual = matchResultMap[raw.fixtureId]
                     if (actual != null) {
                         val pts = ScoringCalculator.calculatePoints(
-                            predHome = pHome,
-                            predAway = pAway,
+                            predHome = raw.homeScore,
+                            predAway = raw.awayScore,
                             actualHome = actual.homeScore,
                             actualAway = actual.awayScore,
                             isCanceled = actual.isCanceled
@@ -2055,7 +2079,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val ranked = PrizeCalculator.sortAndRankLeaderboard(leaderboardRowsList)
-            val pctSharesByRank = PrizeCalculator.computePercentageShares(ranked, pools)
+            val hasScoredMatches = leaderboardRowsList.any { it.points > 0 } ||
+                resolvedResults.any { !it.isPending && !it.isCanceled }
+            val pctSharesByRank = if (hasScoredMatches) {
+                PrizeCalculator.computePercentageShares(ranked, pools)
+            } else {
+                emptyMap()
+            }
 
             val scoresJsonArray = JSONArray()
             resolvedResults.forEach { r ->
@@ -2293,6 +2323,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val list = ArrayList<LeaderboardRow>(allPredictions.size)
             if (matchResultsMap.isEmpty()) {
                 for (pred in allPredictions) {
+                    // Pre-warm cache on Dispatchers.Default so expanding Standings rows is instant
+                    AdminPredictionJsonCache.parse(pred.predictionsJson)
                     list.add(
                         LeaderboardRow(
                             username = pred.username,
@@ -2313,32 +2345,24 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     var exacts = 0
                     var margins = 0
                     var outcomes = 0
-                    try {
-                        val pArray = JSONArray(pred.predictionsJson)
-                        val len = pArray.length()
-                        for (i in 0 until len) {
-                            val pObj = pArray.getJSONObject(i)
-                            val fixtureId = pObj.optInt("fixtureId", pObj.optInt("id"))
-                            val actual = matchResultsMap[fixtureId] ?: continue
-                            if (actual.isCanceled) continue
-                            val pHome = pObj.optInt("homeScore", pObj.optInt("hs"))
-                            val pAway = pObj.optInt("awayScore", pObj.optInt("as"))
-                            val pts = ScoringCalculator.calculatePoints(
-                                predHome = pHome,
-                                predAway = pAway,
-                                actualHome = actual.homeScore,
-                                actualAway = actual.awayScore,
-                                isCanceled = false
-                            )
-                            userPoints += pts
-                            when (pts) {
-                                3 -> exacts++
-                                2 -> margins++
-                                1 -> outcomes++
-                            }
+                    val rawPicks = AdminPredictionJsonCache.parse(pred.predictionsJson)
+                    for (i in rawPicks.indices) {
+                        val raw = rawPicks[i]
+                        val actual = matchResultsMap[raw.fixtureId] ?: continue
+                        if (actual.isCanceled) continue
+                        val pts = ScoringCalculator.calculatePoints(
+                            predHome = raw.homeScore,
+                            predAway = raw.awayScore,
+                            actualHome = actual.homeScore,
+                            actualAway = actual.awayScore,
+                            isCanceled = false
+                        )
+                        userPoints += pts
+                        when (pts) {
+                            3 -> exacts++
+                            2 -> margins++
+                            1 -> outcomes++
                         }
-                    } catch (e: Exception) {
-                        e.printStackTrace()
                     }
                     list.add(
                         LeaderboardRow(

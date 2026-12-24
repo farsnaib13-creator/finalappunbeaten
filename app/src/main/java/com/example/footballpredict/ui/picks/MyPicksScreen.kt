@@ -15,6 +15,11 @@ import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.Preview as CameraPreview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -22,6 +27,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +42,7 @@ import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FastForward
 import androidx.compose.material.icons.filled.FastRewind
 import androidx.compose.material.icons.filled.FolderOpen
+import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
@@ -47,6 +54,7 @@ import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +77,7 @@ import com.example.footballpredict.ui.transfer.WifiDirectSendPanel
 import com.example.footballpredict.util.AllPicksPdfGenerator
 import com.example.footballpredict.util.UsernameUtils
 import com.example.footballpredict.util.WifiQrInfo
+import com.example.footballpredict.util.showAutoDismissSnackbar
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
 import kotlinx.coroutines.delay
@@ -86,6 +95,7 @@ fun MyPicksScreen(
     val context = LocalContext.current
     val activeMatchweek by viewModel.activeMatchweek.collectAsState()
     val participantPredictions by viewModel.participantPredictions.collectAsState()
+    val fixturesForPicks by viewModel.fixturesForPicks.collectAsState()
     val parsedParticipantPicks by viewModel.parsedParticipantPicks.collectAsState()
     val currentUsername by viewModel.currentUsername.collectAsState()
     val scanMessage by viewModel.scanMessage.collectAsState()
@@ -99,7 +109,7 @@ fun MyPicksScreen(
     val adminLockedAt by viewModel.adminLockedAt.collectAsState()
 
     val localDeviceId = remember { viewModel.localDeviceId }
-    var searchQuery by remember { mutableStateOf("") }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
 
     val sortedParticipantPicks = remember(parsedParticipantPicks, searchQuery) {
         val q = searchQuery.trim().lowercase()
@@ -122,12 +132,12 @@ fun MyPicksScreen(
             .keys
     }
 
-    var showScannerDialog by remember { mutableStateOf(false) }
-    var showReceiveOptionsDialog by remember { mutableStateOf(false) }
-    var showTransferModal by remember { mutableStateOf(false) }
-    var transferInitialTab by remember { mutableStateOf(0) }
-    var showWifiReceiveDialog by remember { mutableStateOf(false) }
-    var pendingWifiQrRaw by remember { mutableStateOf<String?>(null) }
+    var showScannerDialog by rememberSaveable { mutableStateOf(false) }
+    var showReceiveOptionsDialog by rememberSaveable { mutableStateOf(false) }
+    var showTransferModal by rememberSaveable { mutableStateOf(false) }
+    var transferInitialTab by rememberSaveable { mutableStateOf(0) }
+    var showWifiReceiveDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
 
@@ -148,21 +158,63 @@ fun MyPicksScreen(
 
     val snackbarHostState = remember { SnackbarHostState() }
     val coroutineScope = rememberCoroutineScope()
+    val listState = rememberLazyListState()
+    val showScrollToTop by remember {
+        derivedStateOf {
+            listState.firstVisibleItemIndex >= 2
+        }
+    }
     val noPredsPdfMsg = AppStrings.get("no_preds_pdf")
     val copiedAllPicksLockedMsg = AppStrings.get("copied_all_picks_locked")
     val copiedPicksSharedMsg = AppStrings.get("copied_picks_shared")
     val undoLabel = AppStrings.get("undo")
+    val wifiSentToastMsg = AppStrings.get("predictions_sent_wifi_toast")
+    val scrollToTopDesc = AppStrings.get("scroll_to_top")
 
     LaunchedEffect(scanMessage) {
         scanMessage?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.showAutoDismissSnackbar(it)
             viewModel.clearScanMessage()
         }
     }
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
-        containerColor = MaterialTheme.colorScheme.background
+        containerColor = MaterialTheme.colorScheme.background,
+        floatingActionButton = {
+            AnimatedVisibility(
+                visible = showScrollToTop,
+                enter = fadeIn() + scaleIn(),
+                exit = fadeOut() + scaleOut()
+            ) {
+                FloatingActionButton(
+                    onClick = {
+                        coroutineScope.launch {
+                            if (listState.firstVisibleItemIndex > 12) {
+                                listState.scrollToItem(12)
+                            }
+                            listState.animateScrollToItem(0)
+                            if (listState.firstVisibleItemIndex > 0 || listState.firstVisibleItemScrollOffset > 0) {
+                                listState.scrollToItem(0)
+                            }
+                        }
+                    },
+                    shape = CircleShape,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                    elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 4.dp),
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("my_picks_scroll_to_top_fab")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.KeyboardArrowUp,
+                        contentDescription = scrollToTopDesc,
+                        modifier = Modifier.size(24.dp)
+                    )
+                }
+            }
+        }
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -171,6 +223,7 @@ fun MyPicksScreen(
             contentAlignment = Alignment.TopCenter
         ) {
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .widthIn(max = 720.dp)
@@ -224,17 +277,29 @@ fun MyPicksScreen(
                         // EXPORT Button - Exports real A4 PDF
                         FilledTonalButton(
                             onClick = {
-                                val pdfUri = AllPicksPdfGenerator.generateAllPicksPdf(context, activeMatchweek, participantPredictions)
-                                if (pdfUri != null) {
-                                    val intent = Intent(Intent.ACTION_SEND).apply {
-                                        type = "application/pdf"
-                                        putExtra(Intent.EXTRA_STREAM, pdfUri)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                coroutineScope.launch {
+                                    val fixtureTeamMap = fixturesForPicks.associate {
+                                        it.fixtureId to (it.homeTeamName to it.awayTeamName)
                                     }
-                                    context.startActivity(Intent.createChooser(intent, "Share All Picks PDF"))
-                                } else {
-                                    coroutineScope.launch {
-                                        snackbarHostState.showSnackbar(noPredsPdfMsg)
+                                    val pdfUri = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                                        AllPicksPdfGenerator.generateAllPicksPdf(
+                                            context = context,
+                                            matchweek = activeMatchweek,
+                                            predictions = participantPredictions,
+                                            fixtureTeamMap = fixtureTeamMap
+                                        )
+                                    }
+                                    if (pdfUri != null) {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "application/pdf"
+                                            putExtra(Intent.EXTRA_STREAM, pdfUri)
+                                            putExtra(Intent.EXTRA_SUBJECT, "Game_${activeMatchweek}_All_Picks.pdf")
+                                            clipData = ClipData.newRawUri("All Picks PDF", pdfUri)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        context.startActivity(Intent.createChooser(intent, "Share All Picks PDF"))
+                                    } else {
+                                        snackbarHostState.showAutoDismissSnackbar(noPredsPdfMsg)
                                     }
                                 }
                             },
@@ -391,7 +456,7 @@ fun MyPicksScreen(
                                     .padding(16.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                if (isThisDevice) {
+                                if (isThisDevice && !isAdminLocked) {
                                     Surface(
                                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
                                         shape = RoundedCornerShape(12.dp),
@@ -427,7 +492,7 @@ fun MyPicksScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                                Text(AppStrings.get("qr_short"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                                             }
 
                                             FilledTonalButton(
@@ -453,7 +518,7 @@ fun MyPicksScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("SMS", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                                Text(AppStrings.get("sms_short"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                                             }
 
                                             FilledTonalButton(
@@ -479,7 +544,7 @@ fun MyPicksScreen(
                                                     modifier = Modifier.size(18.dp)
                                                 )
                                                 Spacer(modifier = Modifier.width(4.dp))
-                                                Text("Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                                                Text(AppStrings.get("wifi_short"), fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                                             }
                                         }
                                     }
@@ -774,12 +839,13 @@ fun MyPicksScreen(
             singleBitmap = singleQrBitmap,
             isLoadingQr = isGeneratingQr,
             payloadJson = allPicksPayloadJson,
-            smsText = viewModel.buildSmsPredictionText(sharingSingleUsername),
-            initialTab = transferInitialTab,
+            smsText = if (isAdminLocked) "" else viewModel.buildSmsPredictionText(sharingSingleUsername),
+            initialTab = if (isAdminLocked && transferInitialTab == 4) 0 else transferInitialTab,
+            allowSmsTab = !isAdminLocked,
             onDismiss = { showTransferModal = false },
             onWifiTransferSuccess = {
                 coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Predictions sent via Wi-Fi Direct!")
+                    snackbarHostState.showAutoDismissSnackbar(wifiSentToastMsg)
                 }
             },
             onSendSms = {
@@ -811,7 +877,7 @@ fun MyPicksScreen(
                 val clip = ClipData.newPlainText("All Picks Data", payload)
                 clipboard.setPrimaryClip(clip)
                 coroutineScope.launch {
-                    snackbarHostState.showSnackbar(
+                    snackbarHostState.showAutoDismissSnackbar(
                         if (lockAllMode) copiedAllPicksLockedMsg else copiedPicksSharedMsg
                     )
                 }
@@ -911,6 +977,7 @@ fun PredictionTransferModal(
     payloadJson: String? = null,
     smsText: String = "",
     initialTab: Int = 0,
+    allowSmsTab: Boolean = true,
     onDismiss: () -> Unit,
     onWifiTransferSuccess: () -> Unit = {},
     onSendSms: () -> Unit = {},
@@ -918,7 +985,9 @@ fun PredictionTransferModal(
     onShareFile: () -> Unit,
     onCopyData: () -> Unit
 ) {
-    var selectedTab by remember(initialTab) { mutableStateOf(initialTab) }
+    var selectedTab by remember(initialTab, allowSmsTab) {
+        mutableStateOf(if (!allowSmsTab && initialTab == 4) 0 else initialTab)
+    }
     var currentFrameIndex by remember(animatedBitmaps) { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var speedSteps by remember { mutableStateOf(4) } // 2..8 -> 0.50x..2.00x in 0.25x steps (4 = 1.0x)
@@ -1006,15 +1075,17 @@ fun PredictionTransferModal(
                         modifier = Modifier.testTag("mypicks_wifi_tab"),
                         label = { Text(AppStrings.get("transfer_tab_wifi"), fontSize = 10.sp) }
                     )
-                    FilterChip(
-                        selected = selectedTab == 4,
-                        onClick = { selectedTab = 4 },
-                        modifier = Modifier.testTag("mypicks_sms_tab"),
-                        label = { Text(AppStrings.get("transfer_tab_sms"), fontSize = 10.sp) }
-                    )
+                    if (allowSmsTab) {
+                        FilterChip(
+                            selected = selectedTab == 4,
+                            onClick = { selectedTab = 4 },
+                            modifier = Modifier.testTag("mypicks_sms_tab"),
+                            label = { Text(AppStrings.get("transfer_tab_sms"), fontSize = 10.sp) }
+                        )
+                    }
                 }
 
-                if (selectedTab == 4) {
+                if (selectedTab == 4 && allowSmsTab) {
                     val hasSmsText = smsText.isNotBlank()
                     Column(
                         modifier = Modifier.fillMaxWidth().padding(4.dp),
@@ -1252,7 +1323,7 @@ fun PredictionTransferModal(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Speed",
+                                    text = AppStrings.get("qr_speed_label"),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(start = 6.dp)

@@ -1,9 +1,15 @@
 package com.example.footballpredict.admin.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "admin_fixtures")
+@Entity(
+    tableName = "admin_fixtures",
+    indices = [
+        Index(value = ["matchweek", "sortOrder", "id"], name = "idx_admin_fixtures_mw_order")
+    ]
+)
 data class AdminFixtureEntity(
     @PrimaryKey val id: Int,
     val matchweek: Int,

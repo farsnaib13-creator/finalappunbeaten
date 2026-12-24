@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [TeamEntity::class, FixtureEntity::class, PredictionEntity::class, LeaderboardEntity::class, ParticipantPredictionEntity::class],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class FootballDatabase : RoomDatabase() {
@@ -33,7 +33,7 @@ abstract class FootballDatabase : RoomDatabase() {
             return cols
         }
 
-        private fun ensureAppSchemaUpToV11(db: SupportSQLiteDatabase) {
+        private fun ensureAppSchemaUpToV12(db: SupportSQLiteDatabase) {
             // 1. teams
             db.execSQL(
                 """
@@ -139,13 +139,33 @@ abstract class FootballDatabase : RoomDatabase() {
             val ppCols = getExistingColumns(db, "participant_predictions")
             if ("isSharedToAdmin" !in ppCols) db.execSQL("ALTER TABLE `participant_predictions` ADD COLUMN `isSharedToAdmin` INTEGER NOT NULL DEFAULT 0")
             if ("submittedAtTimestamp" !in ppCols) db.execSQL("ALTER TABLE `participant_predictions` ADD COLUMN `submittedAtTimestamp` INTEGER NOT NULL DEFAULT 0")
+
+            // 6. Performance indexes (idempotent across upgrades)
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_fixtures_matchweek_order` ON `fixtures` (`matchweek`, `sortOrder`, `id`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_participant_predictions_mw_time` ON `participant_predictions` (`matchweek`, `submittedAtTimestamp`, `username`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_participant_predictions_mw_device` ON `participant_predictions` (`matchweek`, `deviceId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_participant_leaderboard_mw_pts` ON `participant_leaderboard` (`matchweek`, `points`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_participant_leaderboard_user_device` ON `participant_leaderboard` (`username`, `deviceId`)")
         }
 
-        val ALL_MIGRATIONS: Array<Migration> = (1 until 11).map { fromVersion ->
-            object : Migration(fromVersion, fromVersion + 1) {
-                override fun migrate(db: SupportSQLiteDatabase) {
-                    ensureAppSchemaUpToV11(db)
-                }
+        val ALL_MIGRATIONS: Array<Migration> = buildList {
+            for (fromVersion in 1 until 12) {
+                add(
+                    object : Migration(fromVersion, fromVersion + 1) {
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            ensureAppSchemaUpToV12(db)
+                        }
+                    }
+                )
+            }
+            for (fromVersion in 1 until 11) {
+                add(
+                    object : Migration(fromVersion, 12) {
+                        override fun migrate(db: SupportSQLiteDatabase) {
+                            ensureAppSchemaUpToV12(db)
+                        }
+                    }
+                )
             }
         }.toTypedArray()
 

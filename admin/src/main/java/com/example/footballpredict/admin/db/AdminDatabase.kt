@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [AdminUserEntity::class, AdminPredictionEntity::class, AdminMatchResultEntity::class, UsedTopupEntity::class, AdminFixtureEntity::class],
-    version = 7,
+    version = 8,
     exportSchema = false
 )
 abstract class AdminDatabase : RoomDatabase() {
@@ -33,7 +33,7 @@ abstract class AdminDatabase : RoomDatabase() {
             return cols
         }
 
-        private fun ensureAdminSchemaUpToV7(db: SupportSQLiteDatabase) {
+        private fun ensureAdminSchemaUpToV8(db: SupportSQLiteDatabase) {
             // 1. admin_users
             db.execSQL(
                 """
@@ -193,25 +193,34 @@ abstract class AdminDatabase : RoomDatabase() {
             if ("time" !in fixtureCols) {
                 db.execSQL("ALTER TABLE `admin_fixtures` ADD COLUMN `time` TEXT NOT NULL DEFAULT '15:00'")
             }
+
+            // 6. Performance indexes (idempotent across upgrades)
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_users_registered_at` ON `admin_users` (`registeredAtTimestamp`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_predictions_mw_time` ON `admin_predictions` (`matchweek`, `submittedAtTimestamp`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_predictions_mw_device` ON `admin_predictions` (`matchweek`, `deviceId`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_predictions_mw_base_user` ON `admin_predictions` (`matchweek`, `baseUsername`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_predictions_mw_paid` ON `admin_predictions` (`matchweek`, `isPaid`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_match_results_mw` ON `admin_match_results` (`matchweek`)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS `idx_admin_fixtures_mw_order` ON `admin_fixtures` (`matchweek`, `sortOrder`, `id`)")
         }
 
         val ALL_MIGRATIONS: Array<Migration> = buildList {
-            // Step migrations (1->2, 2->3, ..., 6->7)
-            for (fromVersion in 1 until 7) {
+            // Step migrations (1->2, 2->3, ..., 7->8)
+            for (fromVersion in 1 until 8) {
                 add(
                     object : Migration(fromVersion, fromVersion + 1) {
                         override fun migrate(db: SupportSQLiteDatabase) {
-                            ensureAdminSchemaUpToV7(db)
+                            ensureAdminSchemaUpToV8(db)
                         }
                     }
                 )
             }
-            // Direct jump migrations (1->7, 2->7, ..., 5->7) for fast single-pass upgrades from any older release
-            for (fromVersion in 1 until 6) {
+            // Direct jump migrations (1->8, 2->8, ..., 6->8) for fast single-pass upgrades from any older release
+            for (fromVersion in 1 until 7) {
                 add(
-                    object : Migration(fromVersion, 7) {
+                    object : Migration(fromVersion, 8) {
                         override fun migrate(db: SupportSQLiteDatabase) {
-                            ensureAdminSchemaUpToV7(db)
+                            ensureAdminSchemaUpToV8(db)
                         }
                     }
                 )

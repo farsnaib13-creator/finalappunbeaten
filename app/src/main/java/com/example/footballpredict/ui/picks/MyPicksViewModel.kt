@@ -12,6 +12,7 @@ import com.example.footballpredict.data.db.FixtureWithTeams
 import com.example.footballpredict.data.db.FootballDatabase
 import com.example.footballpredict.data.db.LeaderboardEntity
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
+import com.example.footballpredict.data.scoring.PredictionJsonCache
 import com.example.footballpredict.data.scoring.PrizePools
 import com.example.footballpredict.data.scoring.ScoringCalculator
 import com.example.footballpredict.data.settings.AppSettings
@@ -80,32 +81,21 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     ) { preds, fixtures ->
         val fixturesById = fixtures.associateBy { it.fixtureId }
         preds.map { item ->
-            val matchPicks = mutableListOf<ParsedMatchPick>()
-            runCatching {
-                val arr = JSONArray(item.predictionsJson)
-                for (i in 0 until arr.length()) {
-                    val obj = arr.optJSONObject(i) ?: continue
-                    val fId = obj.optInt("fixtureId", obj.optInt("id", -1))
-                    val fix = fixturesById[fId] ?: fixtures.getOrNull(i)
-                    val rawHome = obj.optString("home", obj.optString("h", "")).trim()
-                    val rawAway = obj.optString("away", obj.optString("a", "")).trim()
-                    val hName = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                        fix?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-                    } else rawHome
-                    val aName = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                        fix?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-                    } else rawAway
-                    matchPicks.add(
-                        ParsedMatchPick(
-                            fixtureId = fId,
-                            homeName = hName,
-                            awayName = aName,
-                            homeScore = obj.optInt("homeScore", obj.optInt("hs", 0)),
-                            awayScore = obj.optInt("awayScore", obj.optInt("as", 0)),
-                            league = fix?.league ?: "Premier League"
-                        )
+            val rawPicks = PredictionJsonCache.parse(item.predictionsJson)
+            val matchPicks = ArrayList<ParsedMatchPick>(rawPicks.size)
+            for (i in rawPicks.indices) {
+                val raw = rawPicks[i]
+                val fix = fixturesById[raw.fixtureId] ?: fixtures.getOrNull(i)
+                matchPicks.add(
+                    ParsedMatchPick(
+                        fixtureId = raw.fixtureId,
+                        homeName = PredictionJsonCache.resolveHomeName(raw.home, fix?.homeTeamName),
+                        awayName = PredictionJsonCache.resolveAwayName(raw.away, fix?.awayTeamName),
+                        homeScore = raw.homeScore,
+                        awayScore = raw.awayScore,
+                        league = fix?.league ?: "Premier League"
                     )
-                }
+                )
             }
             val searchBlob = buildString {
                 append(item.username.lowercase())
@@ -183,6 +173,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun buildSmsPredictionText(targetUsername: String? = null): String {
+        if (AppSettings.isAdminLocked.value) return ""
         val mw = activeMatchweek.value
         val chosen = resolveSmsTargetPrediction(targetUsername) ?: return ""
         val safeUsername = chosen.username.trim().ifBlank {
@@ -212,6 +203,10 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         phoneNumber: String = ADMIN_PHONE_NUMBER,
         targetUsername: String? = null
     ) {
+        if (AppSettings.isAdminLocked.value) {
+            _scanMessage.value = "Game #${activeMatchweek.value} is locked. SMS, QR, and Wi-Fi Direct sharing are disabled."
+            return
+        }
         val smsBody = buildSmsPredictionText(targetUsername)
         if (smsBody.isBlank()) {
             _scanMessage.value = "No scored predictions found on this device to send via SMS."
@@ -229,6 +224,10 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun copySmsPredictionToClipboard(context: Context, targetUsername: String? = null) {
+        if (AppSettings.isAdminLocked.value) {
+            _scanMessage.value = "Game #${activeMatchweek.value} is locked. SMS sharing is disabled."
+            return
+        }
         val chosen = resolveSmsTargetPrediction(targetUsername)
         val smsBody = buildSmsPredictionText(targetUsername)
         if (smsBody.isBlank()) {
@@ -320,6 +319,16 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateSinglePickQrData(pick: ParticipantPredictionEntity) {
+        if (AppSettings.isAdminLocked.value) {
+            _isSharingAllUsers.value = false
+            _sharingSingleUsername.value = null
+            _isGeneratingQr.value = false
+            _animatedQrBitmaps.value = emptyList()
+            _singleQrBitmap.value = null
+            _allPicksPayloadJson.value = null
+            _scanMessage.value = "Game #${activeMatchweek.value} is locked. SMS, QR, and Wi-Fi Direct sharing are disabled."
+            return
+        }
         _isSharingAllUsers.value = false
         _sharingSingleUsername.value = pick.username
         _isGeneratingQr.value = true

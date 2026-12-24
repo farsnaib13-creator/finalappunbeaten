@@ -48,6 +48,7 @@
         android:theme="@style/Theme.FootballPredictAdmin">
         <activity
             android:name=".AdminMainActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|keyboard|navigation"
             android:exported="true"
             android:label="Unbeaten Admin"
             android:resizeableActivity="true"

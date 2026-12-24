@@ -1,5 +1,6 @@
 package com.example.footballpredict.ui.navigation
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -72,6 +73,19 @@ fun AppNavigation() {
     val drawerState = rememberDrawerState(initialValue = DrawerValue.Closed)
     val coroutineScope = rememberCoroutineScope()
 
+    val navigateToTopLevelTab: (String) -> Unit = { route ->
+        if (currentRoute != route) {
+            navController.navigate(route) {
+                popUpTo(navController.graph.id) { inclusive = true }
+                launchSingleTop = true
+            }
+        }
+    }
+
+    BackHandler(enabled = drawerState.isOpen) {
+        coroutineScope.launch { drawerState.close() }
+    }
+
     LaunchedEffect(Unit) {
         if (drawerState.isOpen) {
             drawerState.snapTo(DrawerValue.Closed)
@@ -107,11 +121,7 @@ fun AppNavigation() {
                             selected = currentRoute == Routes.MATCHES,
                             onClick = {
                                 coroutineScope.launch { drawerState.close() }
-                                if (currentRoute != Routes.MATCHES) {
-                                    navController.navigate(Routes.MATCHES) {
-                                        popUpTo(Routes.MATCHES) { inclusive = true }
-                                    }
-                                }
+                                navigateToTopLevelTab(Routes.MATCHES)
                             }
                         )
 
@@ -121,9 +131,7 @@ fun AppNavigation() {
                             selected = currentRoute == Routes.MY_PICKS,
                             onClick = {
                                 coroutineScope.launch { drawerState.close() }
-                                if (currentRoute != Routes.MY_PICKS) {
-                                    navController.navigate(Routes.MY_PICKS)
-                                }
+                                navigateToTopLevelTab(Routes.MY_PICKS)
                             }
                         )
 
@@ -133,9 +141,7 @@ fun AppNavigation() {
                             selected = currentRoute == Routes.STANDINGS,
                             onClick = {
                                 coroutineScope.launch { drawerState.close() }
-                                if (currentRoute != Routes.STANDINGS) {
-                                    navController.navigate(Routes.STANDINGS)
-                                }
+                                navigateToTopLevelTab(Routes.STANDINGS)
                             }
                         )
 
@@ -145,9 +151,7 @@ fun AppNavigation() {
                             selected = currentRoute == Routes.SETTINGS,
                             onClick = {
                                 coroutineScope.launch { drawerState.close() }
-                                if (currentRoute != Routes.SETTINGS) {
-                                    navController.navigate(Routes.SETTINGS)
-                                }
+                                navigateToTopLevelTab(Routes.SETTINGS)
                             }
                         )
 
@@ -254,23 +258,14 @@ fun AppNavigation() {
                                     val selected = currentRoute == route
                                     val tint = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                                     Surface(
-                                        onClick = {
-                                            if (currentRoute != route) {
-                                                if (route == Routes.MATCHES) {
-                                                    navController.navigate(Routes.MATCHES) {
-                                                        popUpTo(Routes.MATCHES) { inclusive = true }
-                                                    }
-                                                } else {
-                                                    navController.navigate(route)
-                                                }
-                                            }
-                                        },
+                                        onClick = { navigateToTopLevelTab(route) },
                                         color = if (selected) MaterialTheme.colorScheme.primaryContainer else Color.Transparent,
                                         shape = RoundedCornerShape(14.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
                                             .padding(horizontal = 3.dp)
+                                            .testTag("bottom_tab_$route")
                                     ) {
                                         Column(
                                             modifier = Modifier.fillMaxSize(),
@@ -306,7 +301,7 @@ fun AppNavigation() {
                     PredictionsScreen(
                         viewModel = predictionsViewModel,
                         onNavigateToStandings = {
-                            navController.navigate(Routes.STANDINGS)
+                            navigateToTopLevelTab(Routes.STANDINGS)
                         }
                     )
                 }
@@ -314,9 +309,7 @@ fun AppNavigation() {
                     MyPicksScreen(
                         viewModel = myPicksViewModel,
                         onNavigateToMatches = {
-                            navController.navigate(Routes.MATCHES) {
-                                popUpTo(Routes.MATCHES) { inclusive = true }
-                            }
+                            navigateToTopLevelTab(Routes.MATCHES)
                         }
                     )
                 }

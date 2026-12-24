@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -61,8 +62,8 @@ fun SettingsScreen() {
     var canInstallUnknownApps by remember {
         mutableStateOf(AppUpdateManager.canRequestPackageInstalls(context))
     }
-    var showAppUpdateDialog by remember { mutableStateOf(false) }
-    var showShareAppUpdateDialog by remember { mutableStateOf(false) }
+    var showAppUpdateDialog by rememberSaveable { mutableStateOf(false) }
+    var showShareAppUpdateDialog by rememberSaveable { mutableStateOf(false) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -74,9 +75,9 @@ fun SettingsScreen() {
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    var isThemeExpanded by remember { mutableStateOf(false) }
-    var isLanguageExpanded by remember { mutableStateOf(false) }
-    var isRulesExpanded by remember { mutableStateOf(false) }
+    var isThemeExpanded by rememberSaveable { mutableStateOf(false) }
+    var isLanguageExpanded by rememberSaveable { mutableStateOf(false) }
+    var isRulesExpanded by rememberSaveable { mutableStateOf(false) }
 
     if (showAppUpdateDialog) {
         UserAppUpdateDialog(onDismiss = { showAppUpdateDialog = false })
@@ -164,13 +165,13 @@ fun SettingsScreen() {
                         }
                         Column {
                             Text(
-                                text = "App Update",
+                                text = AppStrings.get("app_update_title"),
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Current: v${installedAppInfo.versionName} (Build ${installedAppInfo.versionCode})",
+                                text = AppStrings.format("app_update_current_version", installedAppInfo.versionName, installedAppInfo.versionCode),
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.testTag("settings_app_version_text")
@@ -186,7 +187,7 @@ fun SettingsScreen() {
                         shape = RoundedCornerShape(999.dp)
                     ) {
                         Text(
-                            text = if (canInstallUnknownApps) "Ready" else "Setup Needed",
+                            text = if (canInstallUnknownApps) AppStrings.get("app_update_ready") else AppStrings.get("app_update_setup_needed"),
                             fontSize = 11.sp,
                             fontWeight = FontWeight.Bold,
                             color = if (canInstallUnknownApps) readyBadgeColor else MaterialTheme.colorScheme.onErrorContainer,
@@ -225,7 +226,7 @@ fun SettingsScreen() {
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Receive Update (Admin / Player)",
+                            text = AppStrings.get("receive_update_btn"),
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -245,7 +246,7 @@ fun SettingsScreen() {
                         )
                         Spacer(modifier = Modifier.width(8.dp))
                         Text(
-                            text = "Share My App (v${installedAppInfo.versionName})",
+                            text = AppStrings.format("share_my_app_btn", installedAppInfo.versionName),
                             style = MaterialTheme.typography.labelLarge
                         )
                     }
@@ -312,7 +313,7 @@ fun SettingsScreen() {
 
                         // Dark / Light / System selector row
                         Text(
-                            text = "Appearance Mode",
+                            text = AppStrings.get("appearance_mode"),
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -329,9 +330,9 @@ fun SettingsScreen() {
                                     else -> Icons.Default.SettingsBrightness
                                 }
                                 val label = when (mode) {
-                                    "Dark" -> "Dark"
-                                    "Light" -> "Light"
-                                    else -> "System"
+                                    "Dark" -> AppStrings.get("mode_dark_short")
+                                    "Light" -> AppStrings.get("mode_light_short")
+                                    else -> AppStrings.get("mode_system_short")
                                 }
                                 Surface(
                                     onClick = { AppSettings.setThemeMode(mode) },
@@ -366,7 +367,7 @@ fun SettingsScreen() {
 
                         // Color Theme Gallery showing Dark & Light versions side-by-side
                         Text(
-                            text = "Color Themes (Tap Dark or Light preview)",
+                            text = AppStrings.get("color_themes_hint"),
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -552,7 +553,7 @@ fun SettingsScreen() {
 
                                 ScoreRuleItem(
                                     badgeText = "3 PTS",
-                                    badgeColor = Color(0xFF00C853),
+                                    badgeColor = Color(0xFF15803D),
                                     textColor = Color.White,
                                     title = AppStrings.get("exact_score_match"),
                                     detail = AppStrings.get("exact_desc")
@@ -560,7 +561,7 @@ fun SettingsScreen() {
 
                                 ScoreRuleItem(
                                     badgeText = "2 PTS",
-                                    badgeColor = Color(0xFFA855F7),
+                                    badgeColor = Color(0xFF7C3AED),
                                     textColor = Color.White,
                                     title = AppStrings.get("margin_match"),
                                     detail = AppStrings.get("margin_desc")
@@ -568,15 +569,15 @@ fun SettingsScreen() {
 
                                 ScoreRuleItem(
                                     badgeText = "1 PT",
-                                    badgeColor = Color(0xFF38BDF8),
-                                    textColor = Color.Black,
+                                    badgeColor = Color(0xFFD97706),
+                                    textColor = Color.White,
                                     title = AppStrings.get("outcome_match"),
                                     detail = AppStrings.get("outcome_desc")
                                 )
 
                                 ScoreRuleItem(
                                     badgeText = "0 PTS",
-                                    badgeColor = Color(0xFFF43F5E),
+                                    badgeColor = Color(0xFFE11D48),
                                     textColor = Color.White,
                                     title = AppStrings.get("miss_label"),
                                     detail = AppStrings.get("miss_desc")
@@ -837,12 +838,29 @@ private fun ThemeVariantMiniTile(
                     fontWeight = FontWeight.Bold,
                     color = scheme.onSurface
                 )
-                Box(
-                    modifier = Modifier
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(scheme.primary)
-                )
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(scheme.primary)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(scheme.secondary)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(scheme.tertiary)
+                    )
+                }
             }
             // Mini primary button preview showing high-contrast onPrimary text
             Box(

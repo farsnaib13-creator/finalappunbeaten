@@ -407,6 +407,18 @@ fun AdminAppUpdateDialog(
                             }
                         }
 
+                        AdminWifiGoalConnectionAnimation(
+                            isConnected = isSuccess,
+                            pitchHeight = 110.dp,
+                            connectingLabel = if (hotspotState.isStarting) {
+                                "Opening Hotspot & QR..."
+                            } else {
+                                "Waiting for device to connect..."
+                            },
+                            shootingLabel = "Device connected!",
+                            scoredLabel = "GOAL! Connected & Transferred"
+                        )
+
                         if (updateQrBitmap != null) {
                             Box(
                                 modifier = Modifier

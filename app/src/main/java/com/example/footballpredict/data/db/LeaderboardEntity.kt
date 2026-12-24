@@ -1,9 +1,16 @@
 package com.example.footballpredict.data.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 
-@Entity(tableName = "participant_leaderboard")
+@Entity(
+    tableName = "participant_leaderboard",
+    indices = [
+        Index(value = ["matchweek", "points"], name = "idx_participant_leaderboard_mw_pts"),
+        Index(value = ["username", "deviceId"], name = "idx_participant_leaderboard_user_device")
+    ]
+)
 data class LeaderboardEntity(
     @PrimaryKey(autoGenerate = true) val id: Int = 0,
     val matchweek: Int,

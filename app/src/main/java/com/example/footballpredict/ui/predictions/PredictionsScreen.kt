@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.SportsSoccer
 import androidx.compose.material.icons.filled.Wifi
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -73,6 +74,7 @@ import com.example.footballpredict.util.AllPicksReminderScheduler
 import com.example.footballpredict.util.KickoffPhase
 import com.example.footballpredict.util.UsernameUtils
 import com.example.footballpredict.util.WifiQrInfo
+import com.example.footballpredict.util.showAutoDismissSnackbar
 import coil.compose.AsyncImage
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
@@ -145,7 +147,7 @@ fun PredictionsScreen(
     val lastSubmissionSmsText by viewModel.lastSubmissionSmsText.collectAsState()
     val lastLockedUsername by viewModel.lastLockedUsername.collectAsState()
 
-    var usernameInput by remember { mutableStateOf(predictorIdentity) }
+    var usernameInput by rememberSaveable { mutableStateOf(predictorIdentity) }
     val pendingEditUsername by com.example.footballpredict.data.settings.AppSettings.pendingEditUsername.collectAsState()
     LaunchedEffect(pendingEditUsername) {
         if (!pendingEditUsername.isNullOrBlank()) {
@@ -159,10 +161,10 @@ fun PredictionsScreen(
     }
     val isInputLocked = isAdminLocked
 
-    var showTransferModal by remember { mutableStateOf(false) }
-    var showMatchesScanner by remember { mutableStateOf(false) }
-    var showWifiReceiveDialog by remember { mutableStateOf(false) }
-    var pendingWifiQrRaw by remember { mutableStateOf<String?>(null) }
+    var showTransferModal by rememberSaveable { mutableStateOf(false) }
+    var showMatchesScanner by rememberSaveable { mutableStateOf(false) }
+    var showWifiReceiveDialog by rememberSaveable { mutableStateOf(false) }
+    var pendingWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
 
@@ -187,10 +189,19 @@ fun PredictionsScreen(
     val lockFirstCopyMsg = AppStrings.get("lock_first_copy_msg")
     val undoLabel = AppStrings.get("undo")
 
+    val wifiSentToastMsg = AppStrings.get("prediction_sent_wifi_toast")
+
     LaunchedEffect(predictionError) {
         predictionError?.let {
-            snackbarHostState.showSnackbar(it)
+            snackbarHostState.showAutoDismissSnackbar(it)
             viewModel.clearError()
+        }
+    }
+
+    LaunchedEffect(isAdminLocked) {
+        if (isAdminLocked && showTransferModal) {
+            showTransferModal = false
+            viewModel.dismissQrDialog()
         }
     }
 
@@ -383,7 +394,7 @@ fun PredictionsScreen(
                                     color = contentColor.copy(alpha = 0.88f)
                                 )
                                 Text(
-                                    text = "First kickoff: $firstKickoffFormatted",
+                                    text = AppStrings.format("first_kickoff_fmt", firstKickoffFormatted),
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.Medium,
                                     color = contentColor.copy(alpha = 0.78f)
@@ -685,7 +696,7 @@ fun PredictionsScreen(
         )
     }
 
-    if (showTransferModal && (isGeneratingQr || showSubmissionModal || submissionQrBitmap != null || animatedQrBitmaps.isNotEmpty() || !lastSubmissionPayloadJson.isNullOrBlank())) {
+    if (!isAdminLocked && showTransferModal && (isGeneratingQr || showSubmissionModal || submissionQrBitmap != null || animatedQrBitmaps.isNotEmpty() || !lastSubmissionPayloadJson.isNullOrBlank())) {
         val modalUser = lastLockedUsername ?: usernameInput
         PredictionTransferModal(
             username = modalUser,
@@ -706,7 +717,7 @@ fun PredictionsScreen(
             } else null,
             onWifiTransferSuccess = {
                 coroutineScope.launch {
-                    snackbarHostState.showSnackbar("Prediction sent via Wi-Fi Direct!")
+                    snackbarHostState.showAutoDismissSnackbar(wifiSentToastMsg)
                 }
             },
             onSendSms = {
@@ -735,11 +746,11 @@ fun PredictionsScreen(
                     val clip = ClipData.newPlainText("Prediction Data", payload)
                     clipboard.setPrimaryClip(clip)
                     coroutineScope.launch {
-                        snackbarHostState.showSnackbar(copiedPayloadMsg)
+                        snackbarHostState.showAutoDismissSnackbar(copiedPayloadMsg)
                     }
                 } else {
                     coroutineScope.launch {
-                        snackbarHostState.showSnackbar(lockFirstCopyMsg)
+                        snackbarHostState.showAutoDismissSnackbar(lockFirstCopyMsg)
                     }
                 }
             }
@@ -1487,7 +1498,7 @@ fun PredictionTransferModal(
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Speed",
+                                    text = AppStrings.get("qr_speed_label"),
                                     style = MaterialTheme.typography.labelMedium,
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.padding(start = 6.dp)

@@ -13,6 +13,7 @@ import com.example.footballpredict.admin.scoring.PrizeCalculator
 import com.example.footballpredict.admin.scoring.PrizePools
 import com.example.footballpredict.admin.scoring.ScoringCalculator
 import org.json.JSONArray
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.text.SimpleDateFormat
@@ -61,6 +62,7 @@ object PdfGenerator {
             val sharesByRank = PrizeCalculator.computePrizeShares(leaderboard, pools)
             val isPct = pools.isPercentMode
             val pdfFile = File(context.cacheDir, "Game_${matchweek}_Standings.pdf")
+            if (pdfFile.exists()) pdfFile.delete()
 
             val rowHeight = 25f
             val footerLimitY = 804f
@@ -88,7 +90,7 @@ object PdfGenerator {
                     val paint = Paint(Paint.ANTI_ALIAS_FLAG)
                     val totalPages = rowPages.size
                     val fmtTier: (Double) -> String = { v ->
-                        if (isPct) PrizeCalculator.formatPercent(v) else "${v.toInt()} Nfk"
+                        if (isPct) PrizeCalculator.formatPercent(v) else PrizeCalculator.formatNakfaCompact(v)
                     }
 
                     rowPages.forEachIndexed { pageIdx, pageRows ->
@@ -236,8 +238,9 @@ object PdfGenerator {
 
                     FileOutputStream(pdfFile).use { outputStream ->
                         pdfDocument.writeTo(outputStream)
+                        outputStream.flush()
                     }
-                    true
+                    verifyPdfHasAtLeastPages(pdfFile, rowPages.size.coerceAtLeast(1))
                 } catch (_: Throwable) {
                     false
                 } finally {
@@ -272,6 +275,7 @@ object PdfGenerator {
         if (predictions.isEmpty()) return null
         return try {
             val pdfFile = File(context.cacheDir, "Game_${matchweek}_Predictions.pdf")
+            if (pdfFile.exists()) pdfFile.delete()
             val resultsById = results.associateBy { it.fixtureId }
             val hasAnyFinalResult = results.any { !it.isPending }
 
@@ -648,8 +652,9 @@ object PdfGenerator {
 
                     FileOutputStream(pdfFile).use { outputStream ->
                         pdfDocument.writeTo(outputStream)
+                        outputStream.flush()
                     }
-                    true
+                    verifyPdfHasAtLeastPages(pdfFile, totalPages.coerceAtLeast(1))
                 } catch (_: Throwable) {
                     false
                 } finally {
@@ -886,6 +891,19 @@ object PdfGenerator {
         writeSimpleMultiPagePdf(file, PORTRAIT_W, PORTRAIT_H, pagesOfLines, fontSize = 10, leading = 15)
     }
 
+    internal fun verifyPdfHasAtLeastPages(pdfFile: File, expectedPages: Int): Boolean {
+        if (!pdfFile.exists() || pdfFile.length() < 200L) return false
+        return runCatching {
+            val content = pdfFile.readBytes().toString(Charsets.ISO_8859_1)
+            if (!content.startsWith("%PDF-") || !content.contains("%%EOF")) return@runCatching false
+            val countMatches = Regex("/Count\\s+(\\d+)").findAll(content).mapNotNull { it.groupValues[1].toIntOrNull() }
+            val maxDeclaredCount = countMatches.maxOrNull() ?: 0
+            if (maxDeclaredCount >= expectedPages) return@runCatching true
+            val pageObjects = Regex("/Type\\s*/Page\\b(?!s)").findAll(content).count()
+            pageObjects >= expectedPages
+        }.getOrDefault(false)
+    }
+
     private fun writeSimpleMultiPagePdf(
         file: File,
         pageWidth: Int,
@@ -894,18 +912,19 @@ object PdfGenerator {
         fontSize: Int,
         leading: Int
     ) {
-        val pageCount = pagesOfLines.size.coerceAtLeast(1)
+        val effectivePages = if (pagesOfLines.isEmpty()) listOf(emptyList()) else pagesOfLines
+        val pageCount = effectivePages.size
         val fontObjId = 3
         val pageObjIds = (0 until pageCount).map { 4 + it * 2 }
-        val objects = mutableListOf<String>()
+        val objects = mutableListOf<ByteArray>()
 
-        objects.add("1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n")
+        objects.add("1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".toByteArray(Charsets.US_ASCII))
         val kidsStr = pageObjIds.joinToString(" ") { "$it 0 R" }
-        objects.add("2 0 obj << /Type /Pages /Kids [$kidsStr] /Count $pageCount >> endobj\n")
-        objects.add("$fontObjId 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj\n")
+        objects.add("2 0 obj\n<< /Type /Pages /Kids [$kidsStr] /Count $pageCount >>\nendobj\n".toByteArray(Charsets.US_ASCII))
+        objects.add("$fontObjId 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".toByteArray(Charsets.US_ASCII))
 
         val startY = pageHeight - 44
-        pagesOfLines.forEachIndexed { idx, lines ->
+        effectivePages.forEachIndexed { idx, lines ->
             val pageObjId = 4 + idx * 2
             val contentObjId = 5 + idx * 2
             val streamContent = buildString {
@@ -921,29 +940,35 @@ object PdfGenerator {
                 }
                 append("ET\n")
             }
-            val streamLen = streamContent.toByteArray(Charsets.US_ASCII).size
+            val streamBytes = streamContent.toByteArray(Charsets.US_ASCII)
             objects.add(
-                "$pageObjId 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight] " +
-                    "/Contents $contentObjId 0 R /Resources << /Font << /F1 $fontObjId 0 R >> >> >> endobj\n"
+                ("$pageObjId 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 $pageWidth $pageHeight] " +
+                    "/Contents $contentObjId 0 R /Resources << /Font << /F1 $fontObjId 0 R >> >> >>\nendobj\n")
+                    .toByteArray(Charsets.US_ASCII)
             )
-            objects.add(
-                "$contentObjId 0 obj << /Length $streamLen >> stream\n$streamContent\nendstream endobj\n"
-            )
+            val contentObjOut = ByteArrayOutputStream()
+            contentObjOut.write("$contentObjId 0 obj\n<< /Length ${streamBytes.size} >>\nstream\n".toByteArray(Charsets.US_ASCII))
+            contentObjOut.write(streamBytes)
+            contentObjOut.write("endstream\nendobj\n".toByteArray(Charsets.US_ASCII))
+            objects.add(contentObjOut.toByteArray())
         }
 
-        val header = "%PDF-1.4\n"
+        val out = ByteArrayOutputStream()
+        out.write("%PDF-1.4\n".toByteArray(Charsets.US_ASCII))
         val offsets = mutableListOf<Int>()
-        val body = StringBuilder(header)
-        objects.forEach { obj ->
-            offsets.add(body.length)
-            body.append(obj)
+        objects.forEach { objBytes ->
+            offsets.add(out.size())
+            out.write(objBytes)
         }
-        val xrefStart = body.length
-        body.append("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n")
+        val xrefStart = out.size()
+        out.write("xref\n0 ${objects.size + 1}\n0000000000 65535 f \n".toByteArray(Charsets.US_ASCII))
         offsets.forEach { offset ->
-            body.append(String.format(Locale.US, "%010d 00000 n \n", offset))
+            out.write(String.format(Locale.US, "%010d 00000 n \n", offset).toByteArray(Charsets.US_ASCII))
         }
-        body.append("trailer << /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n")
-        file.writeText(body.toString(), Charsets.US_ASCII)
+        out.write("trailer\n<< /Size ${objects.size + 1} /Root 1 0 R >>\nstartxref\n$xrefStart\n%%EOF\n".toByteArray(Charsets.US_ASCII))
+        FileOutputStream(file).use { fos ->
+            fos.write(out.toByteArray())
+            fos.flush()
+        }
     }
 }

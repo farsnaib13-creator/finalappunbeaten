@@ -282,11 +282,11 @@ object WifiDirectTransferHelper {
         }
     }
 
-    private suspend fun awaitHotspotIpAddress(preferP2p: Boolean, maxWaitMs: Long = 2200L): String {
+    private suspend fun awaitHotspotIpAddress(preferP2p: Boolean, maxWaitMs: Long = 1200L): String {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() < deadline) {
             findActiveHotspotIp(preferP2p)?.let { return it }
-            delay(200L)
+            delay(60L)
         }
         return getHotspotIpAddress(preferP2p)
     }
@@ -417,9 +417,10 @@ object WifiDirectTransferHelper {
                         }
                         launch(Dispatchers.IO) {
                             try {
-                                socket.soTimeout = 15000
-                                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                                socket.tcpNoDelay = true
+                                socket.soTimeout = 10_000
+                                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8), 64 * 1024)
+                                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), 64 * 1024)
                                 val request = reader.readLine()?.trim().orEmpty()
                                 if (request == "PULL $token") {
                                     writer.write(singleLinePayload)
@@ -564,8 +565,9 @@ object WifiDirectTransferHelper {
                         }
                         launch(Dispatchers.IO) {
                             try {
+                                socket.tcpNoDelay = true
                                 socket.soTimeout = 60_000
-                                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8), 8 * 1024)
                                 val out = socket.getOutputStream()
                                 val request = reader.readLine()?.trim().orEmpty()
                                 if (request == "PULL_APK $token" && apkMeta.apkFile.exists() && apkMeta.apkFile.canRead()) {
@@ -615,7 +617,7 @@ object WifiDirectTransferHelper {
             context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         }.getOrNull() ?: return null
 
-        val rawCreds = withTimeoutOrNull(7000L) {
+        val rawCreds = withTimeoutOrNull(4500L) {
             suspendCancellableCoroutine<HotspotCredentials?> { cont ->
                 try {
                     val callback = object : WifiManager.LocalOnlyHotspotCallback() {
@@ -693,9 +695,13 @@ object WifiDirectTransferHelper {
             manager.initialize(context.applicationContext, Looper.getMainLooper(), null)
         }.getOrNull() ?: return null
 
-        return withTimeoutOrNull(7000L) {
+        return withTimeoutOrNull(4500L) {
             suspendCancellableCoroutine { cont ->
-                fun fetchGroupDetails() {
+                val handler = Handler(Looper.getMainLooper())
+                val retryDelays = longArrayOf(100L, 150L, 250L, 400L)
+
+                fun fetchGroupDetails(attempt: Int = 0) {
+                    if (!cont.isActive) return
                     runCatching {
                         manager.requestGroupInfo(channel) { group ->
                             val ssid = group?.networkName.orEmpty()
@@ -711,6 +717,8 @@ object WifiDirectTransferHelper {
                                         release = { runCatching { manager.removeGroup(channel, null) } }
                                     )
                                 )
+                            } else if (attempt < retryDelays.size && cont.isActive) {
+                                handler.postDelayed({ fetchGroupDetails(attempt + 1) }, retryDelays[attempt])
                             } else if (cont.isActive) {
                                 cont.resume(null)
                             }
@@ -723,12 +731,12 @@ object WifiDirectTransferHelper {
                 runCatching {
                     manager.createGroup(channel, object : WifiP2pManager.ActionListener {
                         override fun onSuccess() {
-                            Handler(Looper.getMainLooper()).postDelayed({ fetchGroupDetails() }, 700L)
+                            handler.postDelayed({ fetchGroupDetails(0) }, 100L)
                         }
 
                         override fun onFailure(reason: Int) {
                             // Group might already exist — check if we can reuse it
-                            fetchGroupDetails()
+                            fetchGroupDetails(retryDelays.size)
                         }
                     })
                 }.onFailure {
@@ -801,11 +809,11 @@ object WifiDirectTransferHelper {
                         val boundNetwork = withTimeoutOrNull(26_000L) { networkDeferred.await() }
                         if (boundNetwork != null) {
                             onStatus("Connected to \"${qrInfo.ssid}\"! Downloading data...")
-                            delay(350L) // Brief settle for SoftAP DHCP & route
+                            delay(80L) // Brief settle for SoftAP DHCP & route
                             val gatewayIp = extractGatewayIp(connectivityManager, boundNetwork)
                             val candidateHosts = buildList {
-                                if (qrInfo.host.isNotBlank()) add(qrInfo.host)
                                 if (!gatewayIp.isNullOrBlank()) add(gatewayIp)
+                                if (qrInfo.host.isNotBlank()) add(qrInfo.host)
                                 add(if (qrInfo.mode == "p2p") "192.168.49.1" else "192.168.43.1")
                             }.distinct()
                             runCatching { connectivityManager.bindProcessToNetwork(boundNetwork) }
@@ -868,7 +876,7 @@ object WifiDirectTransferHelper {
                 }
             }
         }
-        delay(2500L)
+        delay(1200L)
         onStatus("Downloading data from ${qrInfo.host}:${qrInfo.port}...")
         return pullPayloadWithRetries(
             host = qrInfo.host,
@@ -892,16 +900,59 @@ object WifiDirectTransferHelper {
         }
         var lastError = "Unable to reach sender on port $port"
         for (round in 1..rounds) {
-            for (host in cleanHosts) {
-                val result = pullPayloadFromServer(host, port, token, socketFactory)
+            val connectTimeoutMs = if (round == 1) 1400 else 2000
+            if (cleanHosts.size == 1) {
+                val result = pullPayloadFromServer(cleanHosts.first(), port, token, socketFactory, connectTimeoutMs)
                 if (result.success) return result
                 lastError = result.message
+            } else {
+                val roundWinner = probeHostsInParallel(
+                    hosts = cleanHosts,
+                    port = port,
+                    token = token,
+                    socketFactory = socketFactory,
+                    connectTimeoutMs = connectTimeoutMs
+                )
+                if (roundWinner.success) return roundWinner
+                lastError = roundWinner.message
             }
             if (round < rounds) {
-                delay(500L)
+                delay(150L)
             }
         }
         return FetchWifiQrResult(success = false, message = lastError)
+    }
+
+    private suspend fun probeHostsInParallel(
+        hosts: List<String>,
+        port: Int,
+        token: String,
+        socketFactory: SocketFactory,
+        connectTimeoutMs: Int
+    ): FetchWifiQrResult {
+        val winner = CompletableDeferred<FetchWifiQrResult>()
+        val remaining = AtomicInteger(hosts.size)
+        val latestError = java.util.concurrent.atomic.AtomicReference("Unable to reach sender on port $port")
+        val probeJob = kotlinx.coroutines.SupervisorJob()
+        val probeScope = kotlinx.coroutines.CoroutineScope(probeJob + Dispatchers.IO)
+        return try {
+            hosts.forEach { host ->
+                probeScope.launch {
+                    val res = pullPayloadFromServer(host, port, token, socketFactory, connectTimeoutMs)
+                    if (res.success) {
+                        winner.complete(res)
+                    } else {
+                        latestError.set(res.message)
+                        if (remaining.decrementAndGet() == 0) {
+                            winner.complete(FetchWifiQrResult(false, null, latestError.get()))
+                        }
+                    }
+                }
+            }
+            winner.await()
+        } finally {
+            probeJob.cancel()
+        }
     }
 
     suspend fun pullPayloadWithRetries(
@@ -913,11 +964,11 @@ object WifiDirectTransferHelper {
     ): FetchWifiQrResult {
         var lastError = "Unable to reach sender at $host:$port"
         for (attempt in 1..maxAttempts) {
-            val result = pullPayloadFromServer(host, port, token, socketFactory)
+            val result = pullPayloadFromServer(host, port, token, socketFactory, connectTimeoutMs = 1800)
             if (result.success) return result
             lastError = result.message
             if (attempt < maxAttempts) {
-                delay(600L)
+                delay(200L)
             }
         }
         return FetchWifiQrResult(success = false, message = lastError)
@@ -927,19 +978,31 @@ object WifiDirectTransferHelper {
         host: String,
         port: Int,
         token: String,
-        socketFactory: SocketFactory = SocketFactory.getDefault()
+        socketFactory: SocketFactory = SocketFactory.getDefault(),
+        connectTimeoutMs: Int = 2000
     ): FetchWifiQrResult = withContext(Dispatchers.IO) {
-        var socket: Socket? = null
+        val socketRef = java.util.concurrent.atomic.AtomicReference<Socket?>(null)
+        val completionHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion { cause ->
+            if (cause != null) {
+                runCatching { socketRef.get()?.close() }
+            }
+        }
         try {
-            socket = socketFactory.createSocket()
-            socket.connect(InetSocketAddress(host.trim(), port), 5000)
-            socket.soTimeout = 12000
+            val socket = socketFactory.createSocket()
+            socketRef.set(socket)
+            if (!isActive) {
+                runCatching { socket.close() }
+                return@withContext FetchWifiQrResult(false, null, "Cancelled")
+            }
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(host.trim(), port), connectTimeoutMs)
+            socket.soTimeout = 10_000
 
-            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), 64 * 1024)
             writer.write("PULL $token\n")
             writer.flush()
 
-            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8), 64 * 1024)
             val payload = reader.readLine()
             when {
                 payload.isNullOrBlank() -> FetchWifiQrResult(false, null, "Sender closed connection without data.")
@@ -949,7 +1012,8 @@ object WifiDirectTransferHelper {
         } catch (e: Exception) {
             FetchWifiQrResult(false, null, "Connection failed to $host:$port — ${e.localizedMessage ?: "unreachable"}")
         } finally {
-            runCatching { socket?.close() }
+            completionHandle?.dispose()
+            runCatching { socketRef.getAndSet(null)?.close() }
         }
     }
 
@@ -991,9 +1055,10 @@ object WifiDirectTransferHelper {
                             throw e
                         }
                         try {
-                            socket.soTimeout = 10000
-                            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
-                            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                            socket.tcpNoDelay = true
+                            socket.soTimeout = 10_000
+                            val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8), 64 * 1024)
+                            val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), 64 * 1024)
                             val line = reader.readLine()
                             if (!line.isNullOrBlank()) {
                                 if (isAccepting()) {
@@ -1039,16 +1104,17 @@ object WifiDirectTransferHelper {
             var socket: Socket? = null
             try {
                 socket = Socket()
-                socket.connect(InetSocketAddress(cleanIp, port), 5000)
+                socket.tcpNoDelay = true
+                socket.connect(InetSocketAddress(cleanIp, port), 2500)
                 socket.soTimeout = 5000
 
                 val singleLinePayload = jsonData.replace("\r", "").replace("\n", "")
-                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8))
+                val writer = BufferedWriter(OutputStreamWriter(socket.getOutputStream(), Charsets.UTF_8), 64 * 1024)
                 writer.write(singleLinePayload)
                 writer.write("\n")
                 writer.flush()
 
-                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8))
+                val reader = BufferedReader(InputStreamReader(socket.getInputStream(), Charsets.UTF_8), 64 * 1024)
                 val response = runCatching { reader.readLine() }.getOrNull()
                 when (response?.trim()) {
                     "LOCKED" -> TransferResult(false, "Receiver has locked incoming transfers.")

@@ -14,6 +14,7 @@ import com.example.footballpredict.data.db.FootballDatabase
 import com.example.footballpredict.data.db.LeaderboardEntity
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
 import com.example.footballpredict.data.db.TeamEntity
+import com.example.footballpredict.data.scoring.PredictionJsonCache
 import com.example.footballpredict.data.scoring.PrizeCalculator
 import com.example.footballpredict.data.scoring.PrizePools
 import com.example.footballpredict.data.scoring.ScoringCalculator
@@ -117,6 +118,8 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             val lowerName = p.username.lowercase()
             predsByDevAndName["${p.deviceId.lowercase()}|$lowerName"] = p
             predsByName[lowerName] = p
+            // Pre-warm cache on Dispatchers.Default so expanding rows or opening Head-to-Head is instant
+            PredictionJsonCache.parse(p.predictionsJson)
         }
 
         val baseEntries: List<LeaderboardEntity> = if (preds.isEmpty()) {
@@ -174,35 +177,34 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                 var exacts = 0
                 var margins = 0
                 var outcomes = 0
-                runCatching {
-                    val arr = JSONArray(pred.predictionsJson)
-                    val len = arr.length()
-                    for (i in 0 until len) {
-                        val obj = arr.getJSONObject(i)
-                        val fId = obj.optInt("fixtureId", obj.optInt("id", -1))
-                        val fix = finishedFixturesById[fId] ?: finishedFixturesByIndex[i]
-                        if (fix != null) {
-                            val actualHome = fix.homeScore ?: continue
-                            val actualAway = fix.awayScore ?: continue
-                            val pHome = obj.optInt("homeScore", obj.optInt("hs", 0))
-                            val pAway = obj.optInt("awayScore", obj.optInt("as", 0))
-                            val pts = ScoringCalculator.calculatePoints(
-                                predHome = pHome,
-                                predAway = pAway,
-                                actualHome = actualHome,
-                                actualAway = actualAway,
-                                isCanceled = false
-                            )
-                            userPts += pts
-                            when (pts) {
-                                3 -> exacts++
-                                2 -> margins++
-                                1 -> outcomes++
-                            }
+                val rawPicks = PredictionJsonCache.parse(pred.predictionsJson)
+                for (i in rawPicks.indices) {
+                    val raw = rawPicks[i]
+                    val fix = finishedFixturesById[raw.fixtureId] ?: finishedFixturesByIndex[i]
+                    if (fix != null) {
+                        val actualHome = fix.homeScore ?: continue
+                        val actualAway = fix.awayScore ?: continue
+                        val pts = ScoringCalculator.calculatePoints(
+                            predHome = raw.homeScore,
+                            predAway = raw.awayScore,
+                            actualHome = actualHome,
+                            actualAway = actualAway,
+                            isCanceled = false
+                        )
+                        userPts += pts
+                        when (pts) {
+                            3 -> exacts++
+                            2 -> margins++
+                            1 -> outcomes++
                         }
                     }
                 }
-                if (saved != null && saved.points == userPts && saved.exactScores == exacts) {
+                if (saved != null &&
+                    saved.points == userPts &&
+                    saved.exactScores == exacts &&
+                    saved.marginScores == margins &&
+                    saved.outcomeScores == outcomes
+                ) {
                     result.add(saved)
                 } else {
                     result.add(
@@ -239,10 +241,19 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         val ranked = PrizeCalculator.sortAndRankLeaderboard(baseEntries)
-        if (!pools.hasAnyPositivePrize()) {
+        val hasScoredMatches = baseEntries.any { it.points > 0 } ||
+            fixtures.any { it.isFinished && !it.isCanceled }
+        if (!pools.hasAnyPositivePrize() || !hasScoredMatches) {
+            val cleanedRanked = if (!hasScoredMatches) {
+                ranked.map { (rank, entry) ->
+                    rank to entry.copy(prizeText = "", prizeAmount = 0)
+                }
+            } else {
+                ranked
+            }
             return StandingsSnapshot(
-                leaderboard = ranked.map { it.second },
-                rankedLeaderboard = ranked,
+                leaderboard = cleanedRanked.map { it.second },
+                rankedLeaderboard = cleanedRanked,
                 sharesByRank = emptyMap(),
                 predictions = preds,
                 predictionsByDeviceAndName = predsByDevAndName,
@@ -405,41 +416,35 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                         var margins = 0
                         var outcomes = 0
 
-                        try {
-                            val arr = JSONArray(pred.predictionsJson)
-                            for (i in 0 until arr.length()) {
-                                val obj = arr.getJSONObject(i)
-                                val fId = obj.optInt("fixtureId", obj.optInt("id"))
-                                val pHome = obj.optInt("homeScore", obj.optInt("hs", 0))
-                                val pAway = obj.optInt("awayScore", obj.optInt("as", 0))
+                        val rawPicks = PredictionJsonCache.parse(pred.predictionsJson)
+                        for (i in rawPicks.indices) {
+                            val raw = rawPicks[i]
+                            val fId = raw.fixtureId
 
-                                val isCanceled = canceledMap[fId] == true
-                                if (isCanceled) {
-                                    continue
-                                }
+                            val isCanceled = canceledMap[fId] == true
+                            if (isCanceled) {
+                                continue
+                            }
 
-                                val isFinished = statusMap[fId] == true
-                                if (isFinished) {
-                                    val actual = resultMap[fId]
-                                    if (actual != null) {
-                                        val pts = ScoringCalculator.calculatePoints(
-                                            predHome = pHome,
-                                            predAway = pAway,
-                                            actualHome = actual.first,
-                                            actualAway = actual.second,
-                                            isCanceled = false
-                                        )
-                                        userPts += pts
-                                        when (pts) {
-                                            3 -> exacts++
-                                            2 -> margins++
-                                            1 -> outcomes++
-                                        }
+                            val isFinished = statusMap[fId] == true
+                            if (isFinished) {
+                                val actual = resultMap[fId]
+                                if (actual != null) {
+                                    val pts = ScoringCalculator.calculatePoints(
+                                        predHome = raw.homeScore,
+                                        predAway = raw.awayScore,
+                                        actualHome = actual.first,
+                                        actualAway = actual.second,
+                                        isCanceled = false
+                                    )
+                                    userPts += pts
+                                    when (pts) {
+                                        3 -> exacts++
+                                        2 -> margins++
+                                        1 -> outcomes++
                                     }
                                 }
                             }
-                        } catch (e: Exception) {
-                            e.printStackTrace()
                         }
 
                         entries.add(
@@ -455,7 +460,10 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                         )
                     }
                     val pools = AppSettings.getPrizePoolForMatchweek(matchweek)
-                    val finalizedEntries = if (pools.hasAnyPositivePrize() && entries.isNotEmpty()) {
+                    val hasAnyScoredFixture = statusMap.any { (fId, finished) ->
+                        finished && canceledMap[fId] != true && resultMap[fId] != null
+                    }
+                    val finalizedEntries = if (pools.hasAnyPositivePrize() && entries.isNotEmpty() && hasAnyScoredFixture) {
                         val ranked = PrizeCalculator.sortAndRankLeaderboard(entries)
                         val sharesByRank = PrizeCalculator.computePercentageShares(ranked, pools)
                         ranked.map { (rank, row) ->

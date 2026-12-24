@@ -257,7 +257,7 @@ fun WifiDirectSendPanel(
                         }
                     }
                     Text(
-                        text = "Instant Hotspot QR • $transferLabel",
+                        text = AppStrings.format("instant_hotspot_qr_header", transferLabel),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.primary,
                         maxLines = 1,
@@ -293,6 +293,20 @@ fun WifiDirectSendPanel(
             }
         }
 
+        // Animated soccer ball rotates while waiting for connection & scores into goal once connected
+        val isSendConnected = hotspotState.transferredCount > 0 || manualSucceeded
+        WifiGoalConnectionAnimation(
+            isConnected = isSendConnected,
+            pitchHeight = 112.dp,
+            connectingLabel = if (hotspotState.isStarting) {
+                AppStrings.get("starting_hotspot_qr")
+            } else {
+                AppStrings.get("wifi_anim_waiting_device")
+            },
+            shootingLabel = AppStrings.get("wifi_anim_connected"),
+            scoredLabel = AppStrings.get("wifi_anim_scored")
+        )
+
         // Crisp Single Hotspot QR Code Card
         Surface(
             color = Color.White,
@@ -320,7 +334,7 @@ fun WifiDirectSendPanel(
                                 strokeWidth = 3.dp
                             )
                             Text(
-                                text = "Starting Hotspot & QR...",
+                                text = AppStrings.get("starting_hotspot_qr"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = Color(0xFF334155),
                                 textAlign = TextAlign.Center
@@ -342,7 +356,7 @@ fun WifiDirectSendPanel(
         }
 
         Text(
-            text = "1. Keep this QR open  •  2. Receiver taps Wi-Fi Direct → Scan Hotspot QR  •  3. Transfers automatically",
+            text = AppStrings.get("hotspot_qr_steps"),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             textAlign = TextAlign.Center
@@ -372,9 +386,9 @@ fun WifiDirectSendPanel(
             Spacer(modifier = Modifier.width(6.dp))
             Text(
                 text = if (hotspotState.mode == "lan" && !WifiDirectTransferHelper.hasWifiDirectPermission(context)) {
-                    "Enable Auto Hotspot Permission"
+                    AppStrings.get("enable_auto_hotspot_perm")
                 } else {
-                    "Refresh Hotspot & QR"
+                    AppStrings.get("refresh_hotspot_qr")
                 },
                 style = MaterialTheme.typography.labelLarge
             )
@@ -388,7 +402,7 @@ fun WifiDirectSendPanel(
                 .testTag("wifi_toggle_manual_fallback")
         ) {
             Text(
-                text = if (showManualFallback) "Hide Manual IP / Nearby Devices" else "Advanced: Send by Manual IP",
+                text = if (showManualFallback) AppStrings.get("hide_manual_ip_btn") else AppStrings.get("advanced_manual_ip_btn"),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.primary
             )
@@ -546,7 +560,8 @@ fun WifiDirectReceiveDialog(
 
     LaunchedEffect(pendingPayload) {
         val raw = pendingPayload ?: return@LaunchedEffect
-        delay(120L)
+        // Allow the ball-to-goal celebration animation to finish before dismissing the dialog
+        delay(950L)
         onDataReceived(raw)
     }
 
@@ -688,7 +703,7 @@ fun WifiDirectReceiveDialog(
                                 .heightIn(min = 48.dp)
                                 .testTag("wifi_receive_qr_tab"),
                             leadingIcon = { Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Scan Hotspot QR", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                            label = { Text(AppStrings.get("scan_hotspot_qr_tab"), style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                         )
                         FilterChip(
                             selected = receiveTab == 1,
@@ -698,7 +713,7 @@ fun WifiDirectReceiveDialog(
                                 .heightIn(min = 48.dp)
                                 .testTag("wifi_receive_ip_tab"),
                             leadingIcon = { Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp)) },
-                            label = { Text("Manual IP", style = MaterialTheme.typography.labelMedium, maxLines = 1) }
+                            label = { Text(AppStrings.get("manual_ip_tab"), style = MaterialTheme.typography.labelMedium, maxLines = 1) }
                         )
                     }
 
@@ -742,6 +757,10 @@ fun WifiDirectReceiveDialog(
                                 )
                             }
                         } else {
+                            val isQrLinkConnected = receivedOk ||
+                                qrTransferStatus.contains("Connected", ignoreCase = true) ||
+                                qrTransferStatus.contains("Fetching", ignoreCase = true) ||
+                                qrTransferStatus.contains("Transferring", ignoreCase = true)
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(16.dp),
@@ -751,20 +770,16 @@ fun WifiDirectReceiveDialog(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(20.dp),
+                                        .padding(14.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
-                                    if (receivedOk) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = successColor, modifier = Modifier.size(40.dp))
-                                    } else {
-                                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                    }
-                                    Text(
-                                        text = qrTransferStatus,
-                                        style = MaterialTheme.typography.labelLarge,
-                                        textAlign = TextAlign.Center,
-                                        color = if (receivedOk) successColor else MaterialTheme.colorScheme.onSurface
+                                    WifiGoalConnectionAnimation(
+                                        isConnected = isQrLinkConnected,
+                                        pitchHeight = 136.dp,
+                                        connectingLabel = qrTransferStatus,
+                                        shootingLabel = AppStrings.get("wifi_anim_connected"),
+                                        scoredLabel = if (receivedOk) qrTransferStatus else AppStrings.get("wifi_anim_scored")
                                     )
                                 }
                             }
@@ -791,7 +806,7 @@ fun WifiDirectReceiveDialog(
                                     modifier = Modifier.testTag("wifi_receive_qr_status")
                                 )
                                 Text(
-                                    text = "When Android asks to join the sender's temporary hotspot, tap Connect.",
+                                    text = AppStrings.get("android_hotspot_connect_hint"),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -819,22 +834,13 @@ fun WifiDirectReceiveDialog(
                                     color = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.testTag("wifi_receiver_ip_text")
                                 )
-                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    if (receivedOk) {
-                                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = successColor, modifier = Modifier.size(16.dp))
-                                    } else {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(14.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                    Text(
-                                        text = serverStatus,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = if (receivedOk) successColor else MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
+                                WifiGoalConnectionAnimation(
+                                    isConnected = receivedOk,
+                                    pitchHeight = 116.dp,
+                                    connectingLabel = serverStatus,
+                                    shootingLabel = AppStrings.get("wifi_anim_connected"),
+                                    scoredLabel = dataReceivedOkText
+                                )
                             }
                         }
                     }
@@ -890,14 +896,14 @@ internal fun WifiAutoConnectPromptCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Enable Auto-Connection",
+                    text = AppStrings.get("enable_auto_connect_title"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
             Text(
-                text = "Turn on ${status.missingRequirementsSummary()} so devices can auto-connect when scanning the Hotspot QR.",
+                text = AppStrings.format("enable_auto_connect_desc", status.missingRequirementsSummary()),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
@@ -917,7 +923,7 @@ internal fun WifiAutoConnectPromptCard(
                     ) {
                         Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
-                        Text("Turn On Wi-Fi", style = MaterialTheme.typography.labelLarge)
+                        Text(AppStrings.get("turn_on_wifi_btn"), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 if (status.isLocationRequired && !status.isLocationEnabled) {
@@ -933,7 +939,7 @@ internal fun WifiAutoConnectPromptCard(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
-                        Text("Enable Location Services", style = MaterialTheme.typography.labelLarge)
+                        Text(AppStrings.get("enable_location_btn"), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 if (!status.hasNearbyWifiPermission) {
@@ -949,7 +955,7 @@ internal fun WifiAutoConnectPromptCard(
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         )
                     ) {
-                        Text("Allow Nearby Wi-Fi Auto-Connect", style = MaterialTheme.typography.labelLarge)
+                        Text(AppStrings.get("allow_nearby_wifi_btn"), style = MaterialTheme.typography.labelLarge)
                     }
                 }
                 OutlinedButton(
@@ -962,7 +968,7 @@ internal fun WifiAutoConnectPromptCard(
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("I Enabled It — Check Again", style = MaterialTheme.typography.labelMedium)
+                    Text(AppStrings.get("recheck_enabled_btn"), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -992,19 +998,19 @@ internal fun WifiManualHotspotPromptCard(
             ) {
                 Icon(
                     imageVector = Icons.Default.WifiTethering,
-                    contentDescription = "Turn On Mobile Hotspot",
+                    contentDescription = AppStrings.get("turn_on_hotspot_title"),
                     tint = MaterialTheme.colorScheme.secondary,
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Turn On Mobile Hotspot",
+                    text = AppStrings.get("turn_on_hotspot_title"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSecondaryContainer
                 )
             }
             Text(
-                text = "Your phone couldn't open an automatic hotspot. Turn on your Mobile Hotspot so the other phone can connect & transfer easily.",
+                text = AppStrings.get("turn_on_hotspot_desc"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSecondaryContainer
             )
@@ -1019,7 +1025,7 @@ internal fun WifiManualHotspotPromptCard(
                 ) {
                     Icon(Icons.Default.WifiTethering, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Open Hotspot Settings", style = MaterialTheme.typography.labelLarge)
+                    Text(AppStrings.get("open_hotspot_settings_btn"), style = MaterialTheme.typography.labelLarge)
                 }
                 OutlinedButton(
                     onClick = onRetryAutoHotspot,
@@ -1031,7 +1037,7 @@ internal fun WifiManualHotspotPromptCard(
                 ) {
                     Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Retry Auto Hotspot", style = MaterialTheme.typography.labelMedium)
+                    Text(AppStrings.get("retry_auto_hotspot_btn"), style = MaterialTheme.typography.labelMedium)
                 }
             }
         }
@@ -1159,7 +1165,7 @@ internal fun WifiQrCameraScanner(
                 onClick = { launcher.launch(Manifest.permission.CAMERA) },
                 modifier = Modifier.heightIn(min = 48.dp)
             ) {
-                Text("Grant Camera Permission", style = MaterialTheme.typography.labelMedium)
+                Text(AppStrings.get("grant_camera_perm_btn"), style = MaterialTheme.typography.labelMedium)
             }
         }
     }

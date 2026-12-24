@@ -27,7 +27,9 @@ object StandingsPdfGenerator {
     ): Uri? {
         return try {
             val pdfFile = File(context.cacheDir, "Game_${matchweek}_User_Standings.pdf")
+            if (pdfFile.exists()) pdfFile.delete()
             val rowPages = paginateRows(rankedLeaderboard)
+            val expectedPages = rowPages.size.coerceAtLeast(1)
 
             val nativePdfSucceeded = run {
                 val pdfDocument = PdfDocument()
@@ -126,10 +128,7 @@ object StandingsPdfGenerator {
                             paint.color = Color.parseColor("#0284C7")
                             canvas.drawText("${row.points} Pts", 390f, currentY, paint)
 
-                            val prizeDisplay = when {
-                                row.prizeText.contains("%") -> row.prizeText.substringBefore(" (").trim()
-                                else -> "-"
-                            }
+                            val prizeDisplay = row.prizeText.substringBefore(" (").trim().ifBlank { "-" }
                             paint.color = if (prizeDisplay != "-") Color.parseColor("#16A34A") else Color.parseColor("#64748B")
                             canvas.drawText(prizeDisplay, 465f, currentY, paint)
 
@@ -156,8 +155,9 @@ object StandingsPdfGenerator {
 
                     FileOutputStream(pdfFile).use { fos ->
                         pdfDocument.writeTo(fos)
+                        fos.flush()
                     }
-                    true
+                    AllPicksPdfGenerator.verifyPdfHasAtLeastPages(pdfFile, expectedPages)
                 } catch (_: Throwable) {
                     false
                 } finally {
@@ -217,10 +217,7 @@ object StandingsPdfGenerator {
         rankedLeaderboard: List<Pair<Int, LeaderboardEntity>>
     ) {
         val rowLines = rankedLeaderboard.map { (rank, row) ->
-            val prizeStr = when {
-                row.prizeText.contains("%") -> row.prizeText.substringBefore(" (").trim()
-                else -> "-"
-            }
+            val prizeStr = row.prizeText.substringBefore(" (").trim().ifBlank { "-" }
             "#$rank | @${row.username} | ${row.exactScores} | ${row.marginScores} | ${row.outcomeScores} | ${row.points} Pts | $prizeStr"
         }
         val chunks = rowLines.chunked(42).ifEmpty { listOf(emptyList()) }

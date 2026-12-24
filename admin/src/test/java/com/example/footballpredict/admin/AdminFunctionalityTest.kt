@@ -20,6 +20,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.test.performTextInput
@@ -40,6 +41,7 @@ import com.example.footballpredict.admin.util.PayloadSigner
 import com.example.footballpredict.admin.util.PdfGenerator
 import com.example.footballpredict.admin.util.UsernameUtils
 import com.example.footballpredict.admin.util.WifiDirectTransferHelper
+import com.example.footballpredict.admin.util.showAutoDismissSnackbar
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -2149,10 +2151,10 @@ class AdminFunctionalityTest {
             }
         }
 
-        // Verify Room migrations include step (6->7) and direct-jump (1->7) paths preserving predictions
-        assertTrue(AdminDatabase.ALL_MIGRATIONS.size >= 6)
-        assertTrue(AdminDatabase.ALL_MIGRATIONS.any { it.startVersion == 6 && it.endVersion == 7 })
-        assertTrue(AdminDatabase.ALL_MIGRATIONS.any { it.startVersion == 1 && it.endVersion == 7 })
+        // Verify Room migrations include step (7->8) and direct-jump (1->8) paths preserving predictions
+        assertTrue(AdminDatabase.ALL_MIGRATIONS.size >= 7)
+        assertTrue(AdminDatabase.ALL_MIGRATIONS.any { it.startVersion == 7 && it.endVersion == 8 })
+        assertTrue(AdminDatabase.ALL_MIGRATIONS.any { it.startVersion == 1 && it.endVersion == 8 })
     }
 
     @Test
@@ -3006,10 +3008,309 @@ class AdminFunctionalityTest {
         assertTrue(standingsExport.getBoolean("isStandingsShare"))
         assertTrue(standingsExport.getJSONArray("allPredictions").getJSONObject(0).has("baseUsername"))
     }
+
+    @Test
+    fun multiPagePdfExports_adminStandingsAndPredictionsMatrixProduceMultiplePages() {
+        // 1. Admin Standings PDF with 45 ranked users -> must contain multiple pages
+        val ranked = (1..45).map { idx ->
+            idx to LeaderboardRow(
+                username = "AdminStandings_$idx",
+                deviceId = "dev_$idx",
+                points = 90 - idx,
+                exact = 10,
+                margin = 4,
+                outcome = 3,
+                predictionRows = emptyList()
+            )
+        }
+        val standingsUri = PdfGenerator.generateStandingsPdf(
+            context = app,
+            matchweek = 45,
+            leaderboard = ranked,
+            firstPrize = "500",
+            secondPrize = "300",
+            thirdPrize = "200"
+        )
+        assertNotNull(standingsUri)
+        val standingsFile = java.io.File(app.cacheDir, "Game_45_Standings.pdf")
+        assertTrue(standingsFile.exists())
+        val standingsText = standingsFile.readBytes().toString(Charsets.ISO_8859_1)
+        val standingsCountMatch = Regex("/Type\\s*/Pages[\\s\\S]{0,400}?/Count\\s+(\\d+)").find(standingsText)
+        val standingsPageCount = standingsCountMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        assertTrue("Expected Admin Standings PDF to have >= 2 pages, got $standingsPageCount", standingsPageCount >= 2)
+
+        // 2. Admin Predictions Matrix PDF with 40 users across 5 fixtures -> must contain multiple pages
+        val fixtures = (1..5).map { m ->
+            mapOf(
+                "id" to (4500 + m),
+                "homeTeamName" to "TeamA$m",
+                "awayTeamName" to "TeamB$m"
+            )
+        }
+        val predsJson = JSONArray().apply {
+            for (m in 1..5) {
+                put(JSONObject().apply {
+                    put("fixtureId", 4500 + m)
+                    put("home", "TeamA$m")
+                    put("away", "TeamB$m")
+                    put("homeScore", 2)
+                    put("awayScore", 1)
+                })
+            }
+        }.toString()
+        val predictions = (1..40).map { idx ->
+            com.example.footballpredict.admin.db.AdminPredictionEntity(
+                id = idx,
+                deviceId = "dev_m_$idx",
+                username = "MatrixUser_$idx",
+                baseUsername = "MatrixUser_$idx",
+                matchweek = 45,
+                predictionsJson = predsJson,
+                submittedAtTimestamp = System.currentTimeMillis()
+            )
+        }
+        val matrixUri = PdfGenerator.generatePredictionsMatrixPdf(
+            context = app,
+            matchweek = 45,
+            fixtures = fixtures,
+            predictions = predictions,
+            results = emptyList(),
+            isLocked = false
+        )
+        assertNotNull(matrixUri)
+        val matrixFile = java.io.File(app.cacheDir, "Game_45_Predictions.pdf")
+        assertTrue(matrixFile.exists())
+        val matrixText = matrixFile.readBytes().toString(Charsets.ISO_8859_1)
+        val matrixCountMatch = Regex("/Type\\s*/Pages[\\s\\S]{0,400}?/Count\\s+(\\d+)").find(matrixText)
+        val matrixPageCount = matrixCountMatch?.groupValues?.getOrNull(1)?.toIntOrNull() ?: 0
+        assertTrue("Expected Admin Predictions Matrix PDF to have >= 2 pages, got $matrixPageCount", matrixPageCount >= 2)
+    }
+
+    @Test
+    fun adminSuggestFixtures_usesSystemDateNotEnteredGameNumber() = runBlocking {
+        val viewModel = AdminViewModel(app)
+        val (expectedWeek, expectedFixtures) = com.example.footballpredict.admin.api.PremierLeagueSchedule2026_27
+            .getSuggestedFixturesForNextMatchweek(System.currentTimeMillis())
+
+        // Pick a custom game number deliberately different from expectedWeek
+        val customGameNumber = if (expectedWeek == 1) 2 else 1
+        viewModel.changeActiveGameNumber(customGameNumber, moveCurrentFixtures = false)
+        waitUntil { viewModel.selectedMatchweek.value == customGameNumber }
+
+        viewModel.suggestFixturesFromSchedule()
+        waitUntil { viewModel.publishedFixtures.value.isNotEmpty() }
+
+        assertEquals(customGameNumber, viewModel.selectedMatchweek.value)
+        val suggestedPairs = viewModel.publishedFixtures.value.map {
+            (it["homeTeamName"] as String) to (it["awayTeamName"] as String)
+        }
+        val expectedPairs = expectedFixtures.map { it.homeTeam to it.awayTeam }
+        assertEquals(
+            "Suggested fixtures must come from system date week #$expectedWeek, not entered game #$customGameNumber",
+            expectedPairs,
+            suggestedPairs
+        )
+    }
+
+    @Test
+    fun adminAutoDismissSnackbar_andParallelWifiDirectProbing() = runBlocking {
+        // 1. Admin auto-dismiss snackbar closes automatically even with actionLabel = "View"
+        val hostState = androidx.compose.material3.SnackbarHostState()
+        val result = hostState.showAutoDismissSnackbar(
+            message = "Admin auto-dismiss check",
+            actionLabel = "View",
+            timeoutMs = 500L
+        )
+        assertEquals(androidx.compose.material3.SnackbarResult.Dismissed, result)
+        assertNull(hostState.currentSnackbarData)
+
+        // 2. Parallel candidate host probing in Admin WifiDirectTransferHelper
+        val token = "admtok88"
+        val payload = """{"type":"FP_SUB","u":"FastAdminPeer"}"""
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverJob = launch(Dispatchers.IO) {
+            server.use { srv ->
+                val client = srv.accept()
+                client.use { sock ->
+                    val req = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream())).readLine()
+                    val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(sock.getOutputStream()))
+                    if (req == "PULL $token") writer.write("$payload\n") else writer.write("ERR_UNAUTHORIZED\n")
+                    writer.flush()
+                }
+            }
+        }
+        val startMs = System.currentTimeMillis()
+        val fetched = WifiDirectTransferHelper.pullPayloadFromCandidates(
+            hosts = listOf("192.0.2.1", "127.0.0.1"),
+            port = port,
+            token = token,
+            rounds = 2
+        )
+        val elapsedMs = System.currentTimeMillis() - startMs
+        serverJob.cancelAndJoin()
+        assertTrue("Expected parallel probe to succeed: ${fetched.message}", fetched.success)
+        assertEquals(payload, fetched.payload)
+        assertTrue("Expected parallel probe to connect rapidly (${elapsedMs}ms)", elapsedMs < 1300L)
+    }
+
+    @Test
+    fun adminMoneySplitting_exactPercentAndPastFifthTieAndDecimalNakfaFormatting() {
+        // 1. Equal-third Nakfa pools [100, 100, 100]: 4-way tie at 1st = exact 25%, 5-way tie = exact 20%, 3-way tie = 33.33%
+        val equalThirds = PrizePools.fromStrings("100", "100", "100")
+        fun row(name: String, pts: Int) = LeaderboardRow(name, "d_$name", pts, 0, 0, 0, emptyList())
+
+        val tied4 = PrizeCalculator.sortAndRankLeaderboard(listOf(row("A", 12), row("B", 12), row("C", 12), row("D", 12)))
+        assertEquals(25.0, PrizeCalculator.computePercentageShares(tied4, equalThirds)[1]!!, 0.001)
+        assertEquals(75.0, PrizeCalculator.computePrizeShares(tied4, equalThirds)[1]!!, 0.001)
+
+        val tied5 = PrizeCalculator.sortAndRankLeaderboard(listOf(row("A", 12), row("B", 12), row("C", 12), row("D", 12), row("E", 12)))
+        assertEquals(20.0, PrizeCalculator.computePercentageShares(tied5, equalThirds)[1]!!, 0.001)
+        assertEquals(60.0, PrizeCalculator.computePrizeShares(tied5, equalThirds)[1]!!, 0.001)
+
+        val tied3 = PrizeCalculator.sortAndRankLeaderboard(listOf(row("A", 12), row("B", 12), row("C", 12)))
+        assertEquals(33.33, PrizeCalculator.computePercentageShares(tied3, equalThirds)[1]!!, 0.001)
+        assertEquals(100.0, PrizeCalculator.computePrizeShares(tied3, equalThirds)[1]!!, 0.001)
+
+        // 2. 3-way tie at 4th absorbs 4th + 5th (and 6th has 0), splitting (100 + 50) / 3 = 50.00 Nfk each
+        val fiveTiers = PrizePools.fromStrings("500", "300", "200", "100", "50")
+        val pastFifthRows = PrizeCalculator.sortAndRankLeaderboard(
+            listOf(row("R1", 20), row("R2", 18), row("R3", 16), row("R4a", 12), row("R4b", 12), row("R4c", 12), row("R7", 8))
+        )
+        val pastFifthShares = PrizeCalculator.computePrizeShares(pastFifthRows, fiveTiers)
+        assertEquals(500.0, pastFifthShares[1]!!, 0.001)
+        assertEquals(300.0, pastFifthShares[2]!!, 0.001)
+        assertEquals(200.0, pastFifthShares[3]!!, 0.001)
+        assertEquals(50.0, pastFifthShares[4]!!, 0.001)
+        assertEquals(0.0, pastFifthShares[7]!!, 0.001)
+
+        // 3. Decimal Nakfa formatting preserves fractional cents without truncating
+        assertEquals("1000 Nfk", PrizeCalculator.formatNakfaCompact(1000.0))
+        assertEquals("1000.50 Nfk", PrizeCalculator.formatNakfaCompact(1000.5))
+        assertEquals("125.75 Nfk", PrizeCalculator.formatNakfaCompact(125.75))
+    }
+
+    @Test
+    fun adminScrollToTopFab_worksAcrossStandingsPredictAndAllPicksTabs(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(45)
+        // Seed 8 fixtures so AdminSelfPredictTab scrolls well past 200px, and 18 predictions for Standings & All Picks
+        val pairs = listOf(
+            "Arsenal" to "Chelsea",
+            "Liverpool" to "Everton",
+            "Man City" to "Man Utd",
+            "Tottenham" to "Newcastle",
+            "Aston Villa" to "West Ham",
+            "Brighton" to "Fulham",
+            "Brentford" to "Wolves",
+            "Crystal Palace" to "Bournemouth"
+        )
+        pairs.forEach { (h, a) ->
+            viewModel.addMatchFixture("Premier League", h, a, "28 Nov 2026", "15:00", targetMatchweek = 45)
+        }
+        waitUntil { viewModel.publishedFixtures.value.size == 8 }
+        val fId = viewModel.publishedFixtures.value.first()["id"] as Int
+
+        (1..18).forEach { i ->
+            val d = CompletableDeferred<Boolean>()
+            viewModel.placeAdminPrediction("AdminUser${i.toString().padStart(2, '0')}", mapOf(fId to (2 to 1))) { ok, _ -> d.complete(ok) }
+            waitUntil { d.isCompleted }
+        }
+        waitUntil { viewModel.allPredictions.value.size == 18 }
+        viewModel.clearStatusMessage()
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // 1. Admin Standings tab
+        composeTestRule.onAllNodesWithText("Standings")[0].performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_scroll_to_top_fab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_standings_list").performScrollToIndex(14)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_scroll_to_top_fab").assertIsDisplayed().performClick()
+        composeTestRule.mainClock.advanceTimeBy(1500L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_standings_scroll_to_top_fab").assertDoesNotExist()
+
+        // 2. Admin Predictions (Predict) tab
+        composeTestRule.onNodeWithText("Predict").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_scroll_to_top_fab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_predict_submit_button").performScrollTo()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_scroll_to_top_fab").assertIsDisplayed().performClick()
+        composeTestRule.mainClock.advanceTimeBy(1500L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_predict_scroll_to_top_fab").assertDoesNotExist()
+
+        // 3. Admin All Picks (Preds) tab
+        composeTestRule.onNodeWithText("Preds (18)").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_all_picks_scroll_to_top_fab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("admin_received_preds_list").performScrollToIndex(14)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_all_picks_scroll_to_top_fab").assertIsDisplayed().performClick()
+        composeTestRule.mainClock.advanceTimeBy(1500L)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_all_picks_scroll_to_top_fab").assertDoesNotExist()
+    }
+
+    @Test
+    fun performanceOptimization_adminIndexesExistAndPredictionJsonCachePreventsReparsing() = runBlocking {
+        // 1. Verify all performance indexes exist in AdminDatabase v8
+        val indexNames = mutableSetOf<String>()
+        db.openHelper.readableDatabase.query(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                indexNames.add(cursor.getString(0))
+            }
+        }
+        assertTrue(indexNames.contains("idx_admin_users_registered_at"))
+        assertTrue(indexNames.contains("idx_admin_predictions_mw_time"))
+        assertTrue(indexNames.contains("idx_admin_predictions_mw_device"))
+        assertTrue(indexNames.contains("idx_admin_predictions_mw_base_user"))
+        assertTrue(indexNames.contains("idx_admin_predictions_mw_paid"))
+        assertTrue(indexNames.contains("idx_admin_match_results_mw"))
+        assertTrue(indexNames.contains("idx_admin_fixtures_mw_order"))
+
+        // 2. Verify AdminPredictionJsonCache parses each unique JSON payload only once across scoring/display
+        com.example.footballpredict.admin.scoring.AdminPredictionJsonCache.clear()
+        val json = """[{"id":501,"h":"Liverpool","a":"Arsenal","hs":2,"as":2}]"""
+        val first = com.example.footballpredict.admin.scoring.AdminPredictionJsonCache.parse(json)
+        val second = com.example.footballpredict.admin.scoring.AdminPredictionJsonCache.parse(json)
+        assertEquals(1, first.size)
+        assertEquals(501, first[0].fixtureId)
+        assertEquals(2, first[0].homeScore)
+        assertEquals(2, first[0].awayScore)
+        assertEquals(first, second)
+        assertEquals(1L, com.example.footballpredict.admin.scoring.AdminPredictionJsonCache.totalParsesForTesting())
+
+        // Changing JSON automatically parses fresh entry
+        val editedJson = """[{"id":501,"h":"Liverpool","a":"Arsenal","hs":1,"as":3}]"""
+        val edited = com.example.footballpredict.admin.scoring.AdminPredictionJsonCache.parse(editedJson)
+        assertEquals(1, edited[0].homeScore)
+        assertEquals(3, edited[0].awayScore)
+        assertEquals(2L, com.example.footballpredict.admin.scoring.AdminPredictionJsonCache.totalParsesForTesting())
+    }
+
+    @Test
+    fun adminMainActivity_handlesOrientationAndScreenSizeConfigChangesWithoutRecreating() {
+        val componentName = android.content.ComponentName(app, AdminMainActivity::class.java)
+        val activityInfo = app.packageManager.getActivityInfo(componentName, 0)
+        val requiredMask = android.content.pm.ActivityInfo.CONFIG_ORIENTATION or
+            android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE or
+            android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT or
+            android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
+        assertEquals(requiredMask, activityInfo.configChanges and requiredMask)
+    }
 }
-
-
-
-
-
-

@@ -36,7 +36,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiAutoConnectPromptCard
+import com.example.footballpredict.ui.transfer.WifiGoalConnectionAnimation
 import com.example.footballpredict.ui.transfer.WifiManualHotspotPromptCard
 import com.example.footballpredict.util.AppUpdateManager
 import com.example.footballpredict.util.HotspotQrSessionState
@@ -203,7 +205,7 @@ fun UserShareAppUpdateDialog(
                         }
                         Column {
                             Text(
-                                text = "Share App Update",
+                                text = AppStrings.get("share_app_update_title"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -211,7 +213,7 @@ fun UserShareAppUpdateDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Peer-to-Peer Offline APK Update",
+                                text = AppStrings.get("share_app_update_subtitle"),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -220,7 +222,7 @@ fun UserShareAppUpdateDialog(
                     IconButton(onClick = onDismiss) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
+                            contentDescription = AppStrings.get("close"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -284,7 +286,7 @@ fun UserShareAppUpdateDialog(
                                 ) {
                                     CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                     Text(
-                                        text = "Automatically locating installed Unbeaten app...",
+                                        text = AppStrings.get("locating_installed_app"),
                                         style = MaterialTheme.typography.bodySmall,
                                         textAlign = TextAlign.Center,
                                         color = MaterialTheme.colorScheme.onSurface
@@ -383,6 +385,18 @@ fun UserShareAppUpdateDialog(
                                 }
                             }
 
+                            WifiGoalConnectionAnimation(
+                                isConnected = hotspotState.transferredCount > 0,
+                                pitchHeight = 110.dp,
+                                connectingLabel = if (hotspotState.isStarting) {
+                                    AppStrings.get("preparing_update_qr")
+                                } else {
+                                    AppStrings.get("wifi_anim_waiting_device")
+                                },
+                                shootingLabel = AppStrings.get("wifi_anim_connected"),
+                                scoredLabel = AppStrings.get("wifi_anim_scored")
+                            )
+
                             // Update QR Code Card
                             Surface(
                                 color = Color.White,
@@ -406,7 +420,7 @@ fun UserShareAppUpdateDialog(
                                         ) {
                                             CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                             Text(
-                                                text = "Preparing Update QR...",
+                                                text = AppStrings.get("preparing_update_qr"),
                                                 style = MaterialTheme.typography.bodySmall,
                                                 color = Color(0xFF334155),
                                                 textAlign = TextAlign.Center
@@ -426,7 +440,7 @@ fun UserShareAppUpdateDialog(
                             }
 
                             Text(
-                                text = "Other players open Settings → App Update → Receive Update and scan this QR. Only older versions will upgrade.",
+                                text = AppStrings.get("share_update_guide"),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 textAlign = TextAlign.Center
@@ -442,7 +456,7 @@ fun UserShareAppUpdateDialog(
                             ) {
                                 Icon(Icons.Default.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text("Refresh Hotspot & QR", style = MaterialTheme.typography.labelLarge)
+                                Text(AppStrings.get("refresh_hotspot_qr"), style = MaterialTheme.typography.labelLarge)
                             }
                         }
 
@@ -474,7 +488,7 @@ fun UserShareAppUpdateDialog(
                             ) {
                                 Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(18.dp))
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Pick .apk File to Share", style = MaterialTheme.typography.labelLarge)
+                                Text(AppStrings.get("pick_apk_to_share"), style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -489,7 +503,7 @@ fun UserShareAppUpdateDialog(
                         .testTag("user_share_apk_close_button"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("Close", style = MaterialTheme.typography.labelLarge)
+                    Text(AppStrings.get("close"), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

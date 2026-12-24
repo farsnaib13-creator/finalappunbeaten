@@ -1,10 +1,16 @@
 package com.example.footballpredict.admin.db
 
 import androidx.room.Entity
+import androidx.room.Index
 import androidx.room.PrimaryKey
 import java.security.MessageDigest
 
-@Entity(tableName = "admin_users")
+@Entity(
+    tableName = "admin_users",
+    indices = [
+        Index(value = ["registeredAtTimestamp"], name = "idx_admin_users_registered_at")
+    ]
+)
 data class AdminUserEntity(
     @PrimaryKey val deviceId: String,
     val username: String,

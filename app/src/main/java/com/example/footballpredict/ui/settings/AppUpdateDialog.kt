@@ -37,7 +37,9 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.footballpredict.data.settings.AppStrings
 import com.example.footballpredict.ui.transfer.WifiAutoConnectPromptCard
+import com.example.footballpredict.ui.transfer.WifiGoalConnectionAnimation
 import com.example.footballpredict.ui.transfer.WifiQrCameraScanner
 import com.example.footballpredict.util.AppUpdateInstallState
 import com.example.footballpredict.util.AppUpdateInstallStateBus
@@ -78,14 +80,14 @@ internal fun InstallUnknownAppsPromptCard(
                     modifier = Modifier.size(18.dp)
                 )
                 Text(
-                    text = "Allow \"Install unknown apps\"",
+                    text = AppStrings.get("allow_install_unknown_title"),
                     style = MaterialTheme.typography.titleSmall,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onErrorContainer
                 )
             }
             Text(
-                text = "Turn on \"Allow from this source\" in Android Settings so Unbeaten can install verified updates from Admin or another player without losing your picks.",
+                text = AppStrings.get("allow_install_unknown_desc"),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onErrorContainer
             )
@@ -106,7 +108,7 @@ internal fun InstallUnknownAppsPromptCard(
                     )
                 ) {
                     Text(
-                        text = "Enable Permission",
+                        text = AppStrings.get("enable_permission"),
                         style = MaterialTheme.typography.labelLarge,
                         maxLines = 1
                     )
@@ -277,13 +279,13 @@ fun UserAppUpdateDialog(
             },
             title = {
                 Text(
-                    text = "Enable \"Install unknown apps\"",
+                    text = AppStrings.get("enable_install_unknown_title"),
                     fontWeight = FontWeight.Bold
                 )
             },
             text = {
                 Text(
-                    text = "Android requires your permission before Unbeaten can open the Package Installer for this verified update. Tap Open Settings, turn on \"Allow from this source\", then return here and tap Install Update Now."
+                    text = AppStrings.get("enable_install_unknown_desc")
                 )
             },
             confirmButton = {
@@ -296,7 +298,7 @@ fun UserAppUpdateDialog(
                         .heightIn(min = 48.dp)
                         .testTag("update_permission_dialog_open_settings")
                 ) {
-                    Text("Open Settings")
+                    Text(AppStrings.get("open_settings"))
                 }
             },
             dismissButton = {
@@ -304,7 +306,7 @@ fun UserAppUpdateDialog(
                     onClick = { showPermissionPromptDialog = false },
                     modifier = Modifier.heightIn(min = 48.dp)
                 ) {
-                    Text("Not Now")
+                    Text(AppStrings.get("not_now"))
                 }
             },
             modifier = Modifier.testTag("update_permission_alert_dialog")
@@ -359,7 +361,7 @@ fun UserAppUpdateDialog(
                         }
                         Column {
                             Text(
-                                text = "Update Unbeaten",
+                                text = AppStrings.get("update_unbeaten_title"),
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -367,7 +369,7 @@ fun UserAppUpdateDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Installed: v${installedInfo.versionName} (Build ${installedInfo.versionCode})",
+                                text = AppStrings.format("installed_version_fmt", installedInfo.versionName, installedInfo.versionCode),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -379,7 +381,7 @@ fun UserAppUpdateDialog(
                     ) {
                         Icon(
                             imageVector = Icons.Default.Close,
-                            contentDescription = "Close",
+                            contentDescription = AppStrings.get("close"),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -444,7 +446,7 @@ fun UserAppUpdateDialog(
                                             modifier = Modifier.size(22.dp)
                                         )
                                         Text(
-                                            text = "Verified Update Ready",
+                                            text = AppStrings.get("verified_update_ready"),
                                             style = MaterialTheme.typography.titleSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.onSurface
@@ -462,7 +464,7 @@ fun UserAppUpdateDialog(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                     Text(
-                                        text = "All your saved predictions, standings, and settings are preserved during the update.",
+                                        text = AppStrings.get("update_preserved_note"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -532,7 +534,7 @@ fun UserAppUpdateDialog(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = if (canInstallUnknownApps) "Install Update Now" else "Allow & Install Update",
+                                            text = if (canInstallUnknownApps) AppStrings.get("install_update_now") else AppStrings.get("allow_and_install_update"),
                                             style = MaterialTheme.typography.labelLarge
                                         )
                                     }
@@ -548,13 +550,16 @@ fun UserAppUpdateDialog(
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
                                     ) {
-                                        Text("Scan Another Update QR")
+                                        Text(AppStrings.get("scan_another_update_qr"))
                                     }
                                 }
                             }
                         }
 
                         isDownloading -> {
+                            val isUpdateConnected = (totalBytes > 0L && bytesDownloaded > 0L) ||
+                                statusMessage.contains("Connected", ignoreCase = true) ||
+                                statusMessage.contains("Downloading", ignoreCase = true)
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(16.dp),
@@ -564,10 +569,17 @@ fun UserAppUpdateDialog(
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(18.dp),
+                                        .padding(16.dp),
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
+                                    WifiGoalConnectionAnimation(
+                                        isConnected = isUpdateConnected,
+                                        pitchHeight = 124.dp,
+                                        connectingLabel = statusMessage,
+                                        shootingLabel = AppStrings.get("wifi_anim_connected"),
+                                        scoredLabel = statusMessage
+                                    )
                                     if (totalBytes > 0L && bytesDownloaded > 0L) {
                                         val progress = (bytesDownloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f)
                                         val pct = (progress * 100).toInt()
@@ -583,15 +595,7 @@ fun UserAppUpdateDialog(
                                             style = MaterialTheme.typography.labelLarge,
                                             color = MaterialTheme.colorScheme.primary
                                         )
-                                    } else {
-                                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                     }
-                                    Text(
-                                        text = statusMessage,
-                                        style = MaterialTheme.typography.bodySmall,
-                                        textAlign = TextAlign.Center,
-                                        color = MaterialTheme.colorScheme.onSurface
-                                    )
                                 }
                             }
                         }
@@ -648,7 +652,7 @@ fun UserAppUpdateDialog(
                                         )
                                     }
                                     Text(
-                                        text = "Scan the Update QR from Admin (Menu → Send User App Update) or from a player with a newer version (Settings → Share My App).",
+                                        text = AppStrings.get("scan_update_qr_guide"),
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
@@ -673,7 +677,7 @@ fun UserAppUpdateDialog(
                                     modifier = Modifier.size(18.dp)
                                 )
                                 Spacer(modifier = Modifier.width(8.dp))
-                                Text("Or Select .apk File From Device", style = MaterialTheme.typography.labelLarge)
+                                Text(AppStrings.get("select_apk_from_device"), style = MaterialTheme.typography.labelLarge)
                             }
                         }
                     }
@@ -688,7 +692,7 @@ fun UserAppUpdateDialog(
                         .testTag("update_dialog_done_button"),
                     shape = RoundedCornerShape(14.dp)
                 ) {
-                    Text("Close", style = MaterialTheme.typography.labelLarge)
+                    Text(AppStrings.get("close"), style = MaterialTheme.typography.labelLarge)
                 }
             }
         }

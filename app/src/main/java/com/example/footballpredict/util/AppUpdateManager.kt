@@ -456,11 +456,11 @@ object AppUpdateManager {
                         val boundNetwork = withTimeoutOrNull(26_000L) { networkDeferred.await() }
                         if (boundNetwork != null) {
                             onStatus("Connected to \"${qrInfo.ssid}\"! Downloading v${qrInfo.versionName}...")
-                            delay(350L)
+                            delay(80L)
                             val gatewayIp = extractGatewayIp(connectivityManager, boundNetwork)
                             val candidateHosts = buildList {
-                                if (qrInfo.host.isNotBlank()) add(qrInfo.host)
                                 if (!gatewayIp.isNullOrBlank()) add(gatewayIp)
+                                if (qrInfo.host.isNotBlank()) add(qrInfo.host)
                                 add(if (qrInfo.mode == "p2p") "192.168.49.1" else "192.168.43.1")
                             }.distinct()
                             runCatching { connectivityManager.bindProcessToNetwork(boundNetwork) }
@@ -528,7 +528,7 @@ object AppUpdateManager {
                 }
             }
         }
-        delay(2500L)
+        delay(1200L)
         onStatus("Downloading update v${qrInfo.versionName}...")
         return downloadApkFromCandidates(
             hosts = listOf(qrInfo.host, if (qrInfo.mode == "p2p") "192.168.49.1" else "192.168.43.1"),
@@ -580,7 +580,7 @@ object AppUpdateManager {
                     return res
                 }
             }
-            if (round < rounds) delay(500L)
+            if (round < rounds) delay(200L)
         }
         return ApkDownloadResult(success = false, message = lastError)
     }
@@ -606,7 +606,8 @@ object AppUpdateManager {
             if (targetFile.exists()) targetFile.delete()
 
             socket = socketFactory.createSocket()
-            socket.connect(InetSocketAddress(host.trim(), port), 6_000)
+            socket.tcpNoDelay = true
+            socket.connect(InetSocketAddress(host.trim(), port), 2_200)
             socket.soTimeout = 45_000
 
             val out = socket.getOutputStream()

@@ -259,6 +259,19 @@ fun AdminWifiDirectSendDialog(
                     }
                 }
 
+                // Animated soccer ball spins while waiting for participant & scores into goal once connected
+                AdminWifiGoalConnectionAnimation(
+                    isConnected = hotspotState.transferredCount > 0 || manualSuccess,
+                    pitchHeight = 112.dp,
+                    connectingLabel = if (hotspotState.isStarting) {
+                        "Opening Hotspot & QR..."
+                    } else {
+                        "Waiting for device to connect..."
+                    },
+                    shootingLabel = "Device connected!",
+                    scoredLabel = "GOAL! Connected & Transferred"
+                )
+
                 // Single Crisp Hotspot QR Code
                 Surface(
                     color = Color.White,
@@ -488,6 +501,8 @@ fun AdminWifiDirectReceiveQrDialog(
             if (result.success && !result.payload.isNullOrBlank()) {
                 receivedOk = true
                 statusText = result.message
+                // Allow the ball-to-goal celebration animation to finish before dismissing
+                delay(950L)
                 onPayloadReceived(result.payload)
             } else {
                 errorText = result.message
@@ -584,6 +599,10 @@ fun AdminWifiDirectReceiveQrDialog(
                             )
                         }
                     } else {
+                        val isQrLinkConnected = receivedOk ||
+                            statusText.contains("Connected", ignoreCase = true) ||
+                            statusText.contains("Fetching", ignoreCase = true) ||
+                            statusText.contains("Transferring", ignoreCase = true)
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceVariant,
                             shape = RoundedCornerShape(16.dp),
@@ -592,21 +611,16 @@ fun AdminWifiDirectReceiveQrDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(20.dp),
+                                    .padding(14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally,
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                if (receivedOk) {
-                                    Icon(Icons.Default.CheckCircle, contentDescription = null, tint = Color(0xFF00C853), modifier = Modifier.size(40.dp))
-                                } else {
-                                    CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
-                                }
-                                Text(
-                                    text = statusText,
-                                    fontSize = 13.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    color = if (receivedOk) Color(0xFF00C853) else MaterialTheme.colorScheme.onSurface
+                                AdminWifiGoalConnectionAnimation(
+                                    isConnected = isQrLinkConnected,
+                                    pitchHeight = 136.dp,
+                                    connectingLabel = statusText,
+                                    shootingLabel = "Device connected!",
+                                    scoredLabel = if (receivedOk) statusText else "GOAL! Connected & Received"
                                 )
                             }
                         }

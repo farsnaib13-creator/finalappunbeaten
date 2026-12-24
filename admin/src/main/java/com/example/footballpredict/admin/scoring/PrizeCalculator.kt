@@ -57,17 +57,20 @@ data class PrizePools(
         if (isPercentMode) {
             return raw.map {
                 BigDecimal.valueOf(it.coerceAtLeast(0.0))
-                    .setScale(4, RoundingMode.HALF_UP)
+                    .setScale(6, RoundingMode.HALF_UP)
                     .toDouble()
             }
         }
-        val totalBd = BigDecimal.valueOf(total)
+        val totalBd = raw.fold(BigDecimal.ZERO) { acc, v ->
+            acc.add(BigDecimal.valueOf(v.coerceAtLeast(0.0)))
+        }
+        if (totalBd <= BigDecimal.ZERO) return listOf(0.0, 0.0, 0.0, 0.0, 0.0)
         val hundred = BigDecimal.valueOf(100L)
         return raw.map { v ->
             if (v <= 0.0) 0.0
             else BigDecimal.valueOf(v)
                 .multiply(hundred)
-                .divide(totalBd, 4, RoundingMode.HALF_UP)
+                .divide(totalBd, 6, RoundingMode.HALF_UP)
                 .toDouble()
         }
     }
@@ -187,13 +190,53 @@ object PrizeCalculator {
 
     /**
      * Always computes per-player percentage shares (0..100%) using absorbed-position tie splitting.
+     * In Nakfa mode, divides exact BigDecimal Nakfa totals directly so repeating-decimal pools
+     * (e.g. 100/100/100 split 4 ways = 25%) never lose a cent from intermediate rounding.
      */
     fun computePercentageShares(
         ranked: List<Pair<Int, LeaderboardRow>>,
         pools: PrizePools
     ): Map<Int, Double> {
-        val weights = pools.toPercentageWeights()
-        return computeSharesFromTierValues(ranked, weights)
+        val raw = pools.asDecimalList()
+        if (pools.isPercentMode) {
+            return computeSharesFromTierValues(ranked, raw)
+        }
+        val totalBd = raw.fold(BigDecimal.ZERO) { acc, v ->
+            acc.add(BigDecimal.valueOf(v.coerceAtLeast(0.0)))
+        }
+        if (totalBd <= BigDecimal.ZERO) {
+            return ranked.associate { it.first to 0.0 }
+        }
+        val hundred = BigDecimal.valueOf(100L)
+        val shares = mutableMapOf<Int, Double>()
+        var i = 0
+        var position = 1
+        while (i < ranked.size) {
+            val groupRank = ranked[i].first
+            var j = i
+            while (j < ranked.size && ranked[j].first == groupRank) {
+                j++
+            }
+            val k = j - i
+            var combinedNakfa = BigDecimal.ZERO
+            for (idx in (position - 1)..(position + k - 2)) {
+                if (idx in raw.indices && raw[idx] > 0.0) {
+                    combinedNakfa = combinedNakfa.add(BigDecimal.valueOf(raw[idx]))
+                }
+            }
+            val payoutPct = if (combinedNakfa > BigDecimal.ZERO && k > 0) {
+                combinedNakfa
+                    .multiply(hundred)
+                    .divide(totalBd.multiply(BigDecimal.valueOf(k.toLong())), 2, RoundingMode.DOWN)
+                    .toDouble()
+            } else {
+                0.0
+            }
+            shares[groupRank] = payoutPct
+            position += k
+            i = j
+        }
+        return shares
     }
 
     private fun computeSharesFromTierValues(
@@ -232,6 +275,21 @@ object PrizeCalculator {
 
     fun formatAmount(amount: Double): String {
         return String.format(Locale.US, "%.2f", amount.coerceAtLeast(0.0))
+    }
+
+    /**
+     * Formats a Nakfa pool total cleanly: whole numbers omit decimals ("1000 Nfk"),
+     * fractional amounts preserve 2 decimal places ("1000.50 Nfk").
+     */
+    fun formatNakfaCompact(amount: Double): String {
+        val safe = amount.coerceAtLeast(0.0)
+        val scaled = BigDecimal.valueOf(safe).setScale(2, RoundingMode.HALF_UP)
+        val isWhole = scaled.stripTrailingZeros().scale() <= 0
+        return if (isWhole) {
+            "${scaled.toBigInteger()} Nfk"
+        } else {
+            "${scaled.toPlainString()} Nfk"
+        }
     }
 
     fun formatPercent(percent: Double): String {

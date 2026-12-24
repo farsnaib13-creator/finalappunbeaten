@@ -6,6 +6,7 @@ import android.util.Base64
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -22,6 +23,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.test.core.app.ApplicationProvider
@@ -43,6 +45,7 @@ import com.example.footballpredict.ui.standings.StandingsViewModel
 import com.example.footballpredict.util.PayloadSigner
 import com.example.footballpredict.util.UsernameUtils
 import com.example.footballpredict.util.WifiDirectTransferHelper
+import com.example.footballpredict.util.showAutoDismissSnackbar
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
@@ -1620,6 +1623,23 @@ class UserAppFunctionalityTest {
         composeTestRule.waitForIdle()
         assertEquals("ChampionsGold", AppSettings.themeStyle.value)
         assertEquals("Light", AppSettings.themeMode.value)
+
+        // Verify Nordic Teal duplicate was removed and Habesha theme can be selected in both Dark and Light modes
+        assertTrue(styles.none { it.id.equals("NeonFloodlight", ignoreCase = true) || it.displayName.contains("Nordic", ignoreCase = true) })
+        assertTrue(styles.any { it.id == "Habesha" && it.displayName == "Habesha" })
+        assertEquals(
+            com.example.footballpredict.ui.theme.AppThemeStyle.PITCH_EMERALD,
+            com.example.footballpredict.ui.theme.AppThemeStyle.fromId("NeonFloodlight")
+        )
+        composeTestRule.onNodeWithTag("theme_preview_light_Habesha").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Habesha", AppSettings.themeStyle.value)
+        assertEquals("Light", AppSettings.themeMode.value)
+
+        composeTestRule.onNodeWithTag("theme_preview_dark_Habesha").performScrollTo().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals("Habesha", AppSettings.themeStyle.value)
+        assertEquals("Dark", AppSettings.themeMode.value)
     }
 
     @Test
@@ -3132,6 +3152,391 @@ class UserAppFunctionalityTest {
         com.example.footballpredict.util.WifiDirectTransferHelper.openHotspotSettings(app)
         val hotspotIntent = shadowApp.nextStartedActivity
         assertNotNull("Expected Hotspot/Tethering settings intent to start", hotspotIntent)
+    }
+
+    @Test
+    fun multiPagePdfExports_allPicksAndStandingsProduceMultiplePagesWithAllEntries() {
+        // 1. All Picks PDF with 25 participants x 4 matches -> must paginate into multiple valid PDF pages
+        val samplePicksJson = JSONArray().apply {
+            for (m in 1..4) {
+                put(JSONObject().apply {
+                    put("id", 500 + m)
+                    put("hs", m % 3)
+                    put("as", (m + 1) % 3)
+                })
+            }
+        }.toString()
+        val participants = (1..25).map { idx ->
+            ParticipantPredictionEntity(
+                id = idx,
+                matchweek = 44,
+                username = "PdfPlayer_$idx",
+                deviceId = "dev_$idx",
+                predictionsJson = samplePicksJson
+            )
+        }
+        val fixtureMap = (1..4).associate { m -> (500 + m) to ("HomeClub$m" to "AwayClub$m") }
+        val allPicksUri = com.example.footballpredict.util.AllPicksPdfGenerator.generateAllPicksPdf(
+            context = app,
+            matchweek = 44,
+            predictions = participants,
+            fixtureTeamMap = fixtureMap
+        )
+        assertNotNull("Expected All Picks PDF URI", allPicksUri)
+        val allPicksFile = java.io.File(app.cacheDir, "Game_44_All_Picks.pdf")
+        assertTrue(allPicksFile.exists())
+        assertTrue(
+            "All Picks PDF with 25 players should contain multiple pages",
+            com.example.footballpredict.util.AllPicksPdfGenerator.verifyPdfHasAtLeastPages(allPicksFile, 2)
+        )
+
+        // 2. Standings PDF with 45 ranked entries -> must paginate into multiple valid PDF pages
+        val rankedEntries = (1..45).map { idx ->
+            idx to LeaderboardEntity(
+                matchweek = 44,
+                username = "StandingsUser_$idx",
+                deviceId = "dev_s_$idx",
+                points = 100 - idx,
+                exactScores = 10,
+                marginScores = 5,
+                outcomeScores = 5,
+                prizeText = if (idx <= 5) "${20 - idx * 2}%" else ""
+            )
+        }
+        val standingsUri = com.example.footballpredict.util.StandingsPdfGenerator.generateStandingsPdf(
+            context = app,
+            matchweek = 44,
+            rankedLeaderboard = rankedEntries
+        )
+        assertNotNull("Expected Standings PDF URI", standingsUri)
+        val standingsFile = java.io.File(app.cacheDir, "Game_44_User_Standings.pdf")
+        assertTrue(standingsFile.exists())
+        assertTrue(
+            "Standings PDF with 45 users should contain multiple pages",
+            com.example.footballpredict.util.AllPicksPdfGenerator.verifyPdfHasAtLeastPages(standingsFile, 2)
+        )
+    }
+
+    @Test
+    fun lockedMatch_blocksSmsQrAndWifiSharingForPredictions() = runBlocking {
+        val myPicksVm = MyPicksViewModel(app)
+        val predictionsVm = PredictionsViewModel(app)
+        predictionsVm.updateFixturesFromQr(sampleFixturesJson(31, "mw_31_lock_share"))
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(31).first().size == 2 } }
+
+        val pick = ParticipantPredictionEntity(
+            matchweek = 31,
+            username = "LockedSharer",
+            deviceId = myPicksVm.localDeviceId,
+            predictionsJson = JSONArray().apply {
+                put(JSONObject().apply {
+                    put("fixtureId", 3101); put("home", "Arsenal"); put("away", "Chelsea")
+                    put("homeScore", 2); put("awayScore", 1)
+                })
+            }.toString(),
+            isSharedToAdmin = false
+        )
+        db.footballDao().insertParticipantPredictions(listOf(pick))
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                MyPicksScreen(viewModel = myPicksVm, onNavigateToMatches = {})
+            }
+        }
+        waitUntil { myPicksVm.participantPredictions.value.any { it.username == "LockedSharer" } }
+        val savedPick = myPicksVm.participantPredictions.value.first { it.username == "LockedSharer" }
+        composeTestRule.waitForIdle()
+
+        // Before lock: SMS text is built cleanly and per-pick share buttons exist
+        assertTrue(myPicksVm.buildSmsPredictionText(savedPick.username).isNotBlank())
+
+        // Lock match
+        AppSettings.setAdminLocked(true, System.currentTimeMillis(), "mw_31_lock_share")
+        waitUntil { AppSettings.isAdminLocked.value }
+        composeTestRule.waitForIdle()
+
+        // After lock: SMS text blocked, single-pick QR blocked, per-pick share buttons hidden in UI
+        assertEquals("", myPicksVm.buildSmsPredictionText(savedPick.username))
+        myPicksVm.generateSinglePickQrData(savedPick)
+        waitUntil { myPicksVm.scanMessage.value?.contains("locked", ignoreCase = true) == true }
+        assertNull(myPicksVm.singleQrBitmap.value)
+        assertTrue(myPicksVm.animatedQrBitmaps.value.isEmpty())
+
+        composeTestRule.onNodeWithTag("mypicks_share_qr_${savedPick.id}").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("mypicks_share_sms_${savedPick.id}").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("mypicks_share_wifi_${savedPick.id}").assertDoesNotExist()
+    }
+
+    @Test
+    fun translationsAndRulesColors_allKeysExistAcrossEnglishArabicAndTigrinya() {
+        val enKeys = com.example.footballpredict.data.settings.AppStrings.allEnglishKeys()
+        val arKeys = com.example.footballpredict.data.settings.AppStrings.allArabicKeys()
+        val tiKeys = com.example.footballpredict.data.settings.AppStrings.allTigrinyaKeys()
+
+        val missingArabic = enKeys - arKeys
+        val missingTigrinya = enKeys - tiKeys
+        assertTrue("Missing Arabic translation keys: $missingArabic", missingArabic.isEmpty())
+        assertTrue("Missing Tigrinya translation keys: $missingTigrinya", missingTigrinya.isEmpty())
+
+        // Verify Rules outcome color label matches Standings Amber/Orange across all 3 languages
+        assertTrue(
+            com.example.footballpredict.data.settings.AppStrings.getForLanguage("English", "outcome_match")
+                .contains("Amber", ignoreCase = true)
+        )
+        assertTrue(
+            com.example.footballpredict.data.settings.AppStrings.getForLanguage("Arabic", "outcome_match")
+                .contains("برتقالي")
+        )
+        assertTrue(
+            com.example.footballpredict.data.settings.AppStrings.getForLanguage("Tigrinya", "outcome_match")
+                .contains("ኣራንሾኒ")
+        )
+    }
+
+    @Test
+    fun autoDismissSnackbar_andParallelWifiDirectCandidateProbing() = runBlocking {
+        // 1. Auto-dismiss snackbar closes automatically even when actionLabel is present and untouched
+        val snackbarHostState = androidx.compose.material3.SnackbarHostState()
+        val result = snackbarHostState.showAutoDismissSnackbar(
+            message = "Test auto-dismiss alert",
+            actionLabel = "View",
+            timeoutMs = 500L
+        )
+        assertEquals(androidx.compose.material3.SnackbarResult.Dismissed, result)
+        assertNull(snackbarHostState.currentSnackbarData)
+
+        // 2. Parallel candidate probing connects swiftly even when an unreachable candidate precedes localhost
+        val token = "fasttok99"
+        val payload = """{"type":"FP_PREDICTION_SUBMIT","username":"FastWifi"}"""
+        val server = java.net.ServerSocket(0)
+        val port = server.localPort
+        val serverJob = launch(Dispatchers.IO) {
+            server.use { srv ->
+                val client = srv.accept()
+                client.use { sock ->
+                    val req = java.io.BufferedReader(java.io.InputStreamReader(sock.getInputStream())).readLine()
+                    val writer = java.io.BufferedWriter(java.io.OutputStreamWriter(sock.getOutputStream()))
+                    if (req == "PULL $token") writer.write("$payload\n") else writer.write("ERR_UNAUTHORIZED\n")
+                    writer.flush()
+                }
+            }
+        }
+        val startMs = System.currentTimeMillis()
+        val fetched = WifiDirectTransferHelper.pullPayloadFromCandidates(
+            hosts = listOf("192.0.2.1", "127.0.0.1"),
+            port = port,
+            token = token,
+            rounds = 2
+        )
+        val elapsedMs = System.currentTimeMillis() - startMs
+        serverJob.cancelAndJoin()
+        assertTrue("Expected parallel probe to succeed: ${fetched.message}", fetched.success)
+        assertEquals(payload, fetched.payload)
+        assertTrue("Expected parallel probe to connect rapidly without waiting for bad host timeout (${elapsedMs}ms)", elapsedMs < 1300L)
+    }
+
+    @Test
+    fun moneySplitting_precisionAbsorbedPositionsAndUnscoredGuard() = runBlocking {
+        // 1. Equal-third pools [100, 100, 100]: 4-way tie at 1st must get exact 25%, 5-way tie exact 20%, 3-way tie 33.33%
+        val equalThirdPools = com.example.footballpredict.data.scoring.PrizePools(first = 100, second = 100, third = 100)
+        fun mkPlayer(name: String, pts: Int, ex: Int = 0, mg: Int = 0, out: Int = 0) =
+            LeaderboardEntity(matchweek = 40, username = name, deviceId = "d_$name", points = pts, exactScores = ex, marginScores = mg, outcomeScores = out)
+
+        val tied4 = com.example.footballpredict.data.scoring.PrizeCalculator.sortAndRankLeaderboard(
+            listOf(mkPlayer("P1", 10), mkPlayer("P2", 10), mkPlayer("P3", 10), mkPlayer("P4", 10))
+        )
+        assertEquals(25.0, com.example.footballpredict.data.scoring.PrizeCalculator.computePercentageShares(tied4, equalThirdPools)[1]!!, 0.001)
+
+        val tied5 = com.example.footballpredict.data.scoring.PrizeCalculator.sortAndRankLeaderboard(
+            listOf(mkPlayer("P1", 10), mkPlayer("P2", 10), mkPlayer("P3", 10), mkPlayer("P4", 10), mkPlayer("P5", 10))
+        )
+        assertEquals(20.0, com.example.footballpredict.data.scoring.PrizeCalculator.computePercentageShares(tied5, equalThirdPools)[1]!!, 0.001)
+
+        val tied3 = com.example.footballpredict.data.scoring.PrizeCalculator.sortAndRankLeaderboard(
+            listOf(mkPlayer("P1", 10), mkPlayer("P2", 10), mkPlayer("P3", 10))
+        )
+        assertEquals(33.33, com.example.footballpredict.data.scoring.PrizeCalculator.computePercentageShares(tied3, equalThirdPools)[1]!!, 0.001)
+
+        // 2. Legacy 4-decimal weights [33.3333, 33.3333, 33.3333] still recover exact 25% for 4-way tie
+        val legacyPools = com.example.footballpredict.data.scoring.PrizePools.fromPercentages(33.3333, 33.3333, 33.3333, 0.0, 0.0)
+        assertEquals(25.0, com.example.footballpredict.data.scoring.PrizeCalculator.computePercentageShares(tied4, legacyPools)[1]!!, 0.001)
+
+        // 3. Unscored matchweek (0 finished matches, all 0 pts) must NOT assign bogus prize shares in StandingsViewModel
+        val mw = 41
+        AppSettings.setActiveMatchweek(mw, "mw_41_unscored")
+        AppSettings.setPrizePoolForMatchweek(mw, com.example.footballpredict.data.scoring.PrizePools.fromPercentages(50.0, 30.0, 20.0))
+        db.footballDao().insertParticipantPredictions(
+            listOf(
+                ParticipantPredictionEntity(matchweek = mw, username = "ZeroA", deviceId = "z1", predictionsJson = "[]"),
+                ParticipantPredictionEntity(matchweek = mw, username = "ZeroB", deviceId = "z2", predictionsJson = "[]")
+            )
+        )
+        val vm = StandingsViewModel(app)
+        waitUntil { vm.standingsSnapshot.value.leaderboard.size == 2 }
+        assertTrue("Expected empty shares before any match is scored", vm.standingsSnapshot.value.sharesByRank.isEmpty())
+        assertTrue(vm.standingsSnapshot.value.leaderboard.all { it.prizeText.isEmpty() })
+
+        // 4. Rules guide accurately documents absorbed-position splitting in English, Arabic, and Tigrinya
+        assertTrue(com.example.footballpredict.data.settings.AppStrings.getForLanguage("English", "guide_prize_division_desc").contains("750"))
+        assertTrue(com.example.footballpredict.data.settings.AppStrings.getForLanguage("Arabic", "guide_prize_division_desc").contains("750"))
+        assertTrue(com.example.footballpredict.data.settings.AppStrings.getForLanguage("Tigrinya", "guide_prize_division_desc").contains("750"))
+    }
+
+    @Test
+    fun bottomTabs_backPressExitsImmediatelyFromAnyTab() {
+        var backDispatcher: androidx.activity.OnBackPressedDispatcher? = null
+        composeTestRule.setContent {
+            backDispatcher = androidx.activity.compose.LocalOnBackPressedDispatcherOwner.current?.onBackPressedDispatcher
+            MaterialTheme {
+                com.example.footballpredict.ui.navigation.AppNavigation()
+            }
+        }
+        composeTestRule.waitForIdle()
+        val dispatcher = requireNotNull(backDispatcher) { "OnBackPressedDispatcher must be available" }
+
+        // Matches tab (start): no back interceptor -> Back exits app immediately
+        assertFalse("Matches tab must not intercept Back", dispatcher.hasEnabledCallbacks())
+
+        // Navigate across all bottom tabs: Matches -> All Picks -> Live Table -> Settings
+        composeTestRule.onNodeWithTag("bottom_tab_my_picks").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse("All Picks tab must not keep prior tab on backstack", dispatcher.hasEnabledCallbacks())
+
+        composeTestRule.onNodeWithTag("bottom_tab_standings").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse("Live Table tab must not keep prior tab on backstack", dispatcher.hasEnabledCallbacks())
+
+        composeTestRule.onNodeWithTag("bottom_tab_settings").performClick()
+        composeTestRule.waitForIdle()
+        assertFalse("Settings tab must not keep prior tab on backstack", dispatcher.hasEnabledCallbacks())
+
+        // Opening drawer enables BackHandler so Back closes drawer first, then Back exits again
+        composeTestRule.onNode(
+            androidx.compose.ui.test.hasContentDescription(
+                com.example.footballpredict.data.settings.AppStrings.getForLanguage("English", "nav_menu")
+            )
+        ).performClick()
+        composeTestRule.waitForIdle()
+        assertTrue("Open navigation drawer should intercept Back to close itself", dispatcher.hasEnabledCallbacks())
+        composeTestRule.runOnUiThread { dispatcher.onBackPressed() }
+        composeTestRule.waitForIdle()
+        assertFalse("After closing drawer, Back must exit immediately from Settings tab", dispatcher.hasEnabledCallbacks())
+    }
+
+    @Test
+    fun scrollToTopFab_appearsOnScrollAndReturnsToTopInAllPicksAndStandings() = runBlocking {
+        val mw = 42
+        AppSettings.setActiveMatchweek(mw, "mw_42_scroll")
+        val preds = (1..25).map { idx ->
+            ParticipantPredictionEntity(
+                matchweek = mw,
+                username = "Player${idx.toString().padStart(2, '0')}",
+                deviceId = "dev_$idx",
+                predictionsJson = """[{"fixtureId":4201,"home":"Arsenal","away":"Chelsea","homeScore":2,"awayScore":1}]"""
+            )
+        }
+        val lb = (1..25).map { idx ->
+            LeaderboardEntity(
+                matchweek = mw,
+                username = "Player${idx.toString().padStart(2, '0')}",
+                deviceId = "dev_$idx",
+                points = 30 - idx,
+                exactScores = 1,
+                marginScores = 1,
+                outcomeScores = 1
+            )
+        }
+        db.footballDao().insertParticipantPredictions(preds)
+        db.footballDao().insertLeaderboardEntries(lb)
+
+        val myPicksVm = MyPicksViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+        val showStandings = mutableStateOf(false)
+        composeTestRule.setContent {
+            MaterialTheme {
+                if (showStandings.value) {
+                    StandingsScreen(viewModel = standingsVm)
+                } else {
+                    MyPicksScreen(viewModel = myPicksVm)
+                }
+            }
+        }
+        composeTestRule.waitForIdle()
+        waitUntil { myPicksVm.parsedParticipantPicks.value.size == 25 }
+        composeTestRule.waitForIdle()
+
+        // 1. All Picks: hidden at top -> appears after scrolling down -> clicking returns to top and hides FAB
+        composeTestRule.onNodeWithTag("my_picks_scroll_to_top_fab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("my_picks_list").performScrollToIndex(15)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("my_picks_scroll_to_top_fab").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("my_picks_scroll_to_top_fab").assertDoesNotExist()
+
+        // 2. Standings: hidden at top -> appears after scrolling down -> clicking returns to top and hides FAB
+        composeTestRule.runOnUiThread { showStandings.value = true }
+        composeTestRule.waitForIdle()
+        waitUntil { standingsVm.standingsSnapshot.value.rankedLeaderboard.size == 25 }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_to_top_fab").assertDoesNotExist()
+        composeTestRule.onNodeWithTag("standings_scroll_container").performScrollToIndex(18)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_to_top_fab").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scroll_to_top_fab").assertDoesNotExist()
+    }
+
+    @Test
+    fun performanceOptimization_databaseIndexesExistAndPredictionJsonCachePreventsReparsing() = runBlocking {
+        // 1. Verify all performance indexes exist in FootballDatabase v12
+        val indexNames = mutableSetOf<String>()
+        db.openHelper.readableDatabase.query(
+            "SELECT name FROM sqlite_master WHERE type = 'index'"
+        ).use { cursor ->
+            while (cursor.moveToNext()) {
+                indexNames.add(cursor.getString(0))
+            }
+        }
+        assertTrue(indexNames.contains("idx_fixtures_matchweek_order"))
+        assertTrue(indexNames.contains("idx_participant_predictions_mw_time"))
+        assertTrue(indexNames.contains("idx_participant_predictions_mw_device"))
+        assertTrue(indexNames.contains("idx_participant_leaderboard_mw_pts"))
+        assertTrue(indexNames.contains("idx_participant_leaderboard_user_device"))
+
+        // Verify v11->v12 and direct jump 1->12 migrations exist
+        assertTrue(FootballDatabase.ALL_MIGRATIONS.any { it.startVersion == 11 && it.endVersion == 12 })
+        assertTrue(FootballDatabase.ALL_MIGRATIONS.any { it.startVersion == 1 && it.endVersion == 12 })
+
+        // 2. Verify PredictionJsonCache parses each unique JSON payload only once and invalidates on change
+        com.example.footballpredict.data.scoring.PredictionJsonCache.clear()
+        val sampleJson = """[{"fixtureId":101,"home":"Arsenal","away":"Chelsea","homeScore":2,"awayScore":1}]"""
+        val firstParse = com.example.footballpredict.data.scoring.PredictionJsonCache.parse(sampleJson)
+        val secondParse = com.example.footballpredict.data.scoring.PredictionJsonCache.parse(sampleJson)
+        val thirdParse = com.example.footballpredict.data.scoring.PredictionJsonCache.parse(sampleJson)
+
+        assertEquals(1, firstParse.size)
+        assertEquals(2, firstParse[0].homeScore)
+        assertEquals(firstParse, secondParse)
+        assertEquals(firstParse, thirdParse)
+        assertEquals(1L, com.example.footballpredict.data.scoring.PredictionJsonCache.totalParsesForTesting())
+
+        // Changing JSON automatically misses cache and parses updated values with zero stale reads
+        val updatedJson = """[{"fixtureId":101,"home":"Arsenal","away":"Chelsea","homeScore":3,"awayScore":0}]"""
+        val updatedParse = com.example.footballpredict.data.scoring.PredictionJsonCache.parse(updatedJson)
+        assertEquals(3, updatedParse[0].homeScore)
+        assertEquals(0, updatedParse[0].awayScore)
+        assertEquals(2L, com.example.footballpredict.data.scoring.PredictionJsonCache.totalParsesForTesting())
+    }
+
+    @Test
+    fun mainActivity_handlesOrientationAndScreenSizeConfigChangesWithoutRecreating() {
+        val componentName = android.content.ComponentName(app, MainActivity::class.java)
+        val activityInfo = app.packageManager.getActivityInfo(componentName, 0)
+        val requiredMask = android.content.pm.ActivityInfo.CONFIG_ORIENTATION or
+            android.content.pm.ActivityInfo.CONFIG_SCREEN_SIZE or
+            android.content.pm.ActivityInfo.CONFIG_SCREEN_LAYOUT or
+            android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
+        assertEquals(requiredMask, activityInfo.configChanges and requiredMask)
     }
 }
 

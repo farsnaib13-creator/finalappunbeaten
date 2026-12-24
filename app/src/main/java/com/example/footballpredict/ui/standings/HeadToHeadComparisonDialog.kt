@@ -29,9 +29,9 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.footballpredict.data.db.FixtureWithTeams
 import com.example.footballpredict.data.db.LeaderboardEntity
 import com.example.footballpredict.data.db.ParticipantPredictionEntity
+import com.example.footballpredict.data.scoring.PredictionJsonCache
 import com.example.footballpredict.data.scoring.ScoringCalculator
 import com.example.footballpredict.data.settings.AppStrings
-import org.json.JSONArray
 
 data class ParsedMatchPick(
     val fixtureId: Int,
@@ -102,36 +102,24 @@ fun parseParticipantPicks(
     fixtures: List<FixtureWithTeams>
 ): List<ParsedMatchPick> {
     if (entity == null || entity.predictionsJson.isBlank()) return emptyList()
+    val rawPicks = PredictionJsonCache.parse(entity.predictionsJson)
+    if (rawPicks.isEmpty()) return emptyList()
     val fixturesById = fixtures.associateBy { it.fixtureId }
-    val result = mutableListOf<ParsedMatchPick>()
-    try {
-        val arr = JSONArray(entity.predictionsJson)
-        for (i in 0 until arr.length()) {
-            val obj = arr.getJSONObject(i)
-            val fid = obj.optInt("fixtureId", obj.optInt("id", -1))
-            val fixture = fixturesById[fid] ?: fixtures.getOrNull(i)
-            val resolvedFid = if (fid > 0) fid else (fixture?.fixtureId ?: (i + 1))
-            val rawHome = obj.optString("home", obj.optString("h", "")).trim()
-            val rawAway = obj.optString("away", obj.optString("a", "")).trim()
-            val home = if (rawHome.isBlank() || rawHome.equals("Home", ignoreCase = true)) {
-                fixture?.homeTeamName?.takeIf { it.isNotBlank() } ?: "Home"
-            } else rawHome
-            val away = if (rawAway.isBlank() || rawAway.equals("Away", ignoreCase = true)) {
-                fixture?.awayTeamName?.takeIf { it.isNotBlank() } ?: "Away"
-            } else rawAway
-            result.add(
-                ParsedMatchPick(
-                    fixtureId = resolvedFid,
-                    index = i,
-                    homeName = home,
-                    awayName = away,
-                    homeScore = obj.optInt("homeScore", obj.optInt("hs", 0)),
-                    awayScore = obj.optInt("awayScore", obj.optInt("as", 0))
-                )
+    val result = ArrayList<ParsedMatchPick>(rawPicks.size)
+    for (i in rawPicks.indices) {
+        val raw = rawPicks[i]
+        val fixture = fixturesById[raw.fixtureId] ?: fixtures.getOrNull(i)
+        val resolvedFid = if (raw.fixtureId > 0) raw.fixtureId else (fixture?.fixtureId ?: (i + 1))
+        result.add(
+            ParsedMatchPick(
+                fixtureId = resolvedFid,
+                index = i,
+                homeName = PredictionJsonCache.resolveHomeName(raw.home, fixture?.homeTeamName),
+                awayName = PredictionJsonCache.resolveAwayName(raw.away, fixture?.awayTeamName),
+                homeScore = raw.homeScore,
+                awayScore = raw.awayScore
             )
-        }
-    } catch (_: Exception) {
-        // Ignore malformed JSON rows safely
+        )
     }
     return result
 }
