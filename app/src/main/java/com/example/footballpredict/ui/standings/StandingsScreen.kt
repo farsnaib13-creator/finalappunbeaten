@@ -161,6 +161,7 @@ fun StandingsScreen(
     }
     var showScoresDialog by rememberSaveable { mutableStateOf(false) }
     var showWifiReceiveDialog by rememberSaveable { mutableStateOf(false) }
+    var showImportSourceDialog by rememberSaveable { mutableStateOf(false) }
     var pendingWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
     var showExportShareDialog by rememberSaveable { mutableStateOf(false) }
     var standingsSharePayloadJson by remember { mutableStateOf<String?>(null) }
@@ -202,6 +203,32 @@ fun StandingsScreen(
             viewModel.clearScanMessage()
         }
     }
+
+    val localFixtureRefs = remember(fixturesForStandings) {
+        fixturesForStandings.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+    }
+    com.example.footballpredict.ui.components.UserImportSourceDialog(
+        visible = showImportSourceDialog,
+        category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.STANDINGS,
+        activeMatchweek = activeMatchweek,
+        localFixtures = localFixtureRefs,
+        onDismiss = { showImportSourceDialog = false },
+        onAutoImportPayload = { _, rawContent ->
+            viewModel.processScannedAdminResultsQr(rawContent)
+        },
+        onSelectManualFile = {
+            filePickerLauncher.launch(arrayOf("application/json", "*/*"))
+        },
+        onStatusMessage = { msg ->
+            coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
+        }
+    )
 
     val allRankedLeaderboard = standingsSnapshot.rankedLeaderboard
     val sharesByRank = standingsSnapshot.sharesByRank
@@ -1252,7 +1279,7 @@ fun StandingsScreen(
                         Button(
                             onClick = {
                                 showScanDialog = false
-                                filePickerLauncher.launch(arrayOf("application/json", "*/*"))
+                                showImportSourceDialog = true
                             },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),

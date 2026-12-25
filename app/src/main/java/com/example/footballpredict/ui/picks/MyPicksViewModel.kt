@@ -259,6 +259,15 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         val batch = AppSettings.currentBatchId.value ?: "mw_${mw}_all"
         val targetMw = picks.firstOrNull()?.matchweek ?: mw
         val prizePools = AppSettings.getPrizePoolForMatchweek(targetMw)
+        val localFixtures = fixturesForPicks.value
+        val fixtureRefs = localFixtures.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+        val fixturesSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(fixtureRefs)
         return PayloadSigner.signUserPayload(JSONObject().apply {
             put("type", if (effectiveLockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
             put("fromAdmin", false)
@@ -271,6 +280,10 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             }
             if (prizePools.hasAnyPositivePrize()) {
                 put("prizePercent", prizePools.toPercentageJsonObject())
+            }
+            if (fixturesSig.isNotEmpty()) {
+                put("fixturesSignature", fixturesSig)
+                put("fixturesCount", fixtureRefs.size)
             }
             put("matchweek", targetMw)
             put("allPredictions", arr)
@@ -554,11 +567,23 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
             if (!singleUsername.isNullOrBlank() && !lockAll) {
                 val singlePick = allPicks.firstOrNull { it.username.equals(singleUsername, ignoreCase = true) }
                 if (singlePick != null) {
+                    val localFixtureRefs = fixturesForPicks.value.map {
+                        com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                            id = it.fixtureId,
+                            homeTeam = it.homeTeamName,
+                            awayTeam = it.awayTeamName
+                        )
+                    }
+                    val fixturesSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(localFixtureRefs)
                     val payload = PayloadSigner.signUserPayload(JSONObject().apply {
                         put("type", "FP_PARTICIPANT_PREDICTION_EXPORT")
                         put("username", singlePick.username)
                         put("deviceId", singlePick.deviceId)
                         put("matchweek", singlePick.matchweek)
+                        if (fixturesSig.isNotEmpty()) {
+                            put("fixturesSignature", fixturesSig)
+                            put("fixturesCount", localFixtureRefs.size)
+                        }
                         put("predictions", JSONArray(singlePick.predictionsJson))
                         put("exportedAt", System.currentTimeMillis())
                     })
@@ -667,6 +692,28 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         }
         if (!sigValid) {
             _scanMessage.value = "Invalid or tampered picks signature. Import rejected."
+            return@withLock
+        }
+
+        val localFixturesForMw = dao.getFixturesForMatchweek(mw).first()
+        val localFixtureRefs = localFixturesForMw.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+        val mismatchError = com.example.footballpredict.util.MatchCompatibilityValidator
+            .validatePayloadAgainstLocalFixtures(
+                matchweek = mw,
+                localFixtures = localFixtureRefs,
+                json = json,
+                isFreshFixturesImport = false
+            )
+        if (mismatchError != null) {
+            _scanMessage.value = mismatchError
+            _scanProgressText.value = mismatchError
+            _scanComplete.value = false
             return@withLock
         }
 

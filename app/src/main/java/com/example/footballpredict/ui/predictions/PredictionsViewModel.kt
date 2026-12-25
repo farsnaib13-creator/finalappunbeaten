@@ -220,12 +220,25 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
 
             activationManager.saveAssignedUsername(username)
 
+            val fixtureRefs = currentFixtures.map {
+                com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                    id = it.fixtureId,
+                    homeTeam = it.homeTeamName,
+                    awayTeam = it.awayTeamName
+                )
+            }
+            val fixturesSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(fixtureRefs)
+
             val safeSmsUsername = username.replace("\\s+".toRegex(), "_")
             val fullPayload = PayloadSigner.signUserPayload(JSONObject().apply {
                 put("t", "FP_SUB")
                 put("d", deviceId)
                 put("u", username)
                 put("mw", matchweek)
+                if (fixturesSig.isNotEmpty()) {
+                    put("fSig", fixturesSig)
+                    put("fixturesCount", fixtureRefs.size)
+                }
                 put("ts", timeManager.getCurrentMonotonicTime())
                 put("p", predictionsArray)
             }).toString()
@@ -235,6 +248,10 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 put("username", username)
                 put("deviceId", deviceId)
                 put("matchweek", matchweek)
+                if (fixturesSig.isNotEmpty()) {
+                    put("fixturesSignature", fixturesSig)
+                    put("fixturesCount", fixtureRefs.size)
+                }
                 put("predictions", predictionsArray)
                 put("exportedAt", System.currentTimeMillis())
             }).toString()
@@ -474,11 +491,23 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 }
             }
 
+            val fallbackRefs = currentFixtures.map {
+                com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                    id = it.fixtureId,
+                    homeTeam = it.homeTeamName,
+                    awayTeam = it.awayTeamName
+                )
+            }
+            val fallbackSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(fallbackRefs)
             val payload = PayloadSigner.signUserPayload(JSONObject().apply {
                 put("type", "FP_PARTICIPANT_PREDICTION_EXPORT")
                 put("username", username)
                 put("deviceId", deviceId)
                 put("matchweek", matchweek)
+                if (fallbackSig.isNotEmpty()) {
+                    put("fixturesSignature", fallbackSig)
+                    put("fixturesCount", fallbackRefs.size)
+                }
                 put("predictions", predictionsArray)
                 put("exportedAt", System.currentTimeMillis())
             })
@@ -655,6 +684,28 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                 val lockedAt = json.optLong("lockedAt", System.currentTimeMillis())
                 val batchId = json.optString("batchId", AppSettings.currentBatchId.value ?: "")
                 val frameKey = "${mw}_${batchId.ifBlank { "default" }}"
+
+                val localFixturesForMw = dao.getFixturesForMatchweek(mw).first()
+                val localFixtureRefs = localFixturesForMw.map {
+                    com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                        id = it.fixtureId,
+                        homeTeam = it.homeTeamName,
+                        awayTeam = it.awayTeamName
+                    )
+                }
+                val mismatchError = com.example.footballpredict.util.MatchCompatibilityValidator
+                    .validatePayloadAgainstLocalFixtures(
+                        matchweek = mw,
+                        localFixtures = localFixtureRefs,
+                        json = json,
+                        isFreshFixturesImport = false
+                    )
+                if (mismatchError != null) {
+                    _predictionError.value = mismatchError
+                    _scanProgressText.value = mismatchError
+                    _scanComplete.value = false
+                    return@withLock
+                }
 
                 val incomingPrizePools = PrizePools.fromPayloadJson(json)
                 if (incomingPrizePools != null && incomingPrizePools.hasAnyPositivePrize()) {

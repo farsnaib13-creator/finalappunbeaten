@@ -303,6 +303,7 @@ fun AdminAppContent(
     var showBackupRestoreWindow by remember { mutableStateOf(false) }
     var showSendAppUpdateDialog by remember { mutableStateOf(false) }
     var predictionPendingDelete by remember { mutableStateOf<AdminPredictionEntity?>(null) }
+    var pendingAllPicksFncExport by remember { mutableStateOf<com.example.footballpredict.admin.util.PendingAdminFncExport?>(null) }
 
     fun executeAllPicksShare(action: String) {
         when (action) {
@@ -321,18 +322,32 @@ fun AdminAppContent(
             }
             "FILE" -> {
                 coroutineScope.launch {
-                    val uri = viewModel.generateAllPredictionsExportFile(context)
-                    uri?.let {
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "*/*"
-                            putExtra(Intent.EXTRA_STREAM, it)
-                            putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${selectedMatchweek}_All_Predictions.fnc")
-                            clipData = android.content.ClipData.newRawUri("All Picks FNC", it)
-                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        }
-                        runCatching {
-                            context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
-                        }
+                    val payloadStr = viewModel.generateAllPredictionsExportPayloadJson()
+                    if (payloadStr != null) {
+                        val mw = selectedMatchweek
+                        pendingAllPicksFncExport = com.example.footballpredict.admin.util.PendingAdminFncExport(
+                            kind = com.example.footballpredict.admin.util.UsbTransferHelper.ExportKind.ALL_PICKS,
+                            matchweek = mw,
+                            suggestedFileName = "FootballPredict_Game${mw}_All_Predictions.fnc",
+                            payloadJson = org.json.JSONObject(payloadStr),
+                            onShareViaChooser = {
+                                coroutineScope.launch {
+                                    val uri = viewModel.generateAllPredictionsExportFile(context)
+                                    uri?.let {
+                                        val intent = Intent(Intent.ACTION_SEND).apply {
+                                            type = "*/*"
+                                            putExtra(Intent.EXTRA_STREAM, it)
+                                            putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${mw}_All_Predictions.fnc")
+                                            clipData = android.content.ClipData.newRawUri("All Picks FNC", it)
+                                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                        }
+                                        runCatching {
+                                            context.startActivity(Intent.createChooser(intent, "Share All Predictions (.fnc)"))
+                                        }
+                                    }
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -423,6 +438,14 @@ fun AdminAppContent(
             viewModel.clearStatusMessage()
         }
     }
+
+    com.example.footballpredict.admin.util.AdminExportDestinationDialog(
+        pendingExport = pendingAllPicksFncExport,
+        onDismiss = { pendingAllPicksFncExport = null },
+        onResultMessage = { msg ->
+            coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
+        }
+    )
 
     ModalNavigationDrawer(
         drawerState = drawerState,
@@ -2139,6 +2162,7 @@ fun AdminStandingsTab(
     }
     var expandedUserKey by rememberSaveable { mutableStateOf<String?>(null) }
     var searchQuery by rememberSaveable { mutableStateOf("") }
+    var pendingStandingsFncExport by remember { mutableStateOf<com.example.footballpredict.admin.util.PendingAdminFncExport?>(null) }
 
     val firstPrize by viewModel.firstPrize.collectAsState()
     val secondPrize by viewModel.secondPrize.collectAsState()
@@ -2640,14 +2664,30 @@ fun AdminStandingsTab(
                                         if (hasUnsavedPrizeEdits) {
                                             viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
                                         }
-                                        val uri = viewModel.generateGameweekSyncJsonFile(context)
-                                        if (uri != null) {
-                                            val intent = Intent(Intent.ACTION_SEND).apply {
-                                                type = "application/json"
-                                                putExtra(Intent.EXTRA_STREAM, uri)
-                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                            }
-                                            context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
+                                        val payloadJson = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)
+                                        if (payloadJson != null) {
+                                            val mw = selectedMatchweek
+                                            pendingStandingsFncExport = com.example.footballpredict.admin.util.PendingAdminFncExport(
+                                                kind = com.example.footballpredict.admin.util.UsbTransferHelper.ExportKind.STANDINGS,
+                                                matchweek = mw,
+                                                suggestedFileName = "FootballPredict_Game${mw}_StandingsAndResults.fnc",
+                                                payloadJson = payloadJson,
+                                                onShareViaChooser = {
+                                                    coroutineScope.launch {
+                                                        val uri = viewModel.generateGameweekSyncJsonFile(context)
+                                                        if (uri != null) {
+                                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "application/json"
+                                                                putExtra(Intent.EXTRA_STREAM, uri)
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            context.startActivity(Intent.createChooser(intent, "Share Standings & Results FNC File via Quick Share"))
+                                                        } else {
+                                                            snackbarHostState.showAutoDismissSnackbar("Unable to prepare Standings & Results .fnc file.")
+                                                        }
+                                                    }
+                                                }
+                                            )
                                         } else {
                                             snackbarHostState.showAutoDismissSnackbar("Unable to prepare Standings & Results .fnc file.")
                                         }
@@ -2673,6 +2713,14 @@ fun AdminStandingsTab(
                                     color = Color.White
                                 )
                             }
+
+                            com.example.footballpredict.admin.util.AdminExportDestinationDialog(
+                                pendingExport = pendingStandingsFncExport,
+                                onDismiss = { pendingStandingsFncExport = null },
+                                onResultMessage = { msg ->
+                                    coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
+                                }
+                            )
 
                             Button(
                                 onClick = {
@@ -3705,6 +3753,7 @@ fun AdminFixturePublisherTab(
     var wifiFixturesPayload by remember { mutableStateOf<String?>(null) }
     var editingTimeFixtureId by remember { mutableStateOf<Int?>(null) }
     var editingTimeValue by remember { mutableStateOf("15:00") }
+    var pendingFixturesFncExport by remember { mutableStateOf<com.example.footballpredict.admin.util.PendingAdminFncExport?>(null) }
 
     val predCountForWeek = remember(allPredictions, selectedMatchweek) {
         allPredictions.count { it.matchweek == selectedMatchweek }
@@ -4581,23 +4630,37 @@ fun AdminFixturePublisherTab(
                                 Button(
                                     onClick = {
                                         coroutineScope.launch {
-                                            val uri = viewModel.generateGameweekFixturesJsonFile(context, localOrder)
-                                            uri?.let {
-                                                val intent = Intent(Intent.ACTION_SEND).apply {
-                                                    type = "*/*"
-                                                    putExtra(Intent.EXTRA_STREAM, it)
-                                                    putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${selectedMatchweek}_Fixtures.fnc")
-                                                    clipData = android.content.ClipData.newRawUri("Fixtures FNC", it)
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                            val mw = selectedMatchweek
+                                            val snapshotOrder = localOrder.toList()
+                                            val payloadJson = viewModel.generateGameweekFixturesJsonPayload(snapshotOrder)
+                                            pendingFixturesFncExport = com.example.footballpredict.admin.util.PendingAdminFncExport(
+                                                kind = com.example.footballpredict.admin.util.UsbTransferHelper.ExportKind.MATCHES,
+                                                matchweek = mw,
+                                                suggestedFileName = "FootballPredict_Game${mw}_Fixtures.fnc",
+                                                payloadJson = payloadJson,
+                                                onShareViaChooser = {
+                                                    coroutineScope.launch {
+                                                        val uri = viewModel.generateGameweekFixturesJsonFile(context, snapshotOrder)
+                                                        uri?.let {
+                                                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                                                type = "*/*"
+                                                                putExtra(Intent.EXTRA_STREAM, it)
+                                                                putExtra(Intent.EXTRA_SUBJECT, "FootballPredict_Game${mw}_Fixtures.fnc")
+                                                                clipData = android.content.ClipData.newRawUri("Fixtures FNC", it)
+                                                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                                            }
+                                                            context.startActivity(Intent.createChooser(intent, "Share Matches FNC File via Quick Share"))
+                                                        }
+                                                    }
                                                 }
-                                                context.startActivity(Intent.createChooser(intent, "Share Matches FNC File via Quick Share"))
-                                            }
+                                            )
                                         }
                                     },
                                     enabled = localOrder.isNotEmpty(),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .heightIn(min = 48.dp),
+                                        .heightIn(min = 48.dp)
+                                        .testTag("admin_export_matches_fnc_button"),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
                                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
@@ -4606,6 +4669,14 @@ fun AdminFixturePublisherTab(
                                     Spacer(modifier = Modifier.width(3.dp))
                                     Text("FNC File", fontSize = 11.sp, maxLines = 1)
                                 }
+
+                                com.example.footballpredict.admin.util.AdminExportDestinationDialog(
+                                    pendingExport = pendingFixturesFncExport,
+                                    onDismiss = { pendingFixturesFncExport = null },
+                                    onResultMessage = { msg ->
+                                        coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
+                                    }
+                                )
 
                                 Button(
                                     onClick = {
@@ -5086,7 +5157,7 @@ fun AdminFixturePublisherTab(
     if (showAddDialog) {
         var newLeague by remember { mutableStateOf("Premier League") }
         var leagueExpanded by remember { mutableStateOf(false) }
-        val leagueOptions = listOf("Premier League", "Champions League", "UEFA Nations League", "La Liga", "Ligue 1", "Bundesliga", "Other")
+        val leagueOptions = listOf("Premier League", "Champions League", "UEFA Nations League", "La Liga", "Serie A", "Ligue 1", "Bundesliga", "Other")
 
         val systemTodayDate = remember { buildSystemDateOptions().first().first }
         var newGameweekText by remember { mutableStateOf(selectedMatchweek.toString()) }
@@ -5131,7 +5202,7 @@ fun AdminFixturePublisherTab(
                                 if (current > 1) newGameweekText = (current - 1).toString()
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("add_match_gameweek_minus")
                         ) {
                             Text("-", fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -5142,7 +5213,7 @@ fun AdminFixturePublisherTab(
                                 if (current < 9999) newGameweekText = (current + 1).toString()
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .testTag("add_match_gameweek_plus")
                         ) {
                             Text("+", fontWeight = FontWeight.Bold, fontSize = 18.sp)
@@ -5162,7 +5233,8 @@ fun AdminFixturePublisherTab(
                             trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = leagueExpanded) },
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .menuAnchor(MenuAnchorType.PrimaryNotEditable, true),
+                                .menuAnchor(MenuAnchorType.PrimaryNotEditable, true)
+                                .testTag("add_match_league_dropdown"),
                             shape = RoundedCornerShape(12.dp)
                         )
                         ExposedDropdownMenu(
@@ -5174,6 +5246,13 @@ fun AdminFixturePublisherTab(
                                     text = { Text(league, fontWeight = FontWeight.Bold) },
                                     onClick = {
                                         newLeague = league
+                                        val leagueClubs = com.example.footballpredict.admin.api.PremierLeagueApiRepository.leagueTeams[league]
+                                        if (!leagueClubs.isNullOrEmpty()) {
+                                            if (newHome !in leagueClubs) newHome = leagueClubs[0]
+                                            if (newAway !in leagueClubs || newAway == newHome) {
+                                                newAway = leagueClubs.getOrElse(1) { leagueClubs[0] }
+                                            }
+                                        }
                                         leagueExpanded = false
                                     }
                                 )

@@ -3538,6 +3538,226 @@ class UserAppFunctionalityTest {
             android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
         assertEquals(requiredMask, activityInfo.configChanges and requiredMask)
     }
+
+    @Test
+    fun serieA_all20TeamLogosResolveToValidPngAssetsInUserApp() {
+        val serieATeams = com.example.footballpredict.data.api.PremierLeagueApiRepository.leagueTeams["Serie A"]
+        assertNotNull("Serie A league must exist in User app", serieATeams)
+        assertEquals(20, serieATeams!!.size)
+
+        serieATeams.forEach { team ->
+            val path = com.example.footballpredict.data.api.PremierLeagueApiRepository
+                .getAssetLogoPath(app, team, "Serie A")
+            assertNotNull("Logo path missing for Serie A club: $team", path)
+            assertTrue("Expected Serie A PNG logo for $team, got $path", path!!.startsWith("file:///android_asset/logos/Serie A/") && path.endsWith(".png"))
+            val relPath = path.removePrefix("file:///android_asset/")
+            app.assets.open(relPath).use { stream ->
+                assertTrue("Asset $relPath must be non-empty", stream.readBytes().isNotEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun importWithSameGameNumberButDifferentMatches_isRejectedAcrossUserViewModels() = runBlocking {
+        val predictionsVm = PredictionsViewModel(app)
+        val myPicksVm = MyPicksViewModel(app)
+        val standingsVm = StandingsViewModel(app)
+
+        // Load Game #12 with Serie A fixtures (AC Milan vs Inter Milan, Juventus vs Napoli)
+        val serieAFixtures = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+            put("fromAdmin", true)
+            put("matchweek", 12)
+            put("batchId", "mw_12_seriea")
+            put("fixtures", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("id", 1201); put("matchweek", 12)
+                    put("homeTeamName", "AC Milan"); put("awayTeamName", "Inter Milan")
+                    put("league", "Serie A"); put("kickoffTimestamp", System.currentTimeMillis() + 3600_000L)
+                })
+                put(JSONObject().apply {
+                    put("id", 1202); put("matchweek", 12)
+                    put("homeTeamName", "Juventus"); put("awayTeamName", "Napoli")
+                    put("league", "Serie A"); put("kickoffTimestamp", System.currentTimeMillis() + 7200_000L)
+                })
+            })
+        }).toString()
+
+        predictionsVm.updateFixturesFromQr(serieAFixtures)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(12).first().size == 2 } }
+        assertEquals(12, AppSettings.activeMatchweek.value)
+
+        // Build an All Picks payload for the SAME Game #12, SAME fixture IDs (1201, 1202), but DIFFERENT teams!
+        val mismatchedAllPicks = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isAllPicksShare", true)
+            put("matchweek", 12)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "WrongMatchesUser")
+                    put("deviceId", "dev-wrong")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1201); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 2); put("awayScore", 1) })
+                        put(JSONObject().apply { put("fixtureId", 1202); put("home", "Liverpool"); put("away", "Everton"); put("homeScore", 1); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+
+        // 1. MyPicksViewModel MUST reject it and MUST NOT lock or insert wrong picks
+        myPicksVm.clearScanMessage()
+        myPicksVm.processAdminSyncQr(mismatchedAllPicks)
+        waitUntil { myPicksVm.scanMessage.value?.contains("Matches mismatch", ignoreCase = true) == true }
+        assertFalse("Mismatched Game #12 All Picks must NOT lock app", AppSettings.isAdminLocked.value)
+        assertTrue(db.footballDao().getParticipantPredictions(12).first().isEmpty())
+
+        // 2. StandingsViewModel MUST reject Standings with same Game #12 but different signature/matches
+        val mismatchedStandings = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_STANDINGS_RESULTS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isStandingsShare", true)
+            put("matchweek", 12)
+            put("fixturesSignature", "deadbeef00000000")
+            put("results", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 1201); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 2); put("awayScore", 1); put("isCanceled", false) })
+            })
+        }).toString()
+        standingsVm.clearScanMessage()
+        standingsVm.processScannedAdminResultsQr(mismatchedStandings)
+        waitUntil { standingsVm.scanMessage.value?.contains("Matches mismatch", ignoreCase = true) == true }
+        assertFalse("Mismatched Game #12 Standings must NOT lock app", AppSettings.isAdminLocked.value)
+
+        // 3. Matching Game #12 All Picks (same teams & signature) IS accepted cleanly!
+        val matchingSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(
+            listOf(
+                com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(1201, "AC Milan", "Inter Milan"),
+                com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(1202, "Juventus", "Napoli")
+            )
+        )
+        val matchingAllPicks = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isAllPicksShare", true)
+            put("matchweek", 12)
+            put("fixturesSignature", matchingSig)
+            put("fixturesCount", 2)
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "SerieAFan")
+                    put("deviceId", "dev-ok")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 1201); put("home", "AC Milan"); put("away", "Inter Milan"); put("homeScore", 2); put("awayScore", 2) })
+                        put(JSONObject().apply { put("fixtureId", 1202); put("home", "Juventus"); put("away", "Napoli"); put("homeScore", 1); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+
+        myPicksVm.clearScanMessage()
+        myPicksVm.processAdminSyncQr(matchingAllPicks)
+        waitUntil { AppSettings.isAdminLocked.value }
+        val savedPicks = db.footballDao().getParticipantPredictions(12).first()
+        assertEquals(1, savedPicks.size)
+        assertEquals("SerieAFan", savedPicks[0].username)
+    }
+
+    @Test
+    fun usbTransferHelper_autoDiscoversCategoryFilesAndPrefersMatchingFixtures() {
+        val tempUsb = java.io.File(app.cacheDir, "test_usb_root_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val transferDir = java.io.File(tempUsb, com.example.footballpredict.util.UsbTransferHelper.TRANSFER_FOLDER_NAME).apply { mkdirs() }
+            val localRefs = listOf(
+                com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(1201, "AC Milan", "Inter Milan"),
+                com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(1202, "Juventus", "Napoli")
+            )
+            val goodSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(localRefs)
+
+            val fixturesPayload = signAsAdminForTest(JSONObject().apply {
+                put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+                put("fromAdmin", true)
+                put("matchweek", 12)
+                put("exportedAt", 1000L)
+                put("fixtures", JSONArray())
+            })
+            val wrongAllPicks = signAsAdminForTest(JSONObject().apply {
+                put("type", "FP_ALL_PICKS_EXPORT")
+                put("fromAdmin", true)
+                put("matchweek", 12)
+                put("fixturesSignature", "0000000000000000")
+                put("exportedAt", 9000L)
+                put("allPredictions", JSONArray())
+            })
+            val goodAllPicks = signAsAdminForTest(JSONObject().apply {
+                put("type", "FP_ALL_PICKS_EXPORT")
+                put("fromAdmin", true)
+                put("matchweek", 12)
+                put("fixturesSignature", goodSig)
+                put("exportedAt", 2000L)
+                put("allPredictions", JSONArray())
+            })
+            val standingsPayload = signAsAdminForTest(JSONObject().apply {
+                put("type", "FP_STANDINGS_RESULTS_EXPORT")
+                put("fromAdmin", true)
+                put("matchweek", 12)
+                put("fixturesSignature", goodSig)
+                put("exportedAt", 3000L)
+                put("results", JSONArray())
+                put("leaderboard", JSONArray())
+            })
+
+            com.example.footballpredict.util.FncFileCodec.writeFncFile(java.io.File(transferDir, "Unbeaten_Game12_Matches.fnc"), fixturesPayload)
+            com.example.footballpredict.util.FncFileCodec.writeFncFile(java.io.File(transferDir, "Wrong_AllPicks.fnc"), wrongAllPicks)
+            com.example.footballpredict.util.FncFileCodec.writeFncFile(java.io.File(transferDir, "Unbeaten_Game12_AllPicks.fnc"), goodAllPicks)
+            com.example.footballpredict.util.FncFileCodec.writeFncFile(java.io.File(transferDir, "Unbeaten_Game12_Standings.fnc"), standingsPayload)
+
+            val foundMatches = com.example.footballpredict.util.UsbTransferHelper.scanDirectDirectoryForCategory(
+                rootDir = tempUsb,
+                category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.MATCHES,
+                activeMatchweek = 12,
+                localFixtures = localRefs
+            )
+            assertNotNull(foundMatches)
+            assertEquals("Unbeaten_Game12_Matches.fnc", foundMatches!!.fileName)
+
+            val foundAllPicks = com.example.footballpredict.util.UsbTransferHelper.scanDirectDirectoryForCategory(
+                rootDir = tempUsb,
+                category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.ALL_PICKS,
+                activeMatchweek = 12,
+                localFixtures = localRefs
+            )
+            assertNotNull(foundAllPicks)
+            assertEquals("Must prefer fixture-compatible All Picks over newer mismatched file", "Unbeaten_Game12_AllPicks.fnc", foundAllPicks!!.fileName)
+
+            val foundStandings = com.example.footballpredict.util.UsbTransferHelper.scanDirectDirectoryForCategory(
+                rootDir = tempUsb,
+                category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.STANDINGS,
+                activeMatchweek = 12,
+                localFixtures = localRefs
+            )
+            assertNotNull(foundStandings)
+            assertEquals("Unbeaten_Game12_Standings.fnc", foundStandings!!.fileName)
+
+            // Empty USB returns null (triggering manual file picker fallback)
+            val emptyUsb = java.io.File(app.cacheDir, "empty_usb_${System.currentTimeMillis()}").apply { mkdirs() }
+            try {
+                val missing = com.example.footballpredict.util.UsbTransferHelper.scanDirectDirectoryForCategory(
+                    rootDir = emptyUsb,
+                    category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.MATCHES,
+                    activeMatchweek = 12,
+                    localFixtures = localRefs
+                )
+                assertNull(missing)
+            } finally {
+                emptyUsb.deleteRecursively()
+            }
+        } finally {
+            tempUsb.deleteRecursively()
+        }
+    }
 }
 
 

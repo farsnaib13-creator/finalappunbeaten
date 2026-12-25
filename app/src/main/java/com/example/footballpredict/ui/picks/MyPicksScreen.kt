@@ -137,6 +137,7 @@ fun MyPicksScreen(
     var showTransferModal by rememberSaveable { mutableStateOf(false) }
     var transferInitialTab by rememberSaveable { mutableStateOf(0) }
     var showWifiReceiveDialog by rememberSaveable { mutableStateOf(false) }
+    var showImportSourceDialog by rememberSaveable { mutableStateOf(false) }
     var pendingWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
@@ -177,6 +178,32 @@ fun MyPicksScreen(
             viewModel.clearScanMessage()
         }
     }
+
+    val localFixtureRefs = remember(fixturesForPicks) {
+        fixturesForPicks.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+    }
+    com.example.footballpredict.ui.components.UserImportSourceDialog(
+        visible = showImportSourceDialog,
+        category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.ALL_PICKS,
+        activeMatchweek = activeMatchweek,
+        localFixtures = localFixtureRefs,
+        onDismiss = { showImportSourceDialog = false },
+        onAutoImportPayload = { _, rawContent ->
+            viewModel.processAdminSyncQr(rawContent)
+        },
+        onSelectManualFile = {
+            filePickerLauncher.launch(arrayOf("application/json", "*/*"))
+        },
+        onStatusMessage = { msg ->
+            coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
+        }
+    )
 
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
@@ -769,7 +796,7 @@ fun MyPicksScreen(
                     Button(
                         onClick = {
                             showReceiveOptionsDialog = false
-                            filePickerLauncher.launch(arrayOf("application/json", "*/*"))
+                            showImportSourceDialog = true
                         },
                         modifier = Modifier
                             .fillMaxWidth()
@@ -902,7 +929,7 @@ fun MyPicksScreen(
                     TextButton(onClick = {
                         viewModel.resetScanCompletion()
                         showScannerDialog = false
-                        filePickerLauncher.launch(arrayOf("application/json", "*/*"))
+                        showImportSourceDialog = true
                     }) {
                         Text(AppStrings.get("import_file"))
                     }

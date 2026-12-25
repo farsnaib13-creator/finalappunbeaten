@@ -531,11 +531,22 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
         val pools = AppSettings.getPrizePoolForMatchweek(matchweek)
         val leaderboard = computeLiveLeaderboard(matchweek, savedLeaderboard, preds, fixtures, pools)
 
+        val fixtureRefs = fixtures.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+        val fixturesSig = com.example.footballpredict.util.MatchCompatibilityValidator.computeSignature(fixtureRefs)
+
         val resultsArr = JSONArray()
         fixtures.forEach { f ->
             if (f.isFinished || f.isCanceled) {
                 resultsArr.put(JSONObject().apply {
                     put("fixtureId", f.fixtureId)
+                    put("home", f.homeTeamName)
+                    put("away", f.awayTeamName)
                     put("homeScore", f.homeScore ?: 0)
                     put("awayScore", f.awayScore ?: 0)
                     put("isCanceled", f.isCanceled)
@@ -580,6 +591,10 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
                 put("batchId", AppSettings.currentBatchId.value ?: "")
             }
             put("matchweek", matchweek)
+            if (fixturesSig.isNotEmpty()) {
+                put("fixturesSignature", fixturesSig)
+                put("fixturesCount", fixtureRefs.size)
+            }
             if (pools.hasAnyPositivePrize()) {
                 put("prizePercent", pools.toPercentageJsonObject())
             }
@@ -717,6 +732,32 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
             merged
         } else {
             json
+        }
+
+        val isFreshFixturesOnlyEarly = effectiveJson.has("fixtures") &&
+            !effectiveJson.has("allPredictions") &&
+            !effectiveJson.has("leaderboard") &&
+            !effectiveJson.has("results")
+        val existingLocalFixtures = dao.getFixturesForMatchweek(matchweek).first()
+        val localFixtureRefs = existingLocalFixtures.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+        val mismatchError = com.example.footballpredict.util.MatchCompatibilityValidator
+            .validatePayloadAgainstLocalFixtures(
+                matchweek = matchweek,
+                localFixtures = localFixtureRefs,
+                json = effectiveJson,
+                isFreshFixturesImport = isFreshFixturesOnlyEarly
+            )
+        if (mismatchError != null) {
+            _scanMessage.value = mismatchError
+            _scanProgressText.value = mismatchError
+            _scanComplete.value = false
+            return@withLock
         }
 
         val hadScoreUpdate = effectiveJson.has("results") || effectiveJson.has("leaderboard")

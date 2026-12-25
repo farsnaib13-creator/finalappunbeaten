@@ -1,0 +1,122 @@
+[
+  {
+    "slug": "ac-milan",
+    "name": "AC Milan",
+    "filename": "ac-milan-logo-footylogos.png",
+    "sha256": "a5bb312ceff03d303078f4e6996f916f9fb52d0ffe72044451e4c10f2c588b3f"
+  },
+  {
+    "slug": "ac-monza",
+    "name": "AC Monza",
+    "filename": "ac-monza-logo-footylogos.png",
+    "sha256": "945a48556ce2dac35874c4c9fdf44ecae7079d1ae30c6e25289101dde4d2106e"
+  },
+  {
+    "slug": "roma",
+    "name": "AS Roma",
+    "filename": "roma-logo-footylogos.png",
+    "sha256": "869fd7318471c77fce72f98da8da74d461dd325fe9ffecd67e88af0d19a03bf1"
+  },
+  {
+    "slug": "atalanta",
+    "name": "Atalanta",
+    "filename": "atalanta-logo-footylogos.png",
+    "sha256": "4f46c7181da8de03aa99f815259dc3132bf0161a4b3b123723872488014d9099"
+  },
+  {
+    "slug": "bologna",
+    "name": "Bologna",
+    "filename": "bologna-logo-footylogos.png",
+    "sha256": "2ab912afd9b1bcebe19c72b24ce2ef501a02489caa5fe6fd740bca4c8d6d5b0c"
+  },
+  {
+    "slug": "cagliari",
+    "name": "Cagliari",
+    "filename": "cagliari-logo-footylogos.png",
+    "sha256": "f50e13842c306f2850d3e8aa1e4338c1bc17e4acd9a0bc9e7fff047e3b1f179a"
+  },
+  {
+    "slug": "como-1907",
+    "name": "Como 1907",
+    "filename": "como-1907-logo-footylogos.png",
+    "sha256": "cbf4e2908c63af12a45c7db8a57c7d00b20925c86c90a37a4622459ef8d1eacd"
+  },
+  {
+    "slug": "fiorentina",
+    "name": "Fiorentina",
+    "filename": "fiorentina-logo-footylogos.png",
+    "sha256": "3a4a6fe1706b9902be119255cb2ff9dec0fc1af02f5114a5ccda73bc6d068892"
+  },
+  {
+    "slug": "frosinone-calcio",
+    "name": "Frosinone Calcio",
+    "filename": "frosinone-calcio-logo-footylogos.png",
+    "sha256": "1dfcb2d14822a197053c2f30d98481c7a14c921c38155eb780fd2b07a8398869"
+  },
+  {
+    "slug": "genoa",
+    "name": "Genoa",
+    "filename": "genoa-logo-footylogos.png",
+    "sha256": "034788ee25c3dc6f6eeeef530cdf55c4293f43dc438ffcc4ddf879f96590e680"
+  },
+  {
+    "slug": "inter-milan",
+    "name": "Inter Milan",
+    "filename": "inter-milan-logo-footylogos.png",
+    "sha256": "b14012127b56126f9682b2c21664595b3a34ea04ccb2ad48261390590ef2dd3c"
+  },
+  {
+    "slug": "juventus",
+    "name": "Juventus",
+    "filename": "juventus-logo-footylogos.png",
+    "sha256": "de1d91a51aeb93f0e863b07078fefa4f640555218d724a075dea44db52d83cb6"
+  },
+  {
+    "slug": "lazio",
+    "name": "Lazio",
+    "filename": "lazio-logo-footylogos.png",
+    "sha256": "55d296c73f0896a3d693770b15b9b6072cfc9520ade5666a7b8a2cf37ede855d"
+  },
+  {
+    "slug": "lecce",
+    "name": "Lecce",
+    "filename": "lecce-logo-footylogos.png",
+    "sha256": "f2ab2ec608183295930f8d5841a07bfb5fffe026a656e0e5a49286200abdcd67"
+  },
+  {
+    "slug": "napoli",
+    "name": "Napoli",
+    "filename": "napoli-logo-footylogos.png",
+    "sha256": "dbe256d0d1ce62a5b89bc12093d6485fc8a837d0c25f65ae30044f40335eadc8"
+  },
+  {
+    "slug": "parma",
+    "name": "Parma",
+    "filename": "parma-logo-footylogos.png",
+    "sha256": "472dbfb33bd25969b3ec0485c46dc96a4f2e43bc9f6be727afa8997930022564"
+  },
+  {
+    "slug": "sassuolo",
+    "name": "Sassuolo",
+    "filename": "sassuolo-logo-footylogos.png",
+    "sha256": "f4ccff14b7cfc894cfaced1ef27751cc8ceb83449917e32bec775e7dd1c721e9"
+  },
+  {
+    "slug": "torino",
+    "name": "Torino",
+    "filename": "torino-logo-footylogos.png",
+    "sha256": "b3dd8f0123ecce7efef6dd2c7e140621194db24116d16921568d5416489bceee"
+  },
+  {
+    "slug": "udinese",
+    "name": "Udinese",
+    "filename": "udinese-logo-footylogos.png",
+    "sha256": "4f0fa3af0cb46c697d6fcf6f5011d71d1f6d6dac8ed7ad140bab1aa196a85434"
+  },
+  {
+    "slug": "venezia-fc",
+    "name": "Venezia FC",
+    "filename": "venezia-fc-logo-footylogos.png",
+    "sha256": "6db6d344b080429c3faf519ee52edd48fd914e073afebf784669ddc10dfc19ab"
+  }
+]

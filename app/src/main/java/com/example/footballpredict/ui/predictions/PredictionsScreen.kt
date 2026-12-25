@@ -164,6 +164,7 @@ fun PredictionsScreen(
     var showTransferModal by rememberSaveable { mutableStateOf(false) }
     var showMatchesScanner by rememberSaveable { mutableStateOf(false) }
     var showWifiReceiveDialog by rememberSaveable { mutableStateOf(false) }
+    var showImportSourceDialog by rememberSaveable { mutableStateOf(false) }
     var pendingWifiQrRaw by rememberSaveable { mutableStateOf<String?>(null) }
     val scanComplete by viewModel.scanComplete.collectAsState()
     val scanProgressText by viewModel.scanProgressText.collectAsState()
@@ -197,6 +198,32 @@ fun PredictionsScreen(
             viewModel.clearError()
         }
     }
+
+    val localFixtureRefs = remember(fixtures) {
+        fixtures.map {
+            com.example.footballpredict.util.MatchCompatibilityValidator.FixtureRef(
+                id = it.fixtureId,
+                homeTeam = it.homeTeamName,
+                awayTeam = it.awayTeamName
+            )
+        }
+    }
+    com.example.footballpredict.ui.components.UserImportSourceDialog(
+        visible = showImportSourceDialog,
+        category = com.example.footballpredict.util.UsbTransferHelper.ImportCategory.MATCHES,
+        activeMatchweek = selectedMatchweek,
+        localFixtures = localFixtureRefs,
+        onDismiss = { showImportSourceDialog = false },
+        onAutoImportPayload = { _, rawContent ->
+            viewModel.updateFixturesFromQr(rawContent)
+        },
+        onSelectManualFile = {
+            filePickerLauncher.launch(arrayOf("application/json", "*/*"))
+        },
+        onStatusMessage = { msg ->
+            coroutineScope.launch { snackbarHostState.showAutoDismissSnackbar(msg) }
+        }
+    )
 
     LaunchedEffect(isAdminLocked) {
         if (isAdminLocked && showTransferModal) {
@@ -287,7 +314,7 @@ fun PredictionsScreen(
             item(key = "header") {
                 GameweekHeader(
                     matchweek = selectedMatchweek,
-                    onImportFileClick = { filePickerLauncher.launch(arrayOf("application/json", "*/*")) },
+                    onImportFileClick = { showImportSourceDialog = true },
                     onScanQrClick = { viewModel.resetScanCompletion(); showMatchesScanner = true },
                     onWifiDirectClick = { showWifiReceiveDialog = true }
                 )

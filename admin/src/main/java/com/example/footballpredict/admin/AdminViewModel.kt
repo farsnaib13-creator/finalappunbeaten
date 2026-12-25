@@ -1378,6 +1378,15 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     fifthPrize.value,
                     prizeMode.value
                 )
+                val mwFixtures = dao.getFixturesForMatchweekOnce(mw)
+                val fixtureRefs = mwFixtures.map {
+                    com.example.footballpredict.admin.util.MatchCompatibilityValidator.FixtureRef(
+                        id = it.id,
+                        homeTeam = it.homeTeamName,
+                        awayTeam = it.awayTeamName
+                    )
+                }
+                val fixturesSig = com.example.footballpredict.admin.util.MatchCompatibilityValidator.computeSignature(fixtureRefs)
                 PayloadSigner.signAdminPayload(JSONObject().apply {
                     put("type", "FP_ALL_PICKS_EXPORT")
                     put("fromAdmin", true)
@@ -1387,6 +1396,10 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     put("batchId", AdminSettings.currentBatchId.value)
                     put("matchweek", mw)
                     put("mw", mw)
+                    if (fixturesSig.isNotEmpty()) {
+                        put("fixturesSignature", fixturesSig)
+                        put("fixturesCount", fixtureRefs.size)
+                    }
                     if (pools.hasAnyPositivePrize()) {
                         put("prizeMode", PrizePools.MODE_PERCENT)
                         put("prizePercent", pools.toPercentageJsonObject())
@@ -1602,11 +1615,23 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             })
         }
 
+        val fixtureRefs = fixturesList.mapIndexed { index, f ->
+            val hName = (f["homeTeamName"] as? String) ?: "Arsenal"
+            val aName = (f["awayTeamName"] as? String) ?: "Chelsea"
+            val fId = (f["id"] as? Int) ?: (matchweek * 100 + index + 1)
+            com.example.footballpredict.admin.util.MatchCompatibilityValidator.FixtureRef(fId, hName, aName)
+        }
+        val fixturesSig = com.example.footballpredict.admin.util.MatchCompatibilityValidator.computeSignature(fixtureRefs)
+
         return PayloadSigner.signAdminPayload(JSONObject().apply {
             put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
             put("fromAdmin", true)
             put("matchweek", matchweek)
             put("batchId", batchId)
+            if (fixturesSig.isNotEmpty()) {
+                put("fixturesSignature", fixturesSig)
+                put("fixturesCount", fixtureRefs.size)
+            }
             put("exportedAt", System.currentTimeMillis())
             put("fixtures", fixturesJsonArray)
         })
@@ -1790,6 +1815,26 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val batchKey = "${matchweek}_${json.optString("batchId", "default")}"
             val orderedFixtures = dao.getFixturesForMatchweekOnce(matchweek)
             val fixtureLookup = orderedFixtures.associateBy { it.id }
+            val localFixtureRefs = orderedFixtures.map {
+                com.example.footballpredict.admin.util.MatchCompatibilityValidator.FixtureRef(
+                    id = it.id,
+                    homeTeam = it.homeTeamName,
+                    awayTeam = it.awayTeamName
+                )
+            }
+            val mismatchError = com.example.footballpredict.admin.util.MatchCompatibilityValidator
+                .validatePayloadAgainstLocalFixtures(
+                    matchweek = matchweek,
+                    localFixtures = localFixtureRefs,
+                    json = json,
+                    isFreshFixturesImport = false
+                )
+            if (mismatchError != null) {
+                _statusMessage.value = mismatchError
+                _scanProgressText.value = mismatchError
+                _scanComplete.value = false
+                return mismatchError
+            }
 
             when {
                 json.has("allPredictions") -> {
@@ -2087,10 +2132,26 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 emptyMap()
             }
 
+            val mwFixtures = dao.getFixturesForMatchweekOnce(matchweek)
+            val fixtureById = mwFixtures.associateBy { it.id }
+            val fixtureRefs = mwFixtures.map {
+                com.example.footballpredict.admin.util.MatchCompatibilityValidator.FixtureRef(
+                    id = it.id,
+                    homeTeam = it.homeTeamName,
+                    awayTeam = it.awayTeamName
+                )
+            }
+            val fixturesSig = com.example.footballpredict.admin.util.MatchCompatibilityValidator.computeSignature(fixtureRefs)
+
             val scoresJsonArray = JSONArray()
             resolvedResults.forEach { r ->
+                val fx = fixtureById[r.fixtureId]
                 scoresJsonArray.put(JSONObject().apply {
                     put("fixtureId", r.fixtureId)
+                    if (fx != null) {
+                        put("home", fx.homeTeamName)
+                        put("away", fx.awayTeamName)
+                    }
                     put("homeScore", r.homeScore)
                     put("awayScore", r.awayScore)
                     put("isCanceled", r.isCanceled)
@@ -2139,6 +2200,10 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 put("batchId", AdminSettings.currentBatchId.value)
                 put("matchweek", matchweek)
                 put("mw", matchweek)
+                if (fixturesSig.isNotEmpty()) {
+                    put("fixturesSignature", fixturesSig)
+                    put("fixturesCount", fixtureRefs.size)
+                }
                 put("results", scoresJsonArray)
                 put("leaderboard", leaderboardJsonArray)
                 put("allPredictions", allPredictionsArray)

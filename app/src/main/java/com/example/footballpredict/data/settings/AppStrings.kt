@@ -418,7 +418,17 @@ object AppStrings {
         "wifi_anim_connected" to "Device connected!",
         "wifi_anim_scored" to "GOAL! Connected & Transferred",
         "wifi_anim_listening" to "Listening for sender...",
-        "scroll_to_top" to "Scroll to top"
+        "scroll_to_top" to "Scroll to top",
+        "import_source_title" to "Choose Import Source",
+        "import_source_subtitle" to "Select whether to auto-import from an inserted USB flash drive or pick a .FNC file manually.",
+        "import_from_usb" to "Import from USB Flash",
+        "import_from_files" to "Import from Files",
+        "import_from_files_desc" to "Browse device folders or downloads to select a .FNC file manually",
+        "usb_connected_desc" to "USB Connected ({0}) — searches UnbeatenTransfer/ automatically",
+        "usb_not_detected_desc" to "No USB flash drive detected — insert USB OTG or select manually",
+        "usb_searching" to "Searching USB flash drive...",
+        "usb_not_found_manual" to "Matching file not found on USB. Select the .FNC file manually.",
+        "usb_not_inserted_manual" to "No USB flash drive inserted. Opening manual file picker..."
     )
 
     private val arabicStrings = mapOf(
@@ -803,7 +813,17 @@ object AppStrings {
         "wifi_anim_connected" to "تم اتصال الجهاز!",
         "wifi_anim_scored" to "هدف! تم الاتصال والنقل",
         "wifi_anim_listening" to "بانتظار جهاز الإرسال...",
-        "scroll_to_top" to "العودة للأعلى"
+        "scroll_to_top" to "العودة للأعلى",
+        "import_source_title" to "اختر مصدر الاستيراد",
+        "import_source_subtitle" to "اختر الاستيراد التلقائي من فلاش USB المتصل أو اختيار ملف .FNC يدويًا.",
+        "import_from_usb" to "استيراد من فلاش USB",
+        "import_from_files" to "استيراد من الملفات",
+        "import_from_files_desc" to "تصفح مجلدات الجهاز أو التنزيلات لاختيار ملف .FNC يدويًا",
+        "usb_connected_desc" to "فلاش USB متصل ({0}) — يبحث تلقائيًا في UnbeatenTransfer/",
+        "usb_not_detected_desc" to "لم يتم اكتشاف فلاش USB — وصّل USB OTG أو اختر يدويًا",
+        "usb_searching" to "جاري البحث في فلاش USB...",
+        "usb_not_found_manual" to "لم يتم العثور على ملف مطابق في USB. اختر ملف .FNC يدويًا.",
+        "usb_not_inserted_manual" to "لم يتم إدخال فلاش USB. جاري فتح اختيار الملفات يدويًا..."
     )
 
     private val tigrinyaStrings = mapOf(
@@ -1188,6 +1208,16 @@ object AppStrings {
         "wifi_anim_connected" to "መሳርሒ ተራኺቡ!",
         "wifi_anim_scored" to "ሸቶ! ተራኺቡን ተመሓላሊፉን",
         "wifi_anim_listening" to "ለኣኺ መሳርሒ ይጽበ ኣሎ...",
-        "scroll_to_top" to "ናብ ላዕሊ ተመለስ"
+        "scroll_to_top" to "ናብ ላዕሊ ተመለስ",
+        "import_source_title" to "ምንጪ ምእታው ምረጽ",
+        "import_source_subtitle" to "ካብ ዝተሰኩዐ USB ፍላሽ ብኣውቶማቲክ ከተእቱ ወይ ካብ ፋይላት ብኢድካ .FNC ፋይል ክትመርጽ ትኽእል።",
+        "import_from_usb" to "ካብ USB ፍላሽ ኣእቱ",
+        "import_from_files" to "ካብ ፋይላት ኣእቱ",
+        "import_from_files_desc" to "ናይ ቴሌፎን ፋይላት ብምፍታሽ .FNC ፋይል ብኢድካ ምረጽ",
+        "usb_connected_desc" to "USB ተሰኩዑ ኣሎ ({0}) — ኣብ UnbeatenTransfer/ ብኣውቶማቲክ ይደሊ",
+        "usb_not_detected_desc" to "ዝተሰኩዐ USB ፍላሽ የለን — USB OTG ሰኩዕ ወይ ብኢድካ ምረጽ",
+        "usb_searching" to "ኣብ USB ፍላሽ ይደሊ ኣሎ...",
+        "usb_not_found_manual" to "ዝሰማማዕ ፋይል ኣብ USB ኣይተረኽበን። ናይ .FNC ፋይል ብኢድካ ምረጽ።",
+        "usb_not_inserted_manual" to "USB ፍላሽ ኣይተሰኩዐን። ናይ ፋይል መምረጺ ይኽፈት ኣሎ..."
     )
 }

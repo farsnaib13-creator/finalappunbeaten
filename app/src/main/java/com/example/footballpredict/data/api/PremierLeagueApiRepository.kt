@@ -28,6 +28,8 @@ object PremierLeagueApiRepository {
             "UEFA Nations League" to "UEFA Nations League",
             "La Liga" to "La Liga",
             "LaLiga" to "La Liga",
+            "Serie A" to "Serie A",
+            "SerieA" to "Serie A",
             "Ligue 1" to "Ligue 1",
             "Ligue1" to "Ligue 1",
             "Bundesliga" to "Bundesliga"
@@ -49,14 +51,24 @@ object PremierLeagueApiRepository {
         for (subfolder in foldersToSearch) {
             val assetDir = "logos/$subfolder"
             try {
-                val list = context.assets.list(assetDir) ?: emptyArray()
-                val matchedFile = list.firstOrNull { fname ->
-                    val fClean = fname.lowercase()
+                val list = (context.assets.list(assetDir) ?: emptyArray()).filter {
+                    it.endsWith(".png", ignoreCase = true) ||
+                        it.endsWith(".jpg", ignoreCase = true) ||
+                        it.endsWith(".webp", ignoreCase = true)
+                }
+                val cleanName: (String) -> String = { fname ->
+                    fname.lowercase()
                         .replace("-logo-footylogos.png", "")
                         .replace(".png", "")
                         .replace(".jpg", "")
+                        .replace(".webp", "")
                         .replace("-", " ")
-                    fClean == cleanTeam || cleanTeam.contains(fClean) || fClean.contains(cleanTeam)
+                }
+                val matchedFile = list.firstOrNull { fname ->
+                    cleanName(fname) == cleanTeam
+                } ?: list.firstOrNull { fname ->
+                    val fClean = cleanName(fname)
+                    cleanTeam.contains(fClean) || fClean.contains(cleanTeam)
                 } ?: list.firstOrNull { fname ->
                     val fLower = fname.lowercase()
                     cleanTeam.split(" ").any { token -> token.length > 2 && fLower.contains(token) }
@@ -93,6 +105,12 @@ object PremierLeagueApiRepository {
             "FC Barcelona", "Elche CF", "Valencia CF", "Deportivo La Coruna", "Sevilla FC",
             "Villarreal CF", "Rayo Vallecano", "Real Betis Balompie", "RCD Espanyol Barcelona",
             "Real Sociedad", "Malaga CF", "Celta Vigo", "Racing Santander", "Getafe CF", "Osasuna"
+        ),
+        "Serie A" to listOf(
+            "AC Milan", "AC Monza", "AS Roma", "Atalanta", "Bologna",
+            "Cagliari", "Como 1907", "Fiorentina", "Frosinone Calcio", "Genoa",
+            "Inter Milan", "Juventus", "Lazio", "Lecce", "Napoli",
+            "Parma", "Sassuolo", "Torino", "Udinese", "Venezia FC"
         ),
         "Ligue 1" to listOf(
             "Olympique Lyonnais", "Le Havre AC", "Troyes", "Stade Brestois 29", "FC Lorient",

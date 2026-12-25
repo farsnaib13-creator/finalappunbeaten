@@ -3313,4 +3313,133 @@ class AdminFunctionalityTest {
             android.content.pm.ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE
         assertEquals(requiredMask, activityInfo.configChanges and requiredMask)
     }
+
+    @Test
+    fun serieA_all20TeamLogosResolveToValidPngAssetsInAdminApp() {
+        val serieATeams = com.example.footballpredict.admin.api.PremierLeagueApiRepository.leagueTeams["Serie A"]
+        assertNotNull("Serie A league must exist in Admin app", serieATeams)
+        assertEquals(20, serieATeams!!.size)
+
+        serieATeams.forEach { team ->
+            val path = com.example.footballpredict.admin.api.PremierLeagueApiRepository
+                .getAssetLogoPath(app, team, "Serie A")
+            assertNotNull("Logo path missing for Serie A club: $team", path)
+            assertTrue("Expected Serie A PNG logo for $team, got $path", path!!.startsWith("file:///android_asset/logos/Serie A/") && path.endsWith(".png"))
+            val relPath = path.removePrefix("file:///android_asset/")
+            app.assets.open(relPath).use { stream ->
+                assertTrue("Asset $relPath must be non-empty", stream.readBytes().isNotEmpty())
+            }
+        }
+    }
+
+    @Test
+    fun adminImport_rejectsPredictionWithSameGameNumberButDifferentMatches() = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(14)
+        waitUntil { viewModel.selectedMatchweek.value == 14 }
+
+        viewModel.addMatchFixture("Serie A", "AC Milan", "Inter Milan", "21 Nov 2026", "18:00")
+        viewModel.addMatchFixture("Serie A", "Juventus", "Napoli", "21 Nov 2026", "20:45")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweekOnce(14).size == 2 } }
+        val fixtures = db.adminDao().getFixturesForMatchweekOnce(14)
+        val f1Id = fixtures[0].id
+        val f2Id = fixtures[1].id
+
+        // 1. Same Game #14, SAME fixture IDs, but DIFFERENT teams -> MUST BE REJECTED!
+        val wrongMatchesPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB")
+            put("d", "dev-wrong-matches")
+            put("u", "WrongWeekPlayer")
+            put("mw", 14)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("id", f1Id); put("h", "Arsenal"); put("a", "Chelsea"); put("hs", 2); put("as", 1) })
+                put(JSONObject().apply { put("id", f2Id); put("h", "Liverpool"); put("a", "Everton"); put("hs", 1); put("as", 0) })
+            })
+        }).toString()
+
+        viewModel.clearStatusMessage()
+        viewModel.processScannedQrCode(wrongMatchesPayload)
+        waitUntil { viewModel.statusMessage.value?.contains("Matches mismatch", ignoreCase = true) == true }
+        assertTrue(
+            "Mismatched matches prediction must NOT be inserted",
+            db.adminDao().getPredictionsForMatchweek(14).first().isEmpty()
+        )
+
+        // 2. Same Game #14 with mismatched fixturesSignature -> MUST BE REJECTED!
+        val wrongSigPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB")
+            put("d", "dev-wrong-sig")
+            put("u", "WrongSigPlayer")
+            put("mw", 14)
+            put("fSig", "1122334455667788")
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("id", f1Id); put("hs", 1); put("as", 1) })
+                put(JSONObject().apply { put("id", f2Id); put("hs", 2); put("as", 0) })
+            })
+        }).toString()
+
+        viewModel.clearStatusMessage()
+        viewModel.processScannedQrCode(wrongSigPayload)
+        waitUntil { viewModel.statusMessage.value?.contains("Matches mismatch", ignoreCase = true) == true }
+        assertTrue(db.adminDao().getPredictionsForMatchweek(14).first().isEmpty())
+
+        // 3. Same Game #14 with MATCHING Serie A teams & signature -> ACCEPTED!
+        val validSig = com.example.footballpredict.admin.util.MatchCompatibilityValidator.computeSignature(
+            fixtures.map {
+                com.example.footballpredict.admin.util.MatchCompatibilityValidator.FixtureRef(
+                    id = it.id,
+                    homeTeam = it.homeTeamName,
+                    awayTeam = it.awayTeamName
+                )
+            }
+        )
+        val validPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+            put("t", "FP_SUB")
+            put("d", "dev-seriea-ok")
+            put("u", "Marco")
+            put("mw", 14)
+            put("fSig", validSig)
+            put("fixturesCount", 2)
+            put("p", JSONArray().apply {
+                put(JSONObject().apply { put("id", f1Id); put("h", "AC Milan"); put("a", "Inter Milan"); put("hs", 2); put("as", 1) })
+                put(JSONObject().apply { put("id", f2Id); put("h", "Juventus"); put("a", "Napoli"); put("hs", 1); put("as", 1) })
+            })
+        }).toString()
+
+        viewModel.processScannedQrCode(validPayload)
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getPredictionsForMatchweek(14).first().size == 1 } }
+        assertEquals("Marco", db.adminDao().getPredictionsForMatchweek(14).first()[0].username)
+    }
+
+    @Test
+    fun adminUsbTransferHelper_writesStandardizedFilesToUnbeatenTransferFolder() {
+        val tempUsb = java.io.File(app.cacheDir, "admin_usb_test_${System.currentTimeMillis()}").apply { mkdirs() }
+        try {
+            val payload = PayloadSigner.signAdminPayload(JSONObject().apply {
+                put("type", "FP_GAMEWEEK_FIXTURES_EXPORT")
+                put("fromAdmin", true)
+                put("matchweek", 14)
+                put("fixtures", JSONArray())
+            })
+            val fileName = com.example.footballpredict.admin.util.UsbTransferHelper.buildTransferFileName(
+                com.example.footballpredict.admin.util.UsbTransferHelper.ExportKind.MATCHES,
+                14
+            )
+            assertEquals("Unbeaten_Game14_Matches.fnc", fileName)
+            val result = com.example.footballpredict.admin.util.UsbTransferHelper.writePayloadToDirectDirectory(
+                rootDir = tempUsb,
+                fileName = fileName,
+                payloadJson = payload
+            )
+            assertTrue(result.success)
+            assertEquals("UnbeatenTransfer/Unbeaten_Game14_Matches.fnc", result.displayPath)
+            val writtenFile = java.io.File(tempUsb, "UnbeatenTransfer/$fileName")
+            assertTrue(writtenFile.exists())
+            val decoded = com.example.footballpredict.admin.util.FncFileCodec.readFncFile(writtenFile)
+            assertEquals("FP_GAMEWEEK_FIXTURES_EXPORT", decoded.getString("type"))
+            assertEquals(14, decoded.getInt("matchweek"))
+        } finally {
+            tempUsb.deleteRecursively()
+        }
+    }
 }
