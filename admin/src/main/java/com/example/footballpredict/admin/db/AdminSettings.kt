@@ -43,7 +43,7 @@ object AdminSettings {
     private val KEY_LEGACY_PRIZE_MODE = stringPreferencesKey("prize_mode")
     private val KEY_LEGACY_ENTRY_FEE = stringPreferencesKey("entry_fee")
 
-    private data class MatchweekState(
+    data class MatchweekStateSnapshot(
         val batchId: String,
         val isLocked: Boolean = false,
         val lockedAt: Long? = null,
@@ -59,6 +59,40 @@ object AdminSettings {
         val prizeMode: String = "NAKFA",
         val entryFee: String = ""
     )
+
+    private data class MatchweekState(
+        val batchId: String,
+        val isLocked: Boolean = false,
+        val lockedAt: Long? = null,
+        val isAllPicksShared: Boolean = false,
+        val isFixturesPosted: Boolean = false,
+        val isStandingsCalculated: Boolean = false,
+        val isStandingsPdfSaved: Boolean = false,
+        val firstPrize: String = "",
+        val secondPrize: String = "",
+        val thirdPrize: String = "",
+        val fourthPrize: String = "",
+        val fifthPrize: String = "",
+        val prizeMode: String = "NAKFA",
+        val entryFee: String = ""
+    ) {
+        fun toSnapshot(): MatchweekStateSnapshot = MatchweekStateSnapshot(
+            batchId = batchId,
+            isLocked = isLocked,
+            lockedAt = lockedAt,
+            isAllPicksShared = isAllPicksShared,
+            isFixturesPosted = isFixturesPosted,
+            isStandingsCalculated = isStandingsCalculated,
+            isStandingsPdfSaved = isStandingsPdfSaved,
+            firstPrize = firstPrize,
+            secondPrize = secondPrize,
+            thirdPrize = thirdPrize,
+            fourthPrize = fourthPrize,
+            fifthPrize = fifthPrize,
+            prizeMode = prizeMode,
+            entryFee = entryFee
+        )
+    }
 
     private val mwStates = mutableMapOf<Int, MatchweekState>()
 
@@ -246,6 +280,64 @@ object AdminSettings {
     @Synchronized
     fun isMatchweekLockedFor(mw: Int): Boolean {
         return getOrCreateMwState(mw).isLocked
+    }
+
+    @Synchronized
+    fun getMatchweekStateSnapshot(mw: Int): MatchweekStateSnapshot {
+        return getOrCreateMwState(mw).toSnapshot()
+    }
+
+    @Synchronized
+    fun restoreMatchweekState(
+        matchweek: Int,
+        snapshot: MatchweekStateSnapshot,
+        selectMatchweek: Boolean = true
+    ) {
+        val resolvedMode = if (snapshot.prizeMode.equals("PERCENT", ignoreCase = true)) "PERCENT" else "NAKFA"
+        val allowDecimal = resolvedMode == "PERCENT"
+        val resolvedBatchId = snapshot.batchId.ifBlank { "mw_${matchweek}_init" }
+        val resolvedLockedAt = if (snapshot.isLocked) snapshot.lockedAt?.takeIf { it > 0L } else null
+        val restored = MatchweekState(
+            batchId = resolvedBatchId,
+            isLocked = snapshot.isLocked,
+            lockedAt = resolvedLockedAt,
+            isAllPicksShared = snapshot.isAllPicksShared,
+            isFixturesPosted = snapshot.isFixturesPosted,
+            isStandingsCalculated = snapshot.isStandingsCalculated,
+            isStandingsPdfSaved = snapshot.isStandingsPdfSaved,
+            firstPrize = sanitizePrizeInput(snapshot.firstPrize, allowDecimal),
+            secondPrize = sanitizePrizeInput(snapshot.secondPrize, allowDecimal),
+            thirdPrize = sanitizePrizeInput(snapshot.thirdPrize, allowDecimal),
+            fourthPrize = sanitizePrizeInput(snapshot.fourthPrize, allowDecimal),
+            fifthPrize = sanitizePrizeInput(snapshot.fifthPrize, allowDecimal),
+            prizeMode = resolvedMode,
+            entryFee = snapshot.entryFee.filter { it.isDigit() }
+        )
+        mwStates[matchweek] = restored
+        if (selectMatchweek) {
+            _selectedMatchweek.value = matchweek
+        }
+        if (_selectedMatchweek.value == matchweek) {
+            applyStateFlowsForMw(matchweek)
+        }
+        val activeMw = _selectedMatchweek.value
+        val activeState = getOrCreateMwState(activeMw)
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_MATCHWEEK] = activeMw
+            prefs[KEY_BATCH_ID] = activeState.batchId
+            prefs[KEY_IS_LOCKED] = activeState.isLocked
+            if (activeState.lockedAt != null) {
+                prefs[KEY_LOCKED_AT] = activeState.lockedAt
+            } else {
+                prefs.remove(KEY_LOCKED_AT)
+            }
+            prefs[KEY_ALL_PICKS_SHARED] = activeState.isAllPicksShared
+            prefs[KEY_FIXTURES_POSTED] = activeState.isFixturesPosted
+            prefs[KEY_STANDINGS_CALCULATED] = activeState.isStandingsCalculated
+            prefs[KEY_STANDINGS_PDF_SAVED] = activeState.isStandingsPdfSaved
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
     }
 
     @Synchronized

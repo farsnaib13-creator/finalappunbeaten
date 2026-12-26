@@ -391,6 +391,9 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         AdminSettings.setFixturesPosted(posted, mw)
         if (posted) {
             AdminSettings.bumpBatchId(mw)
+            viewModelScope.launch {
+                PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "posted")
+            }
             _statusMessage.value = "Matches posted for Game #$mw! Ready to share with users."
         } else {
             _statusMessage.value = "Edit mode active for Game #$mw. Drag handles to reorder or edit fixtures."
@@ -1013,6 +1016,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             AdminSettings.setStandingsCalculated(false, mw)
             AdminSettings.setStandingsPdfSaved(false, mw)
             exportDataToRootDirectory()
+            PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "results")
             val archiveFile = DatabaseArchiver.archiveGameweekData(getApplication(), mw, dao)
             _statusMessage.value = if (archiveFile != null) {
                 "Saved official scores & auto-archived Game #$mw data!"
@@ -1028,6 +1032,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val matchweek = selectedMatchweek.value
             AdminSettings.setStandingsCalculated(true, matchweek)
 
+            PredictionBackupManager.createBackup(getApplication(), dao, matchweek, isAutoBackup = true, reasonTag = "standings")
             DatabaseArchiver.archiveGameweekData(getApplication(), matchweek, dao)
             exportDataToRootDirectory()
 
@@ -1358,6 +1363,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     AdminSettings.lockPermanently(System.currentTimeMillis())
                 }
                 AdminSettings.markAllPicksShared()
+                PredictionBackupManager.createBackup(getApplication(), dao, mw, isAutoBackup = true, reasonTag = "all_picks_shared")
 
                 val arr = JSONArray()
                 preds.forEach { p ->
@@ -2284,11 +2290,12 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 reasonTag = "manual"
             )
             if (created != null) {
-                _statusMessage.value = "Backup saved for Game #$mw (${created.predictionCount} picks)!"
+                val lockText = if (created.isLocked) "Locked" else "Unlocked"
+                _statusMessage.value = "Full backup saved for Game #$mw (${created.fixtureCount} fixtures, ${created.predictionCount} picks • $lockText)!"
                 refreshAvailableBackups()
                 onDone(true)
             } else {
-                _statusMessage.value = "No predictions in Game #$mw to back up yet."
+                _statusMessage.value = "No fixtures, predictions, or results in Game #$mw to back up yet."
                 onDone(false)
             }
         }

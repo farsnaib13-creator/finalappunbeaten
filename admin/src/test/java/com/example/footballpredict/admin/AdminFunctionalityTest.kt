@@ -32,7 +32,10 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.footballpredict.admin.activation.AdminActivationManager
 import com.example.footballpredict.admin.activation.AdminActivationScreen
 import com.example.footballpredict.admin.db.AdminDatabase
+import com.example.footballpredict.admin.db.AdminFixtureEntity
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
+import com.example.footballpredict.admin.db.AdminPredictionEntity
+import com.example.footballpredict.admin.db.AdminUserEntity
 import com.example.footballpredict.admin.db.AdminSettings
 import com.example.footballpredict.admin.scoring.PrizeCalculator
 import com.example.footballpredict.admin.scoring.PrizePools
@@ -3441,5 +3444,265 @@ class AdminFunctionalityTest {
         } finally {
             tempUsb.deleteRecursively()
         }
+    }
+
+    @Test
+    fun fullGameStateBackupAndRestore_restoresLockedStateFixturesResultsPredictionsUsersAndAllFlags() = runBlocking {
+        val targetMw = 22
+        AdminSettings.setMatchweek(targetMw)
+        val dao = db.adminDao()
+
+        val originalFixtures = listOf(
+            AdminFixtureEntity(
+                id = 2201,
+                matchweek = targetMw,
+                homeTeamId = 1,
+                homeTeamName = "AC Milan",
+                homeTeamShort = "ACM",
+                awayTeamId = 2,
+                awayTeamName = "Inter Milan",
+                awayTeamShort = "INT",
+                kickoffTimestamp = 1_790_000_000_000L,
+                date = "Sat 18 Oct",
+                time = "19:45",
+                league = "Serie A",
+                sortOrder = 0
+            ),
+            AdminFixtureEntity(
+                id = 2202,
+                matchweek = targetMw,
+                homeTeamId = 3,
+                homeTeamName = "Arsenal",
+                homeTeamShort = "ARS",
+                awayTeamId = 4,
+                awayTeamName = "Chelsea",
+                awayTeamShort = "CHE",
+                kickoffTimestamp = 1_790_003_600_000L,
+                date = "Sun 19 Oct",
+                time = "16:30",
+                league = "Premier League",
+                sortOrder = 1
+            )
+        )
+        dao.replaceFixturesForMatchweek(targetMw, originalFixtures)
+
+        val predJson = JSONArray().apply {
+            put(JSONObject().apply { put("fixtureId", 2201); put("home", "AC Milan"); put("away", "Inter Milan"); put("homeScore", 2); put("awayScore", 1) })
+            put(JSONObject().apply { put("fixtureId", 2202); put("home", "Arsenal"); put("away", "Chelsea"); put("homeScore", 3); put("awayScore", 0) })
+        }.toString()
+        dao.insertPrediction(
+            AdminPredictionEntity(
+                deviceId = "dev-full-1",
+                username = "Dawit",
+                matchweek = targetMw,
+                predictionsJson = predJson,
+                submittedAtTimestamp = 1_789_900_000_000L,
+                baseUsername = "Dawit",
+                isDuplicateUsername = false,
+                isPaid = true,
+                paidAtTimestamp = 1_789_950_000_000L
+            )
+        )
+        dao.insertMatchResults(
+            listOf(
+                AdminMatchResultEntity(fixtureId = 2201, matchweek = targetMw, homeScore = 2, awayScore = 1, isCanceled = false, isPending = false),
+                AdminMatchResultEntity(fixtureId = 2202, matchweek = targetMw, homeScore = 0, awayScore = 0, isCanceled = true, isPending = false)
+            )
+        )
+        dao.insertUser(
+            AdminUserEntity(
+                deviceId = "dev-full-1",
+                username = "Dawit",
+                age = 27,
+                password = "secret",
+                activationKey = AdminUserEntity.generateExpectedKey("dev-full-1"),
+                registeredAtTimestamp = 1_789_000_000_000L
+            )
+        )
+
+        val exactLockedAt = 1_789_999_123_000L
+        AdminSettings.setFixturesPosted(true, targetMw)
+        AdminSettings.setPrizes("50", "30", "20", "", "", targetMw, mode = "PERCENT")
+        AdminSettings.setEntryFee("250", targetMw)
+        AdminSettings.lockPermanently(exactLockedAt)
+        AdminSettings.markAllPicksShared(exactLockedAt)
+        AdminSettings.setStandingsCalculated(true, targetMw)
+        AdminSettings.setStandingsPdfSaved(true, targetMw)
+        val originalBatchId = AdminSettings.currentBatchId.value
+
+        val backup = com.example.footballpredict.admin.archive.PredictionBackupManager.createBackup(
+            context = app,
+            dao = dao,
+            matchweek = targetMw,
+            isAutoBackup = false,
+            reasonTag = "full_state_test"
+        )
+        assertNotNull(backup)
+        assertEquals(targetMw, backup!!.matchweek)
+        assertEquals(2, backup.fixtureCount)
+        assertEquals(1, backup.predictionCount)
+        assertEquals(2, backup.resultsCount)
+        assertTrue(backup.isLocked)
+        assertTrue(backup.isFixturesPosted)
+        assertTrue(backup.isAllPicksShared)
+        assertTrue(backup.isStandingsCalculated)
+        assertTrue(backup.hasPrizes)
+        assertEquals("250", backup.entryFee)
+
+        // Mutate EVERY SINGLE aspect of the game state (clear, change fixtures/times, edit results, unlock, switch gameweek)
+        dao.deletePredictionsForMatchweek(targetMw)
+        dao.deleteMatchResultsForMatchweek(targetMw)
+        dao.replaceFixturesForMatchweek(
+            targetMw,
+            listOf(
+                originalFixtures[0].copy(time = "22:00", date = "Mon 20 Oct", sortOrder = 5)
+            )
+        )
+        dao.insertMatchResults(
+            listOf(
+                AdminMatchResultEntity(fixtureId = 2201, matchweek = targetMw, homeScore = 9, awayScore = 9, isCanceled = false, isPending = false)
+            )
+        )
+        AdminSettings.clearCurrentMatchweekState(targetMw)
+        AdminSettings.setPrizes("999", "", "", "", "", targetMw, mode = "NAKFA")
+        AdminSettings.setEntryFee("10", targetMw)
+        AdminSettings.setMatchweek(29)
+
+        assertFalse(AdminSettings.isMatchweekLockedFor(targetMw))
+        assertEquals(29, AdminSettings.selectedMatchweek.value)
+
+        // Restore the backup and assert EVERY piece of state returned identically
+        val res = com.example.footballpredict.admin.archive.PredictionBackupManager.restoreFromSummary(
+            context = app,
+            summary = backup,
+            dao = dao,
+            currentFixtures = dao.getFixturesForMatchweekOnce(29),
+            restoreFixturesIfDifferent = true
+        )
+        assertTrue(res.success)
+        assertEquals(targetMw, res.restoredMatchweek)
+        assertEquals(2, res.restoredFixturesCount)
+        assertEquals(1, res.restoredPredictionsCount)
+        assertEquals(2, res.restoredResultsCount)
+        assertTrue(res.restoredIsLocked)
+
+        // Verify AdminSettings state
+        assertEquals(targetMw, AdminSettings.selectedMatchweek.value)
+        assertTrue(AdminSettings.isMatchweekLocked.value)
+        assertEquals(exactLockedAt, AdminSettings.lockedAtTimestamp.value)
+        assertEquals(originalBatchId, AdminSettings.currentBatchId.value)
+        assertTrue(AdminSettings.isFixturesPosted.value)
+        assertTrue(AdminSettings.isAllPicksShared.value)
+        assertTrue(AdminSettings.isStandingsCalculated.value)
+        assertTrue(AdminSettings.isStandingsPdfSaved.value)
+        assertEquals("PERCENT", AdminSettings.prizeMode.value)
+        assertEquals("50", AdminSettings.firstPrize.value)
+        assertEquals("30", AdminSettings.secondPrize.value)
+        assertEquals("20", AdminSettings.thirdPrize.value)
+        assertEquals("250", AdminSettings.entryFee.value)
+
+        // Verify Room Fixtures (exact order, times, leagues, dates)
+        val restoredFixtures = dao.getFixturesForMatchweekOnce(targetMw)
+        assertEquals(2, restoredFixtures.size)
+        assertEquals("AC Milan", restoredFixtures[0].homeTeamName)
+        assertEquals("19:45", restoredFixtures[0].time)
+        assertEquals("Sat 18 Oct", restoredFixtures[0].date)
+        assertEquals("Serie A", restoredFixtures[0].league)
+        assertEquals("Arsenal", restoredFixtures[1].homeTeamName)
+        assertEquals("16:30", restoredFixtures[1].time)
+
+        // Verify Room Predictions (including payment metadata)
+        val restoredPreds = dao.getPredictionsForMatchweek(targetMw).first()
+        assertEquals(1, restoredPreds.size)
+        assertEquals("Dawit", restoredPreds[0].username)
+        assertTrue(restoredPreds[0].isPaid)
+        assertEquals(1_789_950_000_000L, restoredPreds[0].paidAtTimestamp)
+
+        // Verify Room Results (replaced mutated 9-9 with original 2-1 and canceled match!)
+        val restoredResults = dao.getMatchResultsForMatchweek(targetMw).first().associateBy { it.fixtureId }
+        assertEquals(2, restoredResults.size)
+        assertEquals(2, restoredResults[2201]!!.homeScore)
+        assertEquals(1, restoredResults[2201]!!.awayScore)
+        assertFalse(restoredResults[2201]!!.isCanceled)
+        assertTrue(restoredResults[2202]!!.isCanceled)
+    }
+
+    @Test
+    fun fullGameStateBackupAndRestore_revertsLockedGameBackToEarlierUnlockedZeroPickSnapshot() = runBlocking {
+        val targetMw = 23
+        AdminSettings.setMatchweek(targetMw)
+        val dao = db.adminDao()
+
+        val initialFixture = AdminFixtureEntity(
+            id = 2301,
+            matchweek = targetMw,
+            homeTeamId = 10,
+            homeTeamName = "Juventus",
+            homeTeamShort = "JUV",
+            awayTeamId = 11,
+            awayTeamName = "Napoli",
+            awayTeamShort = "NAP",
+            kickoffTimestamp = 1_791_000_000_000L,
+            date = "Sat 25 Oct",
+            time = "18:00",
+            league = "Serie A",
+            sortOrder = 0
+        )
+        dao.replaceFixturesForMatchweek(targetMw, listOf(initialFixture))
+        AdminSettings.setFixturesPosted(true, targetMw)
+
+        // 1. Back up BEFORE any predictions arrive and WHILE unlocked
+        val unlockedBackup = com.example.footballpredict.admin.archive.PredictionBackupManager.createBackup(
+            context = app,
+            dao = dao,
+            matchweek = targetMw,
+            isAutoBackup = false,
+            reasonTag = "before_picks"
+        )
+        assertNotNull("Backup should succeed even with 0 predictions when fixtures exist", unlockedBackup)
+        assertEquals(1, unlockedBackup!!.fixtureCount)
+        assertEquals(0, unlockedBackup.predictionCount)
+        assertFalse(unlockedBackup.isLocked)
+
+        // 2. Now lock the game, add a prediction, add a result, and set prizes/fee
+        dao.insertPrediction(
+            AdminPredictionEntity(
+                deviceId = "dev-late",
+                username = "Sami",
+                matchweek = targetMw,
+                predictionsJson = JSONArray().apply {
+                    put(JSONObject().apply { put("fixtureId", 2301); put("home", "Juventus"); put("away", "Napoli"); put("homeScore", 1); put("awayScore", 1) })
+                }.toString(),
+                submittedAtTimestamp = System.currentTimeMillis()
+            )
+        )
+        dao.insertMatchResults(
+            listOf(AdminMatchResultEntity(fixtureId = 2301, matchweek = targetMw, homeScore = 2, awayScore = 0, isCanceled = false, isPending = false))
+        )
+        AdminSettings.setPrizes("500", "200", "", "", "", targetMw, mode = "NAKFA")
+        AdminSettings.setEntryFee("100", targetMw)
+        AdminSettings.lockPermanently(System.currentTimeMillis())
+        AdminSettings.markAllPicksShared()
+        assertTrue(AdminSettings.isMatchweekLocked.value)
+
+        // 3. Restore the earlier unlocked snapshot -> game MUST unlock, clear late picks/results/prizes/fee
+        val res = com.example.footballpredict.admin.archive.PredictionBackupManager.restoreFromSummary(
+            context = app,
+            summary = unlockedBackup,
+            dao = dao,
+            currentFixtures = dao.getFixturesForMatchweekOnce(targetMw),
+            restoreFixturesIfDifferent = true
+        )
+        assertTrue(res.success)
+        assertFalse(res.restoredIsLocked)
+        assertFalse(AdminSettings.isMatchweekLocked.value)
+        assertNull(AdminSettings.lockedAtTimestamp.value)
+        assertFalse(AdminSettings.isAllPicksShared.value)
+        assertTrue(AdminSettings.isFixturesPosted.value)
+        assertEquals("", AdminSettings.firstPrize.value)
+        assertEquals("", AdminSettings.entryFee.value)
+        assertTrue(dao.getPredictionsForMatchweek(targetMw).first().isEmpty())
+        assertTrue(dao.getMatchResultsForMatchweek(targetMw).first().isEmpty())
+        assertEquals(1, dao.getFixturesForMatchweekOnce(targetMw).size)
     }
 }

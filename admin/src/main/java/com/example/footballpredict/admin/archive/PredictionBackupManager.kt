@@ -14,6 +14,7 @@ import com.example.footballpredict.admin.db.AdminFixtureEntity
 import com.example.footballpredict.admin.db.AdminMatchResultEntity
 import com.example.footballpredict.admin.db.AdminPredictionEntity
 import com.example.footballpredict.admin.db.AdminSettings
+import com.example.footballpredict.admin.db.AdminUserEntity
 import com.example.footballpredict.admin.util.FncFileCodec
 import com.example.footballpredict.admin.util.PayloadSigner
 import kotlinx.coroutines.Dispatchers
@@ -42,7 +43,13 @@ data class PredictionBackupSummary(
     val backupTimestamp: Long,
     val isLocked: Boolean,
     val isAutoBackup: Boolean,
-    val matchesCurrentFixtures: Boolean
+    val matchesCurrentFixtures: Boolean,
+    val resultsCount: Int = 0,
+    val isFixturesPosted: Boolean = false,
+    val isAllPicksShared: Boolean = false,
+    val isStandingsCalculated: Boolean = false,
+    val hasPrizes: Boolean = false,
+    val entryFee: String = ""
 )
 
 data class RestoreBackupResult(
@@ -50,7 +57,9 @@ data class RestoreBackupResult(
     val message: String,
     val restoredPredictionsCount: Int = 0,
     val restoredFixturesCount: Int = 0,
-    val restoredMatchweek: Int = 0
+    val restoredMatchweek: Int = 0,
+    val restoredResultsCount: Int = 0,
+    val restoredIsLocked: Boolean = false
 )
 
 object PredictionBackupManager {
@@ -111,14 +120,16 @@ object PredictionBackupManager {
         try {
             val fixtures = dao.getFixturesForMatchweekOnce(matchweek)
             val predictions = dao.getPredictionsForMatchweek(matchweek).first()
-            if (predictions.isEmpty()) return@withContext null
-
             val results = dao.getMatchResultsForMatchweek(matchweek).first()
+            if (fixtures.isEmpty() && predictions.isEmpty() && results.isEmpty()) return@withContext null
+
+            val users = dao.getAllUsers().first()
+            val mwState = AdminSettings.getMatchweekStateSnapshot(matchweek)
             val fingerprint = computeFixturesFingerprint(fixtures)
             val now = System.currentTimeMillis()
 
             if (isAutoBackup) {
-                val dedupKey = "$matchweek|$fingerprint|${predictions.size}|${AdminSettings.isMatchweekLockedFor(matchweek)}"
+                val dedupKey = "$matchweek|$fingerprint|${predictions.size}|${results.size}|${mwState.isLocked}|${mwState.isFixturesPosted}|${mwState.isAllPicksShared}|${mwState.isStandingsCalculated}|${mwState.batchId}"
                 if (dedupKey == lastAutoBackupKey && (now - lastAutoBackupAt) < 2500L) {
                     return@withContext null
                 }
@@ -172,41 +183,53 @@ object PredictionBackupManager {
                 })
             }
 
-            val isLocked = AdminSettings.isMatchweekLockedFor(matchweek)
-            val lockedAt = if (AdminSettings.selectedMatchweek.value == matchweek) {
-                AdminSettings.lockedAtTimestamp.value ?: 0L
-            } else 0L
+            val usersArr = JSONArray()
+            users.forEach { u ->
+                usersArr.put(JSONObject().apply {
+                    put("deviceId", u.deviceId)
+                    put("username", u.username)
+                    put("age", u.age)
+                    put("password", u.password)
+                    put("activationKey", u.activationKey)
+                    put("registeredAtTimestamp", u.registeredAtTimestamp)
+                })
+            }
 
             val payload = PayloadSigner.signAdminPayload(JSONObject().apply {
                 put("type", BACKUP_TYPE)
-                put("version", 1)
+                put("version", 2)
                 put("fromAdmin", true)
                 put("matchweek", matchweek)
                 put("fixturesFingerprint", fingerprint)
                 put("backupTimestamp", now)
                 put("isAutoBackup", isAutoBackup)
                 put("reason", reasonTag)
-                put("isLocked", isLocked)
-                put("lockedAt", lockedAt)
-                put("isFixturesPosted", AdminSettings.isFixturesPosted.value)
-                put("batchId", AdminSettings.currentBatchId.value)
+                put("isLocked", mwState.isLocked)
+                put("lockedAt", mwState.lockedAt ?: 0L)
+                put("isFixturesPosted", mwState.isFixturesPosted)
+                put("isAllPicksShared", mwState.isAllPicksShared)
+                put("isStandingsCalculated", mwState.isStandingsCalculated)
+                put("isStandingsPdfSaved", mwState.isStandingsPdfSaved)
+                put("batchId", mwState.batchId)
                 put("prizes", JSONObject().apply {
-                    put("first", AdminSettings.firstPrize.value)
-                    put("second", AdminSettings.secondPrize.value)
-                    put("third", AdminSettings.thirdPrize.value)
-                    put("fourth", AdminSettings.fourthPrize.value)
-                    put("fifth", AdminSettings.fifthPrize.value)
+                    put("first", mwState.firstPrize)
+                    put("second", mwState.secondPrize)
+                    put("third", mwState.thirdPrize)
+                    put("fourth", mwState.fourthPrize)
+                    put("fifth", mwState.fifthPrize)
                 })
-                put("prizeMode", AdminSettings.prizeMode.value)
-                put("entryFee", AdminSettings.entryFee.value)
+                put("prizeMode", mwState.prizeMode)
+                put("entryFee", mwState.entryFee)
                 put("fixtures", fixturesArr)
                 put("predictions", predsArr)
                 put("results", resultsArr)
+                put("users", usersArr)
             })
 
             val timePart = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date(now))
             val prefix = if (isAutoBackup) "Auto" else "Manual"
-            val fileName = "${prefix}_Game${matchweek}_${fingerprint.take(8)}_${predictions.size}p_${timePart}.fnc"
+            val lockTag = if (mwState.isLocked) "L" else "U"
+            val fileName = "${prefix}_Game${matchweek}_${fingerprint.take(8)}_${fixtures.size}f_${predictions.size}p_${lockTag}_${timePart}.fnc"
 
             val internalFile = File(internalBackupDir(context), fileName)
             FncFileCodec.writeFncFile(internalFile, payload)
@@ -302,7 +325,7 @@ object PredictionBackupManager {
 
         fun addIfUnique(summary: PredictionBackupSummary?) {
             if (summary == null) return
-            val dedup = "${summary.matchweek}|${summary.fixturesFingerprint}|${summary.predictionCount}|${summary.backupTimestamp / 1000L}"
+            val dedup = "${summary.matchweek}|${summary.fixturesFingerprint}|${summary.fixtureCount}|${summary.predictionCount}|${summary.resultsCount}|${summary.isLocked}|${summary.backupTimestamp / 1000L}"
             if (seenDedupKeys.add(dedup)) {
                 found.add(summary)
             }
@@ -445,7 +468,14 @@ object PredictionBackupManager {
         if (!isSupportedType) return null
 
         val allPredsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
-        if (allPredsArr.length() == 0) return null
+        val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
+        val resultsArr = json.optJSONArray("results") ?: JSONArray()
+        val isFullBackup = type == BACKUP_TYPE
+        if (isFullBackup) {
+            if (allPredsArr.length() == 0 && fixturesArr.length() == 0 && resultsArr.length() == 0) return null
+        } else {
+            if (allPredsArr.length() == 0) return null
+        }
 
         val mw = if (json.has("matchweek")) {
             json.optInt("matchweek", currentMatchweek)
@@ -467,9 +497,8 @@ object PredictionBackupManager {
         } else {
             allPredsArr
         }
-        if (predsArr.length() == 0) return null
+        if (!isFullBackup && predsArr.length() == 0) return null
 
-        val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
         val fp = json.optString("fixturesFingerprint", "").ifBlank {
             computeFixturesFingerprintFromJson(fixturesArr)
         }
@@ -486,7 +515,7 @@ object PredictionBackupManager {
             if (hs.isNotBlank() && ashort.isNotBlank()) fixtureLabels.add("$hs-$ashort")
         }
         val fixturePreview = when {
-            fixtureLabels.isEmpty() -> "Game #$mw predictions"
+            fixtureLabels.isEmpty() -> "Game #$mw snapshot"
             fixtureLabels.size <= 3 -> fixtureLabels.joinToString(" • ")
             else -> fixtureLabels.take(3).joinToString(" • ") + " (+${fixtureLabels.size - 3} more)"
         }
@@ -498,7 +527,7 @@ object PredictionBackupManager {
             if (u.isNotEmpty()) usernames.add(u)
         }
         val participantPreview = when {
-            usernames.isEmpty() -> "No names"
+            usernames.isEmpty() -> if (predsArr.length() == 0) "No picks yet" else "No names"
             usernames.size <= 4 -> usernames.joinToString(", ")
             else -> usernames.take(4).joinToString(", ") + " (+${usernames.size - 4} more)"
         }
@@ -506,6 +535,11 @@ object PredictionBackupManager {
         val matchesCurrent = when {
             currentFingerprint != "NO_FIXTURES" && fp != "NO_FIXTURES" -> fp == currentFingerprint
             else -> mw == currentMatchweek
+        }
+
+        val prizesObj = json.optJSONObject("prizes")
+        val hasPrizes = prizesObj != null && listOf("first", "second", "third", "fourth", "fifth").any {
+            prizesObj.optString(it, "").isNotBlank()
         }
 
         return PredictionBackupSummary(
@@ -523,7 +557,13 @@ object PredictionBackupManager {
             backupTimestamp = ts,
             isLocked = json.optBoolean("isLocked", false),
             isAutoBackup = json.optBoolean("isAutoBackup", false),
-            matchesCurrentFixtures = matchesCurrent
+            matchesCurrentFixtures = matchesCurrent,
+            resultsCount = resultsArr.length(),
+            isFixturesPosted = json.optBoolean("isFixturesPosted", false),
+            isAllPicksShared = json.optBoolean("isAllPicksShared", false),
+            isStandingsCalculated = json.optBoolean("isStandingsCalculated", false),
+            hasPrizes = hasPrizes,
+            entryFee = json.optString("entryFee", "")
         )
     }
 
@@ -620,8 +660,17 @@ object PredictionBackupManager {
                 }
             }
 
+            val isFullAdminBackup = type == BACKUP_TYPE
             val allPredsArr = json.optJSONArray("predictions") ?: json.optJSONArray("allPredictions") ?: JSONArray()
-            if (allPredsArr.length() == 0) {
+            val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
+            val resultsArr = json.optJSONArray("results") ?: JSONArray()
+            val usersArr = json.optJSONArray("users") ?: JSONArray()
+
+            if (isFullAdminBackup) {
+                if (allPredsArr.length() == 0 && fixturesArr.length() == 0 && resultsArr.length() == 0) {
+                    return@withContext RestoreBackupResult(false, "Backup contains no fixtures, predictions, or results to restore.")
+                }
+            } else if (allPredsArr.length() == 0) {
                 return@withContext RestoreBackupResult(false, "Backup contains no predictions to restore.")
             }
 
@@ -642,7 +691,6 @@ object PredictionBackupManager {
                     }
                 }
             }
-            val fixturesArr = json.optJSONArray("fixtures") ?: JSONArray()
             val predsArr = if (isLegacyPredictionsFile || type == "FP_MASTER_ACCESS_REPORT") {
                 JSONArray().apply {
                     for (i in 0 until allPredsArr.length()) {
@@ -653,9 +701,8 @@ object PredictionBackupManager {
             } else {
                 allPredsArr
             }
-            val resultsArr = json.optJSONArray("results") ?: JSONArray()
 
-            if (predsArr.length() == 0) {
+            if (!isFullAdminBackup && predsArr.length() == 0) {
                 return@withContext RestoreBackupResult(false, "Backup contains no predictions to restore for Game #$backupMw.")
             }
 
@@ -687,23 +734,29 @@ object PredictionBackupManager {
             }
             val matchesLiveFixtures = currentFixtures.isNotEmpty() && backupFp != "NO_FIXTURES" && currentFp == backupFp
 
-            val targetMw = if (matchesLiveFixtures) AdminSettings.selectedMatchweek.value else backupMw
+            val targetMw = if (isFullAdminBackup) {
+                backupMw
+            } else if (matchesLiveFixtures) {
+                AdminSettings.selectedMatchweek.value
+            } else {
+                backupMw
+            }
             var restoredFixturesCount = 0
 
-            val activeFixtureList: List<AdminFixtureEntity> = if (matchesLiveFixtures) {
+            val activeFixtureList: List<AdminFixtureEntity> = if (isFullAdminBackup && restoreFixturesIfDifferent && json.has("fixtures")) {
+                // Full backup restores exact fixture list (IDs, dates, kickoff times, leagues, sortOrder)
+                val normalized = backupFixtures.map { it.copy(matchweek = targetMw) }
+                dao.replaceFixturesForMatchweek(targetMw, normalized)
+                restoredFixturesCount = normalized.size
+                normalized
+            } else if (matchesLiveFixtures) {
                 currentFixtures
             } else if (backupFixtures.isNotEmpty() && restoreFixturesIfDifferent) {
-                dao.deleteFixturesForMatchweek(targetMw)
-                dao.insertFixtures(backupFixtures.map { it.copy(matchweek = targetMw) })
-                restoredFixturesCount = backupFixtures.size
-                if (AdminSettings.selectedMatchweek.value != targetMw) {
-                    AdminSettings.setMatchweek(targetMw)
-                }
-                backupFixtures.map { it.copy(matchweek = targetMw) }
+                val normalized = backupFixtures.map { it.copy(matchweek = targetMw) }
+                dao.replaceFixturesForMatchweek(targetMw, normalized)
+                restoredFixturesCount = normalized.size
+                normalized
             } else {
-                if (AdminSettings.selectedMatchweek.value != targetMw) {
-                    AdminSettings.setMatchweek(targetMw)
-                }
                 dao.getFixturesForMatchweekOnce(targetMw)
             }
 
@@ -713,7 +766,7 @@ object PredictionBackupManager {
             }
             val backupFixtureById = backupFixtures.associateBy { it.id }
 
-            // Replace predictions for targetMw cleanly with backed-up predictions
+            // Replace predictions for targetMw cleanly with backed-up predictions (including 0 picks on full backup)
             dao.deletePredictionsForMatchweek(targetMw)
             var restoredCount = 0
             for (i in 0 until predsArr.length()) {
@@ -770,8 +823,13 @@ object PredictionBackupManager {
                 restoredCount++
             }
 
-            // Restore match results if present and none exist yet (or fixtures were restored)
-            if (resultsArr.length() > 0 && (restoredFixturesCount > 0 || dao.getMatchResultsForMatchweek(targetMw).first().isEmpty())) {
+            // Restore match results:
+            // - For full Admin backups, always replace targetMw results cleanly so edited or added results revert to the exact backed-up state.
+            // - For partial exports, restore results whenever present in the file.
+            var restoredResultsCount = 0
+            val shouldReplaceResults = isFullAdminBackup || resultsArr.length() > 0
+            if (shouldReplaceResults) {
+                dao.deleteMatchResultsForMatchweek(targetMw)
                 val restoredResults = mutableListOf<AdminMatchResultEntity>()
                 for (i in 0 until resultsArr.length()) {
                     val r = resultsArr.optJSONObject(i) ?: continue
@@ -794,23 +852,49 @@ object PredictionBackupManager {
                 }
                 if (restoredResults.isNotEmpty()) {
                     dao.insertMatchResults(restoredResults)
+                    restoredResultsCount = restoredResults.size
                 }
             }
 
-            // Restore prizes & prize mode if present (supports legacy Nakfa backups and newer Percent exports)
+            // Upsert any backed-up registered users so player accounts survive reinstalls without wiping newer registrations
+            for (i in 0 until usersArr.length()) {
+                val u = usersArr.optJSONObject(i) ?: continue
+                val devId = u.optString("deviceId", "").trim()
+                val uname = u.optString("username", "").trim()
+                if (devId.isNotEmpty() && uname.isNotEmpty()) {
+                    dao.insertUser(
+                        AdminUserEntity(
+                            deviceId = devId,
+                            username = uname,
+                            age = u.optInt("age", 18),
+                            password = u.optString("password", ""),
+                            activationKey = u.optString("activationKey", AdminUserEntity.generateExpectedKey(devId)),
+                            registeredAtTimestamp = u.optLong("registeredAtTimestamp", System.currentTimeMillis())
+                        )
+                    )
+                }
+            }
+
+            // Parse prizes & prize mode (supports Nakfa backups and Percent exports)
             val savedPrizeMode = json.optString("prizeMode", "NAKFA").ifBlank { "NAKFA" }
             val prizesObj = json.optJSONObject("prizes")
             val prizePercentObj = json.optJSONObject("prizePercent")
+            var resolvedP1 = ""
+            var resolvedP2 = ""
+            var resolvedP3 = ""
+            var resolvedP4 = ""
+            var resolvedP5 = ""
+            var resolvedPrizeMode = savedPrizeMode
+            var hasPrizePayload = false
             if (prizesObj != null) {
-                val p1 = prizesObj.optString("first", "")
-                val p2 = prizesObj.optString("second", "")
-                val p3 = prizesObj.optString("third", "")
-                val p4 = prizesObj.optString("fourth", "")
-                val p5 = prizesObj.optString("fifth", "")
-                if (listOf(p1, p2, p3, p4, p5).any { it.isNotBlank() }) {
-                    AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw, mode = savedPrizeMode)
-                }
+                hasPrizePayload = true
+                resolvedP1 = prizesObj.optString("first", "")
+                resolvedP2 = prizesObj.optString("second", "")
+                resolvedP3 = prizesObj.optString("third", "")
+                resolvedP4 = prizesObj.optString("fourth", "")
+                resolvedP5 = prizesObj.optString("fifth", "")
             } else if (prizePercentObj != null) {
+                hasPrizePayload = true
                 fun pctStr(key: String): String {
                     val v = prizePercentObj.optDouble(key, 0.0)
                     if (!v.isFinite() || v <= 0.0) return ""
@@ -820,32 +904,106 @@ object PredictionBackupManager {
                         String.format(Locale.US, "%.2f", v).trimEnd('0').trimEnd('.')
                     }
                 }
-                val p1 = pctStr("first")
-                val p2 = pctStr("second")
-                val p3 = pctStr("third")
-                val p4 = pctStr("fourth")
-                val p5 = pctStr("fifth")
-                if (listOf(p1, p2, p3, p4, p5).any { it.isNotBlank() }) {
-                    AdminSettings.setPrizes(p1, p2, p3, p4, p5, targetMw, mode = "PERCENT")
+                resolvedP1 = pctStr("first")
+                resolvedP2 = pctStr("second")
+                resolvedP3 = pctStr("third")
+                resolvedP4 = pctStr("fourth")
+                resolvedP5 = pctStr("fifth")
+                resolvedPrizeMode = "PERCENT"
+            }
+
+            val restoredIsLocked: Boolean
+            if (isFullAdminBackup) {
+                // Restore EVERY matchweek state flag back to the exact backed-up snapshot
+                val bkLocked = json.optBoolean("isLocked", false)
+                val rawLockedAt = json.optLong("lockedAt", 0L)
+                val bkLockedAt = if (bkLocked) {
+                    rawLockedAt.takeIf { it > 0L }
+                        ?: json.optLong("backupTimestamp", 0L).takeIf { it > 0L }
+                        ?: System.currentTimeMillis()
+                } else {
+                    null
                 }
+                val bkBatchId = json.optString("batchId", "").ifBlank { "mw_${targetMw}_init" }
+                val bkFixturesPosted = json.optBoolean("isFixturesPosted", false)
+                val bkAllPicksShared = json.optBoolean("isAllPicksShared", false)
+                val bkStandingsCalc = json.optBoolean("isStandingsCalculated", false)
+                val bkStandingsPdf = json.optBoolean("isStandingsPdfSaved", false)
+                val bkEntryFee = json.optString("entryFee", "")
+
+                AdminSettings.restoreMatchweekState(
+                    matchweek = targetMw,
+                    snapshot = AdminSettings.MatchweekStateSnapshot(
+                        batchId = bkBatchId,
+                        isLocked = bkLocked,
+                        lockedAt = bkLockedAt,
+                        isAllPicksShared = bkAllPicksShared,
+                        isFixturesPosted = bkFixturesPosted,
+                        isStandingsCalculated = bkStandingsCalc,
+                        isStandingsPdfSaved = bkStandingsPdf,
+                        firstPrize = resolvedP1,
+                        secondPrize = resolvedP2,
+                        thirdPrize = resolvedP3,
+                        fourthPrize = resolvedP4,
+                        fifthPrize = resolvedP5,
+                        prizeMode = resolvedPrizeMode,
+                        entryFee = bkEntryFee
+                    ),
+                    selectMatchweek = true
+                )
+                restoredIsLocked = bkLocked
+            } else {
+                // Partial export / legacy file: update only explicitly provided fields without wiping unrelated flags
+                val existingState = AdminSettings.getMatchweekStateSnapshot(targetMw)
+                val hasAnyPrize = hasPrizePayload && listOf(resolvedP1, resolvedP2, resolvedP3, resolvedP4, resolvedP5).any { it.isNotBlank() }
+                val savedEntryFee = json.optString("entryFee", "")
+                val fileLocked = json.optBoolean("isLocked", false)
+                val mergedLocked = existingState.isLocked || fileLocked
+                val mergedLockedAt = if (mergedLocked) {
+                    existingState.lockedAt
+                        ?: json.optLong("lockedAt", 0L).takeIf { it > 0L }
+                        ?: System.currentTimeMillis()
+                } else null
+                val mergedBatchId = json.optString("batchId", "").ifBlank { existingState.batchId }
+                val mergedFixturesPosted = existingState.isFixturesPosted || json.optBoolean("isFixturesPosted", false)
+                val mergedAllPicksShared = existingState.isAllPicksShared || json.optBoolean("isAllPicksShared", false) || type == "FP_ALL_PICKS_EXPORT"
+                val mergedStandingsCalc = existingState.isStandingsCalculated || json.optBoolean("isStandingsCalculated", false) || type == "FP_STANDINGS_RESULTS_EXPORT"
+
+                AdminSettings.restoreMatchweekState(
+                    matchweek = targetMw,
+                    snapshot = existingState.copy(
+                        batchId = mergedBatchId,
+                        isLocked = mergedLocked,
+                        lockedAt = mergedLockedAt,
+                        isAllPicksShared = mergedAllPicksShared,
+                        isFixturesPosted = mergedFixturesPosted,
+                        isStandingsCalculated = mergedStandingsCalc,
+                        firstPrize = if (hasAnyPrize) resolvedP1 else existingState.firstPrize,
+                        secondPrize = if (hasAnyPrize) resolvedP2 else existingState.secondPrize,
+                        thirdPrize = if (hasAnyPrize) resolvedP3 else existingState.thirdPrize,
+                        fourthPrize = if (hasAnyPrize) resolvedP4 else existingState.fourthPrize,
+                        fifthPrize = if (hasAnyPrize) resolvedP5 else existingState.fifthPrize,
+                        prizeMode = if (hasAnyPrize) resolvedPrizeMode else existingState.prizeMode,
+                        entryFee = if (savedEntryFee.isNotBlank()) savedEntryFee else existingState.entryFee
+                    ),
+                    selectMatchweek = true
+                )
+                restoredIsLocked = mergedLocked
             }
 
-            val savedEntryFee = json.optString("entryFee", "")
-            if (savedEntryFee.isNotBlank()) {
-                AdminSettings.setEntryFee(savedEntryFee, targetMw)
-            }
-
-            if (json.optBoolean("isFixturesPosted", false)) {
-                AdminSettings.setFixturesPosted(true, targetMw)
-            }
-
-            val fixtureNote = if (restoredFixturesCount > 0) " and $restoredFixturesCount fixtures" else ""
+            val parts = mutableListOf<String>()
+            if (restoredFixturesCount > 0) parts.add("$restoredFixturesCount fixtures")
+            parts.add("$restoredCount predictions")
+            if (restoredResultsCount > 0) parts.add("$restoredResultsCount results")
+            val lockLabel = if (restoredIsLocked) "Locked" else "Unlocked"
             RestoreBackupResult(
                 success = true,
-                message = "Restored $restoredCount predictions$fixtureNote for Game #$targetMw!",
+                message = "Restored Game #$targetMw (${parts.joinToString(", ")} • $lockLabel)!",
                 restoredPredictionsCount = restoredCount,
                 restoredFixturesCount = restoredFixturesCount,
-                restoredMatchweek = targetMw
+                restoredMatchweek = targetMw,
+                restoredResultsCount = restoredResultsCount,
+                restoredIsLocked = restoredIsLocked
             )
         } catch (e: Exception) {
             e.printStackTrace()

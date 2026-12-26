@@ -132,13 +132,14 @@ fun AdminBackupRestoreWindow(
                             )
                             Column {
                                 Text(
-                                    text = "Prediction Backup & Restore",
+                                    text = "Game State Backup & Restore",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 16.sp,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
+                                val isLockedNow by viewModel.isMatchweekLocked.collectAsState()
                                 Text(
-                                    text = "Game #$selectedMatchweek • ${currentFixtures.size} fixtures • $currentPredictionCount active picks",
+                                    text = "Game #$selectedMatchweek • ${currentFixtures.size} fixtures • $currentPredictionCount picks • ${if (isLockedNow) "Locked" else "Unlocked"}",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
                                 )
@@ -190,7 +191,7 @@ fun AdminBackupRestoreWindow(
                             ) {
                                 Button(
                                     onClick = { viewModel.createManualPredictionBackup() },
-                                    enabled = currentPredictionCount > 0,
+                                    enabled = currentPredictionCount > 0 || currentFixtures.isNotEmpty(),
                                     modifier = Modifier
                                         .weight(1f)
                                         .heightIn(min = 48.dp)
@@ -237,7 +238,7 @@ fun AdminBackupRestoreWindow(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Text(
-                                    text = "Backups are automatically saved whenever predictions arrive and mirrored to Documents/UnbeatenAdminBackups so they survive app updates or reinstalls. Tap any backup below to restore it.",
+                                    text = "Backups save the complete game state — fixtures, predictions, match results, locked/unlocked status, prizes, entry fee, and workflow flags — and mirror to Documents/UnbeatenAdminBackups so they survive app updates or reinstalls.",
                                     fontSize = 11.sp,
                                     lineHeight = 15.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -386,26 +387,36 @@ fun AdminBackupRestoreWindow(
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Text(
-                            text = "Restore Prediction Backup?",
+                            text = "Restore Full Game State?",
                             fontWeight = FontWeight.Bold,
                             fontSize = 18.sp,
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Game #${target.matchweek} • ${target.predictionCount} predictions",
+                            text = "Game #${target.matchweek} • ${target.fixtureCount} fixtures • ${target.predictionCount} picks • ${if (target.isLocked) "Locked" else "Unlocked"}",
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
                         )
                         Text("Backup Time: $formattedTime", fontSize = 12.sp)
                         Text("Fixtures: ${target.fixturePreview}", fontSize = 12.sp)
                         Text("Participants: ${target.participantPreview}", fontSize = 12.sp)
+                        val stateSummaryParts = buildList {
+                            add("Status: ${if (target.isLocked) "Locked" else "Unlocked"}")
+                            if (target.resultsCount > 0) add("${target.resultsCount} results")
+                            if (target.isFixturesPosted) add("Fixtures Posted")
+                            if (target.isAllPicksShared) add("All Picks Shared")
+                            if (target.isStandingsCalculated) add("Standings Calculated")
+                            if (target.hasPrizes) add("Prizes Saved")
+                            if (target.entryFee.isNotBlank()) add("Fee: ${target.entryFee}")
+                        }
+                        Text(
+                            text = stateSummaryParts.joinToString(" • "),
+                            fontSize = 11.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                         HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
                         Text(
-                            text = if (target.matchesCurrentFixtures) {
-                                "This backup matches your current fixtures. Restoring will load all ${target.predictionCount} predictions directly into Game #${target.matchweek}."
-                            } else {
-                                "This backup is from a different fixture set (${target.fixtureCount} fixtures). Restoring will load both its fixtures and its ${target.predictionCount} predictions into Game #${target.matchweek}."
-                            },
+                            text = "Restoring will return Game #${target.matchweek} back to this exact snapshot, including its fixtures, predictions, match results, ${if (target.isLocked) "locked" else "unlocked"} state, prizes, entry fee, and game flags.",
                             fontSize = 12.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -570,13 +581,44 @@ private fun BackupRecordCard(
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                         )
                     }
-                    if (summary.isLocked) {
-                        Icon(
-                            Icons.Default.Lock,
-                            contentDescription = "Locked Snapshot",
-                            tint = MaterialTheme.colorScheme.error,
-                            modifier = Modifier.size(14.dp)
-                        )
+                    if (summary.resultsCount > 0) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.tertiaryContainer,
+                            shape = RoundedCornerShape(6.dp)
+                        ) {
+                            Text(
+                                text = "${summary.resultsCount} Res",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 9.sp,
+                                color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Surface(
+                        color = if (summary.isLocked) MaterialTheme.colorScheme.errorContainer else MaterialTheme.colorScheme.surfaceVariant,
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            if (summary.isLocked) {
+                                Icon(
+                                    Icons.Default.Lock,
+                                    contentDescription = "Locked Snapshot",
+                                    tint = MaterialTheme.colorScheme.onErrorContainer,
+                                    modifier = Modifier.size(11.dp)
+                                )
+                            }
+                            Text(
+                                text = if (summary.isLocked) "Locked" else "Open",
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 9.sp,
+                                color = if (summary.isLocked) MaterialTheme.colorScheme.onErrorContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                 }
             }
@@ -613,7 +655,7 @@ private fun BackupRecordCard(
                     onClick = onRestoreClick,
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .testTag("admin_backup_restore_btn_${summary.fileName}"),
                     shape = RoundedCornerShape(10.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
@@ -626,14 +668,14 @@ private fun BackupRecordCard(
 
                 IconButton(
                     onClick = onShareClick,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Default.Share, contentDescription = "Share Backup File", tint = MaterialTheme.colorScheme.primary)
                 }
 
                 IconButton(
                     onClick = onDeleteClick,
-                    modifier = Modifier.size(44.dp)
+                    modifier = Modifier.size(48.dp)
                 ) {
                     Icon(Icons.Default.Delete, contentDescription = "Delete Backup", tint = MaterialTheme.colorScheme.error)
                 }
