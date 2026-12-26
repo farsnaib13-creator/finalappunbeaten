@@ -148,9 +148,7 @@ object PrizeCalculator {
 
     val leaderboardComparator: Comparator<LeaderboardRow> =
         compareByDescending<LeaderboardRow> { it.points }
-            .thenByDescending { it.exact }
-            .thenByDescending { it.margin }
-            .thenByDescending { it.outcome }
+            .thenBy { it.username.lowercase(Locale.ROOT) }
 
     fun sortAndRankLeaderboard(rows: List<LeaderboardRow>): List<Pair<Int, LeaderboardRow>> {
         val sorted = rows.sortedWith(leaderboardComparator)
@@ -159,10 +157,7 @@ object PrizeCalculator {
         sorted.forEachIndexed { index, item ->
             if (index > 0) {
                 val prev = sorted[index - 1]
-                val isTied = item.points == prev.points &&
-                    item.exact == prev.exact &&
-                    item.margin == prev.margin &&
-                    item.outcome == prev.outcome
+                val isTied = item.points == prev.points
                 if (isTied) {
                     result.add(result.last().first to item)
                 } else {

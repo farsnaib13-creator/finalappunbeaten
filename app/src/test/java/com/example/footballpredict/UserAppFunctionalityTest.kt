@@ -3758,6 +3758,32 @@ class UserAppFunctionalityTest {
             tempUsb.deleteRecursively()
         }
     }
+
+    @Test
+    fun pointsOnlyRanking_ignoresExactMarginOutcomeBreakdownForSameTotalPoints() {
+        val rows = listOf(
+            LeaderboardEntity(matchweek = 50, username = "PlayerExactMargin", deviceId = "d1", points = 5, exactScores = 1, marginScores = 1, outcomeScores = 0),
+            LeaderboardEntity(matchweek = 50, username = "PlayerMarginOut", deviceId = "d2", points = 5, exactScores = 0, marginScores = 2, outcomeScores = 1),
+            LeaderboardEntity(matchweek = 50, username = "PlayerFiveOut", deviceId = "d3", points = 5, exactScores = 0, marginScores = 0, outcomeScores = 5),
+            LeaderboardEntity(matchweek = 50, username = "Leader", deviceId = "d0", points = 8, exactScores = 2, marginScores = 1, outcomeScores = 0),
+            LeaderboardEntity(matchweek = 50, username = "Trailer", deviceId = "d4", points = 2, exactScores = 0, marginScores = 1, outcomeScores = 0)
+        )
+
+        val ranked = com.example.footballpredict.data.scoring.PrizeCalculator.sortAndRankLeaderboard(rows)
+        assertEquals(1, ranked[0].first)
+        assertEquals("Leader", ranked[0].second.username)
+        // All three 5-point players must tie at Rank #2 regardless of exact/margin/outcome counts
+        assertEquals(2, ranked[1].first)
+        assertEquals(2, ranked[2].first)
+        assertEquals(2, ranked[3].first)
+        // Next player with 2 pts gets Rank #5
+        assertEquals(5, ranked[4].first)
+        assertEquals("Trailer", ranked[4].second.username)
+
+        // calculate1224Ranks also ties strictly on total points
+        val uiRanked = com.example.footballpredict.ui.standings.calculate1224Ranks(ranked.map { it.second })
+        assertEquals(listOf(1, 2, 2, 2, 5), uiRanked.map { it.first })
+    }
 }
 
 

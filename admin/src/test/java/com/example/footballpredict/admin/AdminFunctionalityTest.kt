@@ -1076,25 +1076,31 @@ class AdminFunctionalityTest {
     }
 
     @Test
-    fun prizeCalculationAndPersistence_supports1stThrough5thWith1224TieSplittingAndOutcomeTieBreaker(): Unit = runBlocking {
-        // 1. Outcome tie-breaker must sort cleanly and group 1224 ties for 1st and 4th places
+    fun prizeCalculationAndPersistence_supports1stThrough5thWith1224TieSplittingByTotalPointsOnly(): Unit = runBlocking {
+        // 1. Ranking must be based solely on total points (ignoring exact/margin/outcome breakdown)
         val rawRows = listOf(
-            LeaderboardRow("Bob", "d2", points = 12, exact = 2, margin = 1, outcome = 2, predictionRows = emptyList()),
-            LeaderboardRow("EveLowOut", "d6", points = 6, exact = 1, margin = 1, outcome = 0, predictionRows = emptyList()),
-            LeaderboardRow("Alice", "d1", points = 12, exact = 2, margin = 1, outcome = 2, predictionRows = emptyList()),
-            LeaderboardRow("DaveTie4B", "d5", points = 6, exact = 1, margin = 1, outcome = 1, predictionRows = emptyList()),
-            LeaderboardRow("Carol3rd", "d3", points = 9, exact = 2, margin = 0, outcome = 1, predictionRows = emptyList()),
-            LeaderboardRow("DaveTie4A", "d4", points = 6, exact = 1, margin = 1, outcome = 1, predictionRows = emptyList())
+            LeaderboardRow("Bob", "d2", points = 12, exact = 4, margin = 0, outcome = 0, predictionRows = emptyList()),
+            LeaderboardRow("EveDiffBreakdown", "d6", points = 5, exact = 0, margin = 0, outcome = 5, predictionRows = emptyList()),
+            LeaderboardRow("Alice", "d1", points = 12, exact = 2, margin = 2, outcome = 2, predictionRows = emptyList()),
+            LeaderboardRow("DaveTie4B", "d5", points = 5, exact = 0, margin = 2, outcome = 1, predictionRows = emptyList()),
+            LeaderboardRow("Carol3rd", "d3", points = 9, exact = 2, margin = 0, outcome = 3, predictionRows = emptyList()),
+            LeaderboardRow("DaveTie4A", "d4", points = 5, exact = 1, margin = 1, outcome = 0, predictionRows = emptyList()),
+            LeaderboardRow("Frank7th", "d7", points = 3, exact = 1, margin = 0, outcome = 0, predictionRows = emptyList())
         )
         val ranked = PrizeCalculator.sortAndRankLeaderboard(rawRows)
+        // Alice (12) and Bob (12) share Rank #1 even with different exact/margin/outcome counts
         assertEquals(1, ranked[0].first)
         assertEquals(1, ranked[1].first)
+        // Carol3rd (9) is Rank #3
         assertEquals(3, ranked[2].first)
         assertEquals("Carol3rd", ranked[2].second.username)
+        // All three 5-point players (1EX+1MG, 2MG+1OT, 5OT) MUST share Rank #4!
         assertEquals(4, ranked[3].first)
         assertEquals(4, ranked[4].first)
-        assertEquals(6, ranked[5].first)
-        assertEquals("EveLowOut", ranked[5].second.username)
+        assertEquals(4, ranked[5].first)
+        // Next player with 3 pts is Rank #7
+        assertEquals(7, ranked[6].first)
+        assertEquals("Frank7th", ranked[6].second.username)
 
         val pools = PrizePools(first = 1000, second = 500, third = 250, fourth = 150, fifth = 100)
         val shares = PrizeCalculator.computePrizeShares(ranked, pools)
@@ -1104,11 +1110,11 @@ class AdminFunctionalityTest {
         assertNull(shares[2])
         // 1 at 3rd gets 3rd => 250.00
         assertEquals(250.0, shares[3]!!, 0.001)
-        // 2 tied at 4th absorb 4th+5th => (150 + 100) / 2 = 125.00
-        assertEquals(125.0, shares[4]!!, 0.001)
+        // 3 tied at 4th absorb 4th+5th (6th has 0) => (150 + 100) / 3 = 83.33
+        assertEquals(83.33, shares[4]!!, 0.001)
         assertNull(shares[5])
-        // 6th place is out of bounds => 0.00
-        assertEquals(0.0, shares[6]!!, 0.001)
+        // 7th place is out of bounds => 0.00
+        assertEquals(0.0, shares[7]!!, 0.001)
 
         // Exact user-specified verification example:
         // prizePool = [500, 300, 200, 100, 50], 3 tie for 1st -> 333.33 each; 2 tie for 4th -> 75.00 each

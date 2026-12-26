@@ -139,9 +139,9 @@ interface FootballDao {
     @Query("SELECT SUM(pointsEarned) FROM predictions")
     fun getTotalUserPoints(): Flow<Int?>
 
-    @Query("SELECT * FROM participant_leaderboard WHERE matchweek = :matchweek ORDER BY points DESC, exactScores DESC, marginScores DESC, outcomeScores DESC")
+    @Query("SELECT * FROM participant_leaderboard WHERE matchweek = :matchweek ORDER BY points DESC, LOWER(username) ASC")
     fun getLeaderboardForMatchweek(matchweek: Int): Flow<List<LeaderboardEntity>>
 
-    @Query("SELECT id, matchweek, username, deviceId, SUM(points) as points, SUM(exactScores) as exactScores, SUM(marginScores) as marginScores, SUM(outcomeScores) as outcomeScores, MAX(prizeText) as prizeText, SUM(prizeAmount) as prizeAmount FROM participant_leaderboard GROUP BY username, deviceId ORDER BY points DESC, exactScores DESC, marginScores DESC, outcomeScores DESC")
+    @Query("SELECT id, matchweek, username, deviceId, SUM(points) as points, SUM(exactScores) as exactScores, SUM(marginScores) as marginScores, SUM(outcomeScores) as outcomeScores, MAX(prizeText) as prizeText, SUM(prizeAmount) as prizeAmount FROM participant_leaderboard GROUP BY username, deviceId ORDER BY points DESC, LOWER(username) ASC")
     fun getOverallLeaderboard(): Flow<List<LeaderboardEntity>>
 }

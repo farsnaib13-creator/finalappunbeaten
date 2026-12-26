@@ -2107,7 +2107,7 @@ fun calculate1224Ranks(list: List<LeaderboardEntity>): List<Pair<Int, Leaderboar
     list.forEachIndexed { index, item ->
         if (index > 0) {
             val prev = list[index - 1]
-            if (item.points == prev.points && item.exactScores == prev.exactScores && item.marginScores == prev.marginScores && item.outcomeScores == prev.outcomeScores) {
+            if (item.points == prev.points) {
                 result.add(result.last().first to item)
             } else {
                 currentRank = index + 1
