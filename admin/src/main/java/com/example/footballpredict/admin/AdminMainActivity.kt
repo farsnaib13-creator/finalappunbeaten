@@ -144,33 +144,39 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 val AdminLightColorScheme = lightColorScheme(
-    primary = Color(0xFF0284C7),
+    primary = Color(0xFF0369A1),
+    onPrimary = Color(0xFFFFFFFF),
     primaryContainer = Color(0xFFE0F2FE),
-    onPrimaryContainer = Color(0xFF0369A1),
-    secondary = Color(0xFFE11D48),
-    secondaryContainer = Color(0xFFFFE4E6),
-    onSecondaryContainer = Color(0xFF9F1239),
-    background = Color(0xFFF8FAFC),
+    onPrimaryContainer = Color(0xFF0C4A6E),
+    secondary = Color(0xFF475569),
+    onSecondary = Color(0xFFFFFFFF),
+    secondaryContainer = Color(0xFFE2E8F0),
+    onSecondaryContainer = Color(0xFF1E293B),
+    background = Color(0xFFF4F6FA),
     surface = Color(0xFFFFFFFF),
-    surfaceVariant = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFFEEF2F7),
     onSurface = Color(0xFF0F172A),
-    onSurfaceVariant = Color(0xFF334155),
-    outline = Color(0xFF64748B)
+    onSurfaceVariant = Color(0xFF475569),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFFD8E0EC)
 )
 
 val AdminDarkColorScheme = darkColorScheme(
     primary = Color(0xFF38BDF8),
-    primaryContainer = Color(0xFF0369A1),
-    onPrimaryContainer = Color(0xFFF0F9FF),
-    secondary = Color(0xFFF43F5E),
-    secondaryContainer = Color(0xFF881337),
-    onSecondaryContainer = Color(0xFFFFE4E6),
-    background = Color(0xFF0F172A),
-    surface = Color(0xFF1E293B),
-    surfaceVariant = Color(0xFF334155),
-    onSurface = Color(0xFFF8FAFC),
-    onSurfaceVariant = Color(0xFFCBD5E1),
-    outline = Color(0xFF94A3B8)
+    onPrimary = Color(0xFF062030),
+    primaryContainer = Color(0xFF16324A),
+    onPrimaryContainer = Color(0xFFE0F2FE),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF283548),
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    background = Color(0xFF0B1120),
+    surface = Color(0xFF131C2E),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurface = Color(0xFFF1F5F9),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFF2B394F)
 )
 
 class AdminMainActivity : ComponentActivity() {
@@ -216,12 +222,14 @@ fun TeamLogo(
         AsyncImage(
             model = assetUrl,
             contentDescription = teamName,
+            contentScale = ContentScale.Fit,
             modifier = modifier
         )
     } else {
         Surface(
             color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(6.dp),
+            shape = RoundedCornerShape(8.dp),
+            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
             modifier = modifier.size(28.dp)
         ) {
             Box(
@@ -458,16 +466,43 @@ fun AdminAppContent(
                         .fillMaxHeight()
                         .width(300.dp)
                         .verticalScroll(rememberScrollState())
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                        .padding(horizontal = 16.dp, vertical = 20.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text("Unbeaten Admin", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = MaterialTheme.colorScheme.primary)
-                    HorizontalDivider()
+                    Column(
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Unbeaten Admin",
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 18.sp,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Game #$selectedMatchweek • Management",
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    HorizontalDivider(
+                        modifier = Modifier.padding(vertical = 6.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                    )
+
+                    val drawerItemColors = NavigationDrawerItemDefaults.colors(
+                        selectedContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                        unselectedTextColor = MaterialTheme.colorScheme.onSurface
+                    )
 
                     NavigationDrawerItem(
                         icon = { Icon(Icons.Default.SportsSoccer, contentDescription = null) },
                         label = { Text("Fixtures Publisher") },
                         selected = selectedTab == 0,
+                        colors = drawerItemColors,
                         onClick = {
                             selectedTab = 0
                             coroutineScope.launch { drawerState.close() }
@@ -478,6 +513,7 @@ fun AdminAppContent(
                         icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null) },
                         label = { Text("Results & Points") },
                         selected = selectedTab == 1,
+                        colors = drawerItemColors,
                         onClick = {
                             selectedTab = 1
                             coroutineScope.launch { drawerState.close() }
@@ -488,6 +524,7 @@ fun AdminAppContent(
                         icon = { Icon(Icons.Default.BarChart, contentDescription = null) },
                         label = { Text("Standings") },
                         selected = selectedTab == 2,
+                        colors = drawerItemColors,
                         onClick = {
                             selectedTab = 2
                             coroutineScope.launch { drawerState.close() }
@@ -498,6 +535,7 @@ fun AdminAppContent(
                         icon = { Icon(Icons.Default.Edit, contentDescription = null) },
                         label = { Text("Place Admin Prediction") },
                         selected = selectedTab == 3,
+                        colors = drawerItemColors,
                         onClick = {
                             selectedTab = 3
                             coroutineScope.launch { drawerState.close() }
@@ -508,6 +546,7 @@ fun AdminAppContent(
                         icon = { Icon(Icons.Default.Star, contentDescription = null) },
                         label = { Text("Received Predictions (${allPredictions.size})") },
                         selected = selectedTab == 4,
+                        colors = drawerItemColors,
                         onClick = {
                             selectedTab = 4
                             coroutineScope.launch { drawerState.close() }
@@ -519,6 +558,7 @@ fun AdminAppContent(
                         icon = { Icon(Icons.Default.Payments, contentDescription = null) },
                         label = { Text("Payment Tracker ($drawerPaidCount/${allPredictions.size})") },
                         selected = selectedTab == 5,
+                        colors = drawerItemColors,
                         modifier = Modifier.testTag("admin_drawer_payments_tab"),
                         onClick = {
                             selectedTab = 5
@@ -530,6 +570,7 @@ fun AdminAppContent(
                         icon = { Icon(Icons.Default.SystemUpdate, contentDescription = null) },
                         label = { Text("Send User App Update") },
                         selected = false,
+                        colors = drawerItemColors,
                         modifier = Modifier.testTag("admin_drawer_send_update"),
                         onClick = {
                             coroutineScope.launch { drawerState.close() }
@@ -537,28 +578,28 @@ fun AdminAppContent(
                         }
                     )
 
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(12.dp))
 
-                    HorizontalDivider()
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.padding(vertical = 8.dp)
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 10.dp)
                     ) {
                         Image(
                             painter = painterResource(id = R.drawable.fn_dev_logo),
                             contentDescription = "FN_coding Logo",
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
-                                .size(36.dp)
+                                .size(34.dp)
                                 .clip(CircleShape)
                         )
                         Text(
                             text = "FN_coding",
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
-                            color = MaterialTheme.colorScheme.onSurface
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -566,21 +607,30 @@ fun AdminAppContent(
         }
     ) {
         Scaffold(
+            containerColor = MaterialTheme.colorScheme.background,
             topBar = {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(bottomStart = 20.dp, bottomEnd = 20.dp),
-                    tonalElevation = 4.dp,
-                    shadowElevation = 4.dp
-                ) {
+                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
                     TopAppBar(
-                        title = { Text("Unbeaten Admin Console", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onPrimaryContainer) },
+                        title = {
+                            Text(
+                                text = "Unbeaten Admin Console",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 19.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        },
                         navigationIcon = {
                             IconButton(
                                 onClick = { coroutineScope.launch { drawerState.open() } },
                                 modifier = Modifier.testTag("admin_menu_drawer_button")
                             ) {
-                                Icon(Icons.Default.Menu, contentDescription = "Menu Drawer", tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                                Icon(
+                                    Icons.Default.Menu,
+                                    contentDescription = "Menu Drawer",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         },
                         actions = {
@@ -588,104 +638,114 @@ fun AdminAppContent(
                                 Icon(
                                     imageVector = if (isDarkTheme) Icons.Default.LightMode else Icons.Default.DarkMode,
                                     contentDescription = "Toggle Theme",
-                                    tint = MaterialTheme.colorScheme.onPrimaryContainer
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
                         },
                         colors = TopAppBarDefaults.topAppBarColors(
-                            containerColor = Color.Transparent
+                            containerColor = MaterialTheme.colorScheme.surface
                         )
+                    )
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
                 }
             },
             bottomBar = {
-                NavigationBar(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    tonalElevation = 8.dp
-                ) {
-                    val navColors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = MaterialTheme.colorScheme.primary,
-                        selectedTextColor = MaterialTheme.colorScheme.primary,
-                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                        indicatorColor = MaterialTheme.colorScheme.primaryContainer
+                Column(modifier = Modifier.background(MaterialTheme.colorScheme.surface)) {
+                    HorizontalDivider(
+                        thickness = 1.dp,
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
                     )
+                    NavigationBar(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        tonalElevation = 0.dp
+                    ) {
+                        val navColors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = MaterialTheme.colorScheme.primary,
+                            selectedTextColor = MaterialTheme.colorScheme.primary,
+                            unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            indicatorColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                        )
 
-                    NavigationBarItem(
-                        icon = { Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        label = {
-                            Text(
-                                "Fixtures",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 10.sp
-                            )
-                        },
-                        selected = selectedTab == 0,
-                        colors = navColors,
-                        onClick = { selectedTab = 0 }
-                    )
-                    NavigationBarItem(
-                        icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        label = {
-                            Text(
-                                "Results",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 10.sp
-                            )
-                        },
-                        selected = selectedTab == 1,
-                        colors = navColors,
-                        onClick = { selectedTab = 1 }
-                    )
-                    NavigationBarItem(
-                        icon = { Icon(Icons.Default.BarChart, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        label = {
-                            Text(
-                                "Standings",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 10.sp
-                            )
-                        },
-                        selected = selectedTab == 2,
-                        colors = navColors,
-                        onClick = { selectedTab = 2 }
-                    )
-                    NavigationBarItem(
-                        icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        label = {
-                            Text(
-                                "Predict",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 10.sp
-                            )
-                        },
-                        selected = selectedTab == 3,
-                        colors = navColors,
-                        onClick = { selectedTab = 3 }
-                    )
-                    NavigationBarItem(
-                        icon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(20.dp)) },
-                        label = {
-                            Text(
-                                "Preds (${allPredictions.size})",
-                                maxLines = 1,
-                                softWrap = false,
-                                overflow = TextOverflow.Ellipsis,
-                                fontSize = 10.sp
-                            )
-                        },
-                        selected = selectedTab == 4,
-                        colors = navColors,
-                        onClick = { selectedTab = 4 }
-                    )
+                        NavigationBarItem(
+                            icon = { Icon(Icons.Default.SportsSoccer, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            label = {
+                                Text(
+                                    "Fixtures",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 10.sp
+                                )
+                            },
+                            selected = selectedTab == 0,
+                            colors = navColors,
+                            onClick = { selectedTab = 0 }
+                        )
+                        NavigationBarItem(
+                            icon = { Icon(Icons.Default.EmojiEvents, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            label = {
+                                Text(
+                                    "Results",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 10.sp
+                                )
+                            },
+                            selected = selectedTab == 1,
+                            colors = navColors,
+                            onClick = { selectedTab = 1 }
+                        )
+                        NavigationBarItem(
+                            icon = { Icon(Icons.Default.BarChart, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            label = {
+                                Text(
+                                    "Standings",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 10.sp
+                                )
+                            },
+                            selected = selectedTab == 2,
+                            colors = navColors,
+                            onClick = { selectedTab = 2 }
+                        )
+                        NavigationBarItem(
+                            icon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            label = {
+                                Text(
+                                    "Predict",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 10.sp
+                                )
+                            },
+                            selected = selectedTab == 3,
+                            colors = navColors,
+                            onClick = { selectedTab = 3 }
+                        )
+                        NavigationBarItem(
+                            icon = { Icon(Icons.Default.Star, contentDescription = null, modifier = Modifier.size(20.dp)) },
+                            label = {
+                                Text(
+                                    "Preds (${allPredictions.size})",
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontSize = 10.sp
+                                )
+                            },
+                            selected = selectedTab == 4,
+                            colors = navColors,
+                            onClick = { selectedTab = 4 }
+                        )
+                    }
                 }
             },
             snackbarHost = { SnackbarHost(snackbarHostState) }
@@ -747,7 +807,7 @@ fun AdminAppContent(
                                         text = "SHARED",
                                         fontSize = 9.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White,
+                                        color = MaterialTheme.colorScheme.onError,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                     )
                                 }
@@ -826,9 +886,12 @@ fun AdminAppContent(
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
                             item {
+                                val isDarkPreds = MaterialTheme.colorScheme.background.luminance() < 0.5f
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                 ) {
                                     Column(
@@ -843,10 +906,10 @@ fun AdminAppContent(
                                             ) {
                                                 Column(modifier = Modifier.weight(1f)) {
                                                     Text(
-                                                        text = "🔓 Receiving Predictions Open",
+                                                        text = "Receiving Predictions Open",
                                                         fontWeight = FontWeight.Bold,
                                                         fontSize = 14.sp,
-                                                        color = MaterialTheme.colorScheme.primary
+                                                        color = MaterialTheme.colorScheme.onSurface
                                                     )
                                                     Text(
                                                         text = "Ready to receive participant picks via QR, File, or Wi-Fi Direct.",
@@ -854,17 +917,21 @@ fun AdminAppContent(
                                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                                     )
                                                 }
+                                                Spacer(modifier = Modifier.width(8.dp))
                                                 Button(
                                                     onClick = { startLockFlow() },
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                                    colors = ButtonDefaults.buttonColors(
+                                                        containerColor = MaterialTheme.colorScheme.error,
+                                                        contentColor = MaterialTheme.colorScheme.onError
+                                                    ),
                                                     shape = RoundedCornerShape(10.dp),
                                                     modifier = Modifier
                                                         .heightIn(min = 48.dp)
                                                         .testTag("admin_lock_matchweek_button")
                                                 ) {
-                                                    Icon(Icons.Default.Lock, contentDescription = "Lock Matchweek", modifier = Modifier.size(16.dp), tint = Color.White)
+                                                    Icon(Icons.Default.Lock, contentDescription = "Lock Matchweek", modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(4.dp))
-                                                    Text("Lock Week", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White)
+                                                    Text("Lock Week", fontWeight = FontWeight.Bold, fontSize = 11.sp)
                                                 }
                                             }
                                         } else {
@@ -909,46 +976,57 @@ fun AdminAppContent(
                                                         showAdminScanner = true
                                                     },
                                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_scan_qr_button"),
-                                                    shape = RoundedCornerShape(10.dp)
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    contentPadding = PaddingValues(horizontal = 6.dp)
                                                 ) {
                                                     Icon(Icons.Default.QrCodeScanner, contentDescription = null, modifier = Modifier.size(15.dp))
                                                     Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("Scan QR", fontSize = 10.sp, maxLines = 1)
+                                                    Text("Scan QR", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                 }
 
-                                                Button(
+                                                FilledTonalButton(
                                                     onClick = { adminFilePicker.launch(arrayOf("application/json", "*/*")) },
                                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp),
                                                     shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                                    )
                                                 ) {
                                                     Icon(Icons.Default.FolderOpen, contentDescription = null, modifier = Modifier.size(15.dp))
                                                     Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("File", fontSize = 10.sp, maxLines = 1)
+                                                    Text("File", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                 }
 
-                                                Button(
+                                                FilledTonalButton(
                                                     onClick = { showSmsImportDialog = true },
                                                     modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("admin_sms_import_button"),
                                                     shape = RoundedCornerShape(10.dp),
-                                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF8B5CF6))
+                                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                                    )
                                                 ) {
-                                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
                                                     Spacer(modifier = Modifier.width(3.dp))
-                                                    Text("SMS Text", fontSize = 10.sp, color = Color.White, maxLines = 1)
+                                                    Text("SMS Text", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                                 }
                                             }
                                         }
 
                                         if (allPredictions.isNotEmpty()) {
-                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                                             if (isMatchweekLocked) {
                                                 Text(
                                                     text = "Share All Predictions (Game #$selectedMatchweek Locked)",
-                                                    fontWeight = FontWeight.Bold,
+                                                    fontWeight = FontWeight.SemiBold,
                                                     fontSize = 12.sp,
-                                                    color = MaterialTheme.colorScheme.onSurface
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
                                                 )
                                                 Row(
                                                     modifier = Modifier.fillMaxWidth(),
@@ -962,48 +1040,59 @@ fun AdminAppContent(
                                                             .heightIn(min = 48.dp)
                                                             .testTag("admin_share_all_qr_button"),
                                                         shape = RoundedCornerShape(10.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853)),
                                                         contentPadding = PaddingValues(horizontal = 6.dp)
                                                     ) {
                                                         if (isGeneratingAllPicksQr) {
-                                                            CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(14.dp),
+                                                                strokeWidth = 2.dp,
+                                                                color = MaterialTheme.colorScheme.onPrimary
+                                                            )
                                                             Spacer(modifier = Modifier.width(4.dp))
-                                                            Text("...", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                            Text("...", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                                                         } else {
-                                                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                            Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(15.dp))
                                                             Spacer(modifier = Modifier.width(3.dp))
-                                                            Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                            Text("QR", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
                                                         }
                                                     }
 
-                                                    Button(
+                                                    FilledTonalButton(
                                                         onClick = { requestAllPicksShare("FILE") },
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .heightIn(min = 48.dp)
                                                             .testTag("admin_share_all_file_button"),
                                                         shape = RoundedCornerShape(10.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                            contentColor = MaterialTheme.colorScheme.onSurface
+                                                        ),
                                                         contentPadding = PaddingValues(horizontal = 6.dp)
                                                     ) {
-                                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                        Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(15.dp))
                                                         Spacer(modifier = Modifier.width(3.dp))
-                                                        Text(".FNC", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                        Text(".FNC", fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1)
                                                     }
 
-                                                    Button(
+                                                    FilledTonalButton(
                                                         onClick = { requestAllPicksShare("WIFI") },
                                                         modifier = Modifier
                                                             .weight(1f)
                                                             .heightIn(min = 48.dp)
                                                             .testTag("admin_share_all_wifi_button"),
                                                         shape = RoundedCornerShape(10.dp),
-                                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7)),
+                                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                                            contentColor = MaterialTheme.colorScheme.onSurface
+                                                        ),
                                                         contentPadding = PaddingValues(horizontal = 6.dp)
                                                     ) {
-                                                        Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(15.dp), tint = Color.White)
+                                                        Icon(Icons.Default.Wifi, contentDescription = null, modifier = Modifier.size(15.dp))
                                                         Spacer(modifier = Modifier.width(3.dp))
-                                                        Text("Wi-Fi", fontWeight = FontWeight.Bold, fontSize = 11.sp, color = Color.White, maxLines = 1)
+                                                        Text("Wi-Fi", fontWeight = FontWeight.SemiBold, fontSize = 11.sp, maxLines = 1)
                                                     }
                                                 }
                                             } else {
@@ -1063,16 +1152,17 @@ fun AdminAppContent(
                                                     .fillMaxWidth()
                                                     .heightIn(min = 48.dp)
                                                     .testTag("admin_export_predictions_pdf_button"),
-                                                shape = RoundedCornerShape(10.dp)
+                                                shape = RoundedCornerShape(10.dp),
+                                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                             ) {
                                                 if (isExportingPredictionsPdf) {
                                                     CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Generating Predictions PDF...", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    Text("Generating Predictions PDF...", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                                 } else {
                                                     Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                                                     Spacer(modifier = Modifier.width(6.dp))
-                                                    Text("Export Predictions PDF Table", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    Text("Export Predictions PDF Table", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                                 }
                                             }
                                         }
@@ -1084,21 +1174,21 @@ fun AdminAppContent(
                                                 .heightIn(min = 48.dp)
                                                 .testTag("admin_open_backup_restore_button"),
                                             shape = RoundedCornerShape(10.dp),
-                                            border = BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary)
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                                         ) {
-                                            Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                                            Icon(Icons.Default.Backup, contentDescription = null, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.width(8.dp))
                                             Text(
                                                 text = "Backup & Restore Predictions",
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                color = MaterialTheme.colorScheme.primary
+                                                fontWeight = FontWeight.SemiBold,
+                                                fontSize = 12.sp
                                             )
                                         }
 
                                         Surface(
-                                            color = MaterialTheme.colorScheme.surfaceVariant,
-                                            shape = RoundedCornerShape(10.dp),
+                                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = if (isDarkPreds) 0.65f else 0.75f),
+                                            shape = RoundedCornerShape(12.dp),
+                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
                                             Column(
@@ -1114,17 +1204,17 @@ fun AdminAppContent(
                                                         Text(
                                                             text = if (isMatchweekLocked) "Wi-Fi Direct Receiver Paused (Locked)" else wifiStatusText,
                                                             fontSize = 11.sp,
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            color = MaterialTheme.colorScheme.onSurface
                                                         )
                                                         Text(
                                                             text = "Manual Fallback IP: $localIp:${WifiDirectTransferHelper.DEFAULT_PORT}",
                                                             fontSize = 10.sp,
-                                                            color = MaterialTheme.colorScheme.primary
+                                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                                         )
                                                     }
                                                 }
-                                                Button(
+                                                FilledTonalButton(
                                                     onClick = {
                                                         pendingAdminWifiQrRaw = null
                                                         showAdminWifiReceiveQrDialog = true
@@ -1134,11 +1224,15 @@ fun AdminAppContent(
                                                         .fillMaxWidth()
                                                         .heightIn(min = 48.dp)
                                                         .testTag("admin_wifi_scan_user_qr_button"),
-                                                    shape = RoundedCornerShape(10.dp)
+                                                    shape = RoundedCornerShape(10.dp),
+                                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                    )
                                                 ) {
                                                     Icon(Icons.Default.QrCodeScanner, contentDescription = "Scan User Hotspot QR", modifier = Modifier.size(18.dp))
                                                     Spacer(modifier = Modifier.width(8.dp))
-                                                    Text("Scan User Hotspot QR (Wi-Fi Direct)", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                                    Text("Scan User Hotspot QR (Wi-Fi Direct)", fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                                                 }
                                             }
                                         }
@@ -1147,11 +1241,16 @@ fun AdminAppContent(
                             }
 
                             item {
+                                val isDarkPay = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                val paidAccent = if (isDarkPay) Color(0xFF34D399) else Color(0xFF15803D)
+                                val unpaidAccent = if (isDarkPay) Color(0xFFFBBF24) else Color(0xFFB45309)
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .testTag("admin_payment_tracker_card"),
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = RoundedCornerShape(18.dp),
+                                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                                 ) {
                                     Column(
@@ -1182,11 +1281,12 @@ fun AdminAppContent(
                                                     color = MaterialTheme.colorScheme.onSurface
                                                 )
                                             }
+                                            val allPaid = allPredictions.isNotEmpty() && unpaidCount == 0
                                             Surface(
-                                                color = if (allPredictions.isNotEmpty() && unpaidCount == 0) {
-                                                    Color(0xFF15803D)
+                                                color = if (allPaid) {
+                                                    paidAccent.copy(alpha = 0.16f)
                                                 } else {
-                                                    MaterialTheme.colorScheme.primaryContainer
+                                                    MaterialTheme.colorScheme.surfaceVariant
                                                 },
                                                 shape = RoundedCornerShape(8.dp)
                                             ) {
@@ -1194,11 +1294,7 @@ fun AdminAppContent(
                                                     text = "$paidCount / ${allPredictions.size} Paid",
                                                     fontSize = 11.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = if (allPredictions.isNotEmpty() && unpaidCount == 0) {
-                                                        Color.White
-                                                    } else {
-                                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                                    },
+                                                    color = if (allPaid) paidAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                                 )
                                             }
@@ -1223,12 +1319,16 @@ fun AdminAppContent(
                                                     .testTag("admin_entry_fee_input"),
                                                 shape = RoundedCornerShape(10.dp)
                                             )
-                                            Button(
+                                            FilledTonalButton(
                                                 onClick = { viewModel.setEntryFee(entryFeeDraft) },
                                                 modifier = Modifier
                                                     .heightIn(min = 48.dp)
                                                     .testTag("admin_save_entry_fee_button"),
-                                                shape = RoundedCornerShape(10.dp)
+                                                shape = RoundedCornerShape(10.dp),
+                                                colors = ButtonDefaults.filledTonalButtonColors(
+                                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                                )
                                             ) {
                                                 Text("Save Fee", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                             }
@@ -1239,7 +1339,7 @@ fun AdminAppContent(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             Surface(
-                                                color = Color(0xFF15803D).copy(alpha = 0.12f),
+                                                color = paidAccent.copy(alpha = 0.12f),
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier.weight(1f)
                                             ) {
@@ -1248,7 +1348,7 @@ fun AdminAppContent(
                                                         text = "Paid ($paidCount)",
                                                         fontSize = 11.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = Color(0xFF15803D)
+                                                        color = paidAccent
                                                     )
                                                     Text(
                                                         text = if (feePerPlayer > 0) "$collectedAmount Nfk" else "$paidCount players",
@@ -1260,7 +1360,7 @@ fun AdminAppContent(
                                                 }
                                             }
                                             Surface(
-                                                color = Color(0xFFD97706).copy(alpha = 0.12f),
+                                                color = unpaidAccent.copy(alpha = 0.12f),
                                                 shape = RoundedCornerShape(10.dp),
                                                 modifier = Modifier.weight(1f)
                                             ) {
@@ -1269,7 +1369,7 @@ fun AdminAppContent(
                                                         text = "Unpaid ($unpaidCount)",
                                                         fontSize = 11.sp,
                                                         fontWeight = FontWeight.SemiBold,
-                                                        color = Color(0xFFB45309)
+                                                        color = unpaidAccent
                                                     )
                                                     Text(
                                                         text = if (feePerPlayer > 0) "$pendingAmount Nfk" else "$unpaidCount players",
@@ -1322,22 +1422,29 @@ fun AdminAppContent(
                             }
 
                             item {
+                                val isDarkDup = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                val dupAccent = if (isDarkDup) Color(0xFFFBBF24) else Color(0xFFB45309)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Received Participant Predictions (${allPredictions.size})", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                                    Text(
+                                        "Received Participant Predictions (${allPredictions.size})",
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
                                     if (duplicateCount > 0) {
                                         Surface(
-                                            color = Color(0xFFF59E0B),
+                                            color = dupAccent.copy(alpha = 0.16f),
                                             shape = RoundedCornerShape(8.dp)
                                         ) {
                                             Text(
                                                 text = "⚠ $duplicateCount Duplicate(s)",
                                                 fontSize = 10.sp,
                                                 fontWeight = FontWeight.Bold,
-                                                color = Color.White,
+                                                color = dupAccent,
                                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                             )
                                         }
@@ -1446,10 +1553,13 @@ fun AdminAppContent(
                         viewModel.deletePrediction(targetPred)
                         predictionPendingDelete = null
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
                     modifier = Modifier.testTag("admin_delete_prediction_confirm")
                 ) {
-                    Text("Yes, Delete", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Yes, Delete", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -1554,10 +1664,13 @@ fun AdminAppContent(
                             showFallbackPasswordDialog = true
                         }
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
                     modifier = Modifier.testTag("admin_lock_confirm_yes")
                 ) {
-                    Text("Yes, Lock Predictions", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Yes, Lock Predictions", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -2326,8 +2439,9 @@ fun AdminStandingsTab(
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Column(
                         modifier = Modifier.padding(14.dp),
@@ -2339,7 +2453,7 @@ fun AdminStandingsTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                color = Color(0xFFFFC107),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f),
                                 shape = RoundedCornerShape(12.dp),
                                 modifier = Modifier.size(38.dp)
                             ) {
@@ -2347,7 +2461,7 @@ fun AdminStandingsTab(
                                     Icon(
                                         imageVector = Icons.Default.EmojiEvents,
                                         contentDescription = "Prize Pool",
-                                        tint = Color.Black,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
@@ -2374,15 +2488,17 @@ fun AdminStandingsTab(
                                 )
                             }
                             if (hasUnsavedPrizeEdits) {
+                                val unsavedTint = if (isDarkCardSurface) Color(0xFFFBBF24) else Color(0xFFB45309)
                                 Surface(
-                                    color = Color(0xFFF59E0B),
-                                    shape = RoundedCornerShape(8.dp)
+                                    color = unsavedTint.copy(alpha = 0.14f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, unsavedTint.copy(alpha = 0.4f))
                                 ) {
                                     Text(
                                         text = "UNSAVED",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = Color.White,
+                                        color = unsavedTint,
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -2390,9 +2506,9 @@ fun AdminStandingsTab(
                                 }
                             } else if (savedPools.hasAnyPositivePrize()) {
                                 Surface(
-                                    color = adminPrizeColor.copy(alpha = 0.16f),
+                                    color = adminPrizeColor.copy(alpha = 0.14f),
                                     shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, adminPrizeColor.copy(alpha = 0.4f))
+                                    border = BorderStroke(1.dp, adminPrizeColor.copy(alpha = 0.35f))
                                 ) {
                                     Text(
                                         text = "SAVED",
@@ -2502,7 +2618,7 @@ fun AdminStandingsTab(
                             AdminPrizeTierInputRow(
                                 rankNumber = 1,
                                 placeLabel = "1st Place",
-                                badgeColor = Color(0xFFFFD700),
+                                badgeColor = Color(0xFFD4AF37),
                                 badgeTextColor = Color.Black,
                                 value = tempFirst,
                                 onValueChange = { tempFirst = it },
@@ -2513,7 +2629,7 @@ fun AdminStandingsTab(
                             AdminPrizeTierInputRow(
                                 rankNumber = 2,
                                 placeLabel = "2nd Place",
-                                badgeColor = Color(0xFFC0D0D0),
+                                badgeColor = Color(0xFF94A3B8),
                                 badgeTextColor = Color.Black,
                                 value = tempSecond,
                                 onValueChange = { tempSecond = it },
@@ -2524,7 +2640,7 @@ fun AdminStandingsTab(
                             AdminPrizeTierInputRow(
                                 rankNumber = 3,
                                 placeLabel = "3rd Place",
-                                badgeColor = Color(0xFFCD7F32),
+                                badgeColor = Color(0xFFB87333),
                                 badgeTextColor = Color.White,
                                 value = tempThird,
                                 onValueChange = { tempThird = it },
@@ -2535,8 +2651,8 @@ fun AdminStandingsTab(
                             AdminPrizeTierInputRow(
                                 rankNumber = 4,
                                 placeLabel = "4th Place",
-                                badgeColor = Color(0xFF10B981),
-                                badgeTextColor = Color.White,
+                                badgeColor = MaterialTheme.colorScheme.surfaceVariant,
+                                badgeTextColor = MaterialTheme.colorScheme.onSurface,
                                 value = tempFourth,
                                 onValueChange = { tempFourth = it },
                                 totalPool = liveTotalPool,
@@ -2546,8 +2662,8 @@ fun AdminStandingsTab(
                             AdminPrizeTierInputRow(
                                 rankNumber = 5,
                                 placeLabel = "5th Place",
-                                badgeColor = Color(0xFF38BDF8),
-                                badgeTextColor = Color.Black,
+                                badgeColor = MaterialTheme.colorScheme.surfaceVariant,
+                                badgeTextColor = MaterialTheme.colorScheme.onSurface,
                                 value = tempFifth,
                                 onValueChange = { tempFifth = it },
                                 totalPool = liveTotalPool,
@@ -2608,12 +2724,16 @@ fun AdminStandingsTab(
             }
 
             item(key = "admin_standings_actions_bar") {
-                Surface(
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    shape = RoundedCornerShape(16.dp),
+                val totalPredictors = rankedLeaderboard.size
+
+                Card(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .testTag("admin_standings_share_export_card")
+                        .testTag("admin_standings_share_export_card"),
+                    shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -2630,20 +2750,20 @@ fun AdminStandingsTab(
                                 text = "Game #$selectedMatchweek Standings",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.weight(1f)
                             )
                             Surface(
-                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                                color = MaterialTheme.colorScheme.surfaceVariant,
                                 shape = RoundedCornerShape(8.dp)
                             ) {
                                 Text(
-                                    text = "${rankedLeaderboard.size} players",
+                                    text = "$totalPredictors players",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
                                     softWrap = false,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
@@ -2655,7 +2775,7 @@ fun AdminStandingsTab(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .testTag("admin_standings_compact_actions_row"),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Button(
@@ -2699,9 +2819,12 @@ fun AdminStandingsTab(
                                     .testTag("admin_share_standings_fnc_button"),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                )
                             ) {
-                                Icon(Icons.Default.Share, contentDescription = "Share Standings FNC", modifier = Modifier.size(15.dp), tint = Color.White)
+                                Icon(Icons.Default.Share, contentDescription = "Share Standings FNC", modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Share FNC",
@@ -2709,8 +2832,7 @@ fun AdminStandingsTab(
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = Color.White
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
@@ -2722,7 +2844,7 @@ fun AdminStandingsTab(
                                 }
                             )
 
-                            Button(
+                            FilledTonalButton(
                                 onClick = {
                                     coroutineScope.launch {
                                         if (hasUnsavedPrizeEdits) {
@@ -2771,9 +2893,12 @@ fun AdminStandingsTab(
                                     .testTag("admin_export_standings_pdf_button"),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                )
                             ) {
-                                Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Standings PDF", modifier = Modifier.size(15.dp), tint = Color.White)
+                                Icon(Icons.Default.PictureAsPdf, contentDescription = "Export Standings PDF", modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Export PDF",
@@ -2781,12 +2906,11 @@ fun AdminStandingsTab(
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = Color.White
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
 
-                            Button(
+                            FilledTonalButton(
                                 onClick = {
                                     coroutineScope.launch {
                                         if (hasUnsavedPrizeEdits) {
@@ -2806,9 +2930,12 @@ fun AdminStandingsTab(
                                     .testTag("admin_share_standings_wifi_button"),
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 6.dp),
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                )
                             ) {
-                                Icon(Icons.Default.Wifi, contentDescription = "Share Standings via Wi-Fi Direct", modifier = Modifier.size(15.dp), tint = Color.White)
+                                Icon(Icons.Default.Wifi, contentDescription = "Share Standings via Wi-Fi Direct", modifier = Modifier.size(15.dp))
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     text = "Wi-Fi",
@@ -2816,8 +2943,7 @@ fun AdminStandingsTab(
                                     fontSize = 11.sp,
                                     maxLines = 1,
                                     softWrap = false,
-                                    overflow = TextOverflow.Ellipsis,
-                                    color = Color.White
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
                         }
@@ -2888,39 +3014,43 @@ fun AdminStandingsTab(
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             shape = RoundedCornerShape(20.dp),
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                            elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                         ) {
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text("Matchday Top Winners (Top 5)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(modifier = Modifier.height(12.dp))
+                                Text(
+                                    text = "TOP WINNERS (TOP 5)",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    letterSpacing = 0.8.sp,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
                                 androidx.compose.foundation.lazy.LazyRow(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                    contentPadding = PaddingValues(horizontal = 8.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     items(topFive) { pair ->
                                         val rank = pair.first
                                         val row = pair.second
                                         val share = sharesByRank[rank] ?: 0.0
                                         val badgeColor = when (rank) {
-                                            1 -> Color(0xFFFFD700)
-                                            2 -> Color(0xFFC0D0D0)
-                                            3 -> Color(0xFFCD7F32)
-                                            4 -> Color(0xFF10B981)
-                                            5 -> Color(0xFF38BDF8)
-                                            else -> Color.Gray
+                                            1 -> Color(0xFFD4AF37)
+                                            2 -> Color(0xFF94A3B8)
+                                            3 -> Color(0xFFB87333)
+                                            else -> MaterialTheme.colorScheme.surfaceVariant
                                         }
                                         val prizeLabel = if (share > 0.0) {
                                             PrizeCalculator.formatShareBadge(share, savedPools.isPercentMode)
                                         } else {
                                             if (savedPools.isPercentMode) "0%" else "0.00 Nfk"
                                         }
-                                        AdminPodiumItem(rank = rank, row = row, prize = prizeLabel, badgeColor = badgeColor)
+                                        AdminPodiumItem(rank = rank, row = row, prize = prizeLabel, badgeColor = badgeColor, prizeColor = rowPrizeColor)
                                     }
                                 }
                             }
@@ -2982,9 +3112,9 @@ fun AdminStandingsTab(
                     val isExpanded = expandedUserKey == rowKey
 
                     val cardBorder = when (rank) {
-                        1 -> BorderStroke(2.dp, Color(0xFFFFD700)) // Gold
-                        2 -> BorderStroke(2.dp, Color(0xFFC0C0C0)) // Silver
-                        3 -> BorderStroke(2.dp, Color(0xFFCD7F32)) // Bronze
+                        1 -> BorderStroke(1.5.dp, Color(0xFFD4AF37).copy(alpha = 0.85f)) // Refined Gold
+                        2 -> BorderStroke(1.5.dp, Color(0xFF94A3B8).copy(alpha = 0.85f)) // Refined Silver
+                        3 -> BorderStroke(1.5.dp, Color(0xFFB87333).copy(alpha = 0.85f)) // Refined Bronze
                         else -> BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
                     }
 
@@ -2998,22 +3128,20 @@ fun AdminStandingsTab(
                         shape = RoundedCornerShape(16.dp),
                         border = cardBorder,
                         colors = CardDefaults.cardColors(
-                            containerColor = if (rank == 1) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface
+                            containerColor = MaterialTheme.colorScheme.surface
                         ),
-                        elevation = CardDefaults.cardElevation(defaultElevation = if (rank in 1..3) 4.dp else 2.dp)
+                        elevation = CardDefaults.cardElevation(defaultElevation = if (rank in 1..3) 3.dp else 1.dp)
                     ) {
                         val shareNearPoints = sharesByRank[rank] ?: 0.0
                         val rankBadgeColor = when (rank) {
-                            1 -> Color(0xFFFFD700)
-                            2 -> Color(0xFFC0C0C0)
-                            3 -> Color(0xFFCD7F32)
-                            4 -> Color(0xFF10B981)
-                            5 -> Color(0xFF38BDF8)
+                            1 -> Color(0xFFD4AF37)
+                            2 -> Color(0xFF94A3B8)
+                            3 -> Color(0xFFB87333)
                             else -> MaterialTheme.colorScheme.surfaceVariant
                         }
                         val rankTextColor = when (rank) {
-                            1, 2, 5 -> Color.Black
-                            3, 4 -> Color.White
+                            1, 2 -> Color.Black
+                            3 -> Color.White
                             else -> MaterialTheme.colorScheme.onSurface
                         }
                         val prizeShareLabel = if (shareNearPoints > 0.0) {
@@ -3028,7 +3156,7 @@ fun AdminStandingsTab(
                                 .padding(horizontal = 12.dp, vertical = 10.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                                // Row 1: Rank badge + Full Username (+ Points & Prize on wide screens) + Chevron
+                                // Row 1: Rank badge + Username (+ Points & Prize on wide screens) + Chevron (matches User app)
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3057,28 +3185,30 @@ fun AdminStandingsTab(
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = item.username,
+                                            text = "@${item.username}",
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 15.sp,
-                                            color = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                                            color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
                                             softWrap = false,
                                             overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.weight(1f, fill = false)
                                         )
                                         if (item.isDuplicateUsername) {
+                                            val dupTint = if (isDarkRowSurface) Color(0xFFFBBF24) else Color(0xFFB45309)
                                             Surface(
-                                                color = Color(0xFFF59E0B),
-                                                shape = RoundedCornerShape(4.dp)
+                                                color = dupTint.copy(alpha = 0.14f),
+                                                shape = RoundedCornerShape(6.dp),
+                                                border = BorderStroke(1.dp, dupTint.copy(alpha = 0.35f))
                                             ) {
                                                 Text(
                                                     text = "DUP • ${item.deviceId.takeLast(4).uppercase()}",
                                                     fontSize = 9.sp,
                                                     fontWeight = FontWeight.Bold,
-                                                    color = Color.White,
+                                                    color = dupTint,
                                                     maxLines = 1,
                                                     softWrap = false,
-                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                                 )
                                             }
                                         }
@@ -3104,26 +3234,18 @@ fun AdminStandingsTab(
                                     Icon(
                                         imageVector = if (isExpanded) Icons.Default.KeyboardArrowUp else Icons.Default.KeyboardArrowDown,
                                         contentDescription = if (isExpanded) "Collapse breakdown" else "Expand breakdown",
-                                        tint = if (rank == 1) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
                                         modifier = Modifier.size(20.dp)
                                     )
                                 }
 
-                                // Row 2: Accuracy chips + (on compact mobile screens) Points & Prize Share right beside each other with ZERO clipping!
+                                // Row 2: Points + Prize on the left, subtle tonal accuracy chips on the right (matches User app)
                                 if (!isWideRow) {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            AdminAccuracyStatChip("EX:${item.exact}", Color(0xFF15803D))
-                                            AdminAccuracyStatChip("MG:${item.margin}", Color(0xFF7C3AED))
-                                            AdminAccuracyStatChip("OT:${item.outcome}", Color(0xFFD97706))
-                                        }
                                         AdminPointsAndPrizeRow(
                                             points = item.points,
                                             prizeShareLabel = prizeShareLabel,
@@ -3138,6 +3260,14 @@ fun AdminStandingsTab(
                                                 }
                                             }
                                         )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            AdminAccuracyStatChip("EX:${item.exact}", Color(0xFF15803D), isDarkRowSurface)
+                                            AdminAccuracyStatChip("MG:${item.margin}", Color(0xFF7C3AED), isDarkRowSurface)
+                                            AdminAccuracyStatChip("OT:${item.outcome}", Color(0xFFD97706), isDarkRowSurface)
+                                        }
                                     }
                                 } else {
                                     Row(
@@ -3145,9 +3275,9 @@ fun AdminStandingsTab(
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        AdminAccuracyStatChip("EX: ${item.exact}", Color(0xFF15803D))
-                                        AdminAccuracyStatChip("MG: ${item.margin}", Color(0xFF7C3AED))
-                                        AdminAccuracyStatChip("OT: ${item.outcome}", Color(0xFFD97706))
+                                        AdminAccuracyStatChip("EX: ${item.exact}", Color(0xFF15803D), isDarkRowSurface)
+                                        AdminAccuracyStatChip("MG: ${item.margin}", Color(0xFF7C3AED), isDarkRowSurface)
+                                        AdminAccuracyStatChip("OT: ${item.outcome}", Color(0xFFD97706), isDarkRowSurface)
                                     }
                                 }
 
@@ -3204,11 +3334,11 @@ fun AdminStandingsTab(
         val p5 = tempFifth.toDoubleOrNull() ?: 0.0
         val confirmTotal = p1 + p2 + p3 + p4 + p5
         val confirmTiers = listOf(
-            Triple(1, "1st Place", p1) to Pair(Color(0xFFFFD700), Color.Black),
-            Triple(2, "2nd Place", p2) to Pair(Color(0xFFC0D0D0), Color.Black),
-            Triple(3, "3rd Place", p3) to Pair(Color(0xFFCD7F32), Color.White),
-            Triple(4, "4th Place", p4) to Pair(Color(0xFF10B981), Color.White),
-            Triple(5, "5th Place", p5) to Pair(Color(0xFF38BDF8), Color.Black)
+            Triple(1, "1st Place", p1) to Pair(Color(0xFFEAB308), Color.Black),
+            Triple(2, "2nd Place", p2) to Pair(Color(0xFF94A3B8), Color.Black),
+            Triple(3, "3rd Place", p3) to Pair(Color(0xFFB87333), Color.White),
+            Triple(4, "4th Place", p4) to Pair(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurface),
+            Triple(5, "5th Place", p5) to Pair(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurface)
         )
         AlertDialog(
             onDismissRequest = { showConfirmDialog = false },
@@ -3457,13 +3587,27 @@ private fun AdminAccuracyLegendDot(color: Color, label: String) {
 }
 
 @Composable
-private fun AdminAccuracyStatChip(text: String, color: Color) {
-    Surface(color = color, shape = RoundedCornerShape(6.dp)) {
+private fun AdminAccuracyStatChip(text: String, color: Color, isDark: Boolean = false) {
+    val accentText = if (isDark) {
+        when (color) {
+            Color(0xFF15803D) -> Color(0xFF6EE7B7)
+            Color(0xFF7C3AED) -> Color(0xFFC4B5FD)
+            Color(0xFFD97706) -> Color(0xFFFCD34D)
+            else -> color
+        }
+    } else {
+        color
+    }
+    Surface(
+        color = accentText.copy(alpha = if (isDark) 0.14f else 0.10f),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, accentText.copy(alpha = 0.30f))
+    ) {
         Text(
             text = text,
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
-            color = Color.White,
+            color = accentText,
             maxLines = 1,
             softWrap = false,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
@@ -3671,11 +3815,22 @@ fun calculate1224RanksForRows(list: List<LeaderboardRow>): List<Pair<Int, Leader
     PrizeCalculator.sortAndRankLeaderboard(list)
 
 @Composable
-fun AdminPodiumItem(rank: Int, row: LeaderboardRow, prize: String, badgeColor: Color) {
+fun AdminPodiumItem(
+    rank: Int,
+    row: LeaderboardRow,
+    prize: String,
+    badgeColor: Color,
+    prizeColor: Color = MaterialTheme.colorScheme.primary
+) {
+    val badgeTextColor = when (rank) {
+        1, 2 -> Color.Black
+        3 -> Color.White
+        else -> MaterialTheme.colorScheme.onSurface
+    }
     Surface(
-        color = MaterialTheme.colorScheme.surface,
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
         shape = RoundedCornerShape(14.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
         modifier = Modifier.widthIn(min = 108.dp, max = 142.dp)
     ) {
         Column(
@@ -3686,14 +3841,14 @@ fun AdminPodiumItem(rank: Int, row: LeaderboardRow, prize: String, badgeColor: C
             Surface(
                 color = badgeColor,
                 shape = CircleShape,
-                modifier = Modifier.size(34.dp)
+                modifier = Modifier.size(32.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    Text("#$rank", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = Color.Black, maxLines = 1, softWrap = false)
+                    Text("$rank", fontWeight = FontWeight.ExtraBold, fontSize = 12.sp, color = badgeTextColor, maxLines = 1, softWrap = false)
                 }
             }
             Text(
-                text = row.username,
+                text = "@${row.username}",
                 fontWeight = FontWeight.Bold,
                 fontSize = 13.sp,
                 color = MaterialTheme.colorScheme.onSurface,
@@ -3710,14 +3865,15 @@ fun AdminPodiumItem(rank: Int, row: LeaderboardRow, prize: String, badgeColor: C
                 softWrap = false
             )
             Surface(
-                color = MaterialTheme.colorScheme.primary,
-                shape = RoundedCornerShape(8.dp)
+                color = prizeColor.copy(alpha = 0.12f),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, prizeColor.copy(alpha = 0.35f))
             ) {
                 Text(
                     text = prize,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onPrimary,
+                    color = prizeColor,
                     maxLines = 1,
                     softWrap = false,
                     modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
@@ -3956,7 +4112,9 @@ fun AdminFixturePublisherTab(
                 Surface(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f)),
                     modifier = Modifier
+                        .heightIn(min = 38.dp)
                         .clickable {
                             showGameNumberDialog = true
                         }
@@ -4279,8 +4437,12 @@ fun AdminFixturePublisherTab(
                                     }
                                 }
                                 .testTag("admin_fixture_card_$fixtureId"),
-                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 12.dp else 4.dp),
-                            border = if (isDragging) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null,
+                            elevation = CardDefaults.cardElevation(defaultElevation = if (isDragging) 10.dp else 1.dp),
+                            border = if (isDragging) {
+                                BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                            } else {
+                                BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                            },
                             shape = RoundedCornerShape(16.dp),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                         ) {
@@ -4307,7 +4469,7 @@ fun AdminFixturePublisherTab(
                                                     .height(48.dp)
                                                     .widthIn(min = 66.dp)
                                                     .background(
-                                                        if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.75f),
+                                                        if (isDragging) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.8f),
                                                         RoundedCornerShape(10.dp)
                                                     )
                                                     .padding(horizontal = 7.dp)
@@ -4326,14 +4488,14 @@ fun AdminFixturePublisherTab(
                                                     Icon(
                                                         Icons.Default.DragIndicator,
                                                         contentDescription = "Drag to Reorder Match",
-                                                        tint = if (isDragging) Color.White else MaterialTheme.colorScheme.primary,
+                                                        tint = if (isDragging) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer,
                                                         modifier = Modifier.size(18.dp)
                                                     )
                                                     Text(
                                                         text = "MOVE",
                                                         fontSize = 9.sp,
                                                         fontWeight = FontWeight.Bold,
-                                                        color = if (isDragging) Color.White else MaterialTheme.colorScheme.primary
+                                                        color = if (isDragging) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onPrimaryContainer
                                                     )
                                                 }
                                             }
@@ -4343,7 +4505,6 @@ fun AdminFixturePublisherTab(
                                                     onClick = { moveFixtureStep(fixtureId, -1) },
                                                     enabled = index > 0 && draggedFixtureId == null,
                                                     modifier = Modifier
-                                                        .size(40.dp)
                                                         .testTag("fixture_move_up_$fixtureId")
                                                 ) {
                                                     Icon(
@@ -4357,7 +4518,6 @@ fun AdminFixturePublisherTab(
                                                     onClick = { moveFixtureStep(fixtureId, 1) },
                                                     enabled = index < localOrder.lastIndex && draggedFixtureId == null,
                                                     modifier = Modifier
-                                                        .size(40.dp)
                                                         .testTag("fixture_move_down_$fixtureId")
                                                 ) {
                                                     Icon(
@@ -4394,11 +4554,13 @@ fun AdminFixturePublisherTab(
                                             }
                                         }
 
+                                        val isDarkFix = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                                        val editableAccent = if (isDarkFix) Color(0xFF34D399) else Color(0xFF15803D)
                                         Surface(
                                             color = when {
                                                 isMatchweekLocked -> MaterialTheme.colorScheme.errorContainer
-                                                isFixturesPosted -> Color(0xFF0284C7)
-                                                else -> Color(0xFF00C853)
+                                                isFixturesPosted -> MaterialTheme.colorScheme.primaryContainer
+                                                else -> editableAccent.copy(alpha = 0.16f)
                                             },
                                             shape = RoundedCornerShape(6.dp)
                                         ) {
@@ -4411,24 +4573,28 @@ fun AdminFixturePublisherTab(
                                                 fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 maxLines = 1,
-                                                color = if (isMatchweekLocked) MaterialTheme.colorScheme.onErrorContainer else Color.White,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                color = when {
+                                                    isMatchweekLocked -> MaterialTheme.colorScheme.onErrorContainer
+                                                    isFixturesPosted -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                    else -> editableAccent
+                                                },
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
 
                                         Surface(
-                                            color = MaterialTheme.colorScheme.primaryContainer,
+                                            color = MaterialTheme.colorScheme.surfaceVariant,
                                             shape = RoundedCornerShape(6.dp),
                                             modifier = Modifier.weight(1f, fill = false)
                                         ) {
                                             Text(
                                                 text = itemLeague.uppercase(),
                                                 fontSize = 8.5.sp,
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -4447,8 +4613,7 @@ fun AdminFixturePublisherTab(
                                             } else {
                                                 viewModel.deleteMatchFixture(fixtureId)
                                             }
-                                        },
-                                        modifier = Modifier.size(32.dp)
+                                        }
                                     ) {
                                         Icon(
                                             Icons.Default.Delete,
@@ -4574,6 +4739,8 @@ fun AdminFixturePublisherTab(
                                 .padding(top = 6.dp, bottom = 6.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
+                            val isDarkFooter = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                            val editAccent = if (isDarkFooter) Color(0xFFFBBF24) else Color(0xFFB45309)
                             Button(
                                 onClick = {
                                     if (isFixturesPosted) {
@@ -4603,22 +4770,29 @@ fun AdminFixturePublisherTab(
                                     .heightIn(min = 48.dp)
                                     .testTag("admin_post_edit_matches_button"),
                                 shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (isFixturesPosted) Color(0xFFF59E0B) else Color(0xFF00C853)
-                                )
+                                border = if (isFixturesPosted) BorderStroke(1.dp, editAccent.copy(alpha = 0.45f)) else null,
+                                colors = if (isFixturesPosted) {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = editAccent.copy(alpha = 0.16f),
+                                        contentColor = editAccent
+                                    )
+                                } else {
+                                    ButtonDefaults.buttonColors(
+                                        containerColor = MaterialTheme.colorScheme.primary,
+                                        contentColor = MaterialTheme.colorScheme.onPrimary
+                                    )
+                                }
                             ) {
                                 Icon(
                                     imageVector = if (isFixturesPosted) Icons.Default.Edit else Icons.Default.Check,
                                     contentDescription = null,
-                                    modifier = Modifier.size(16.dp),
-                                    tint = Color.White
+                                    modifier = Modifier.size(16.dp)
                                 )
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(
                                     text = if (isFixturesPosted) "Edit" else "Post Matches",
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 13.sp,
-                                    color = Color.White
+                                    fontSize = 13.sp
                                 )
                             }
 
@@ -4627,7 +4801,7 @@ fun AdminFixturePublisherTab(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Button(
+                                FilledTonalButton(
                                     onClick = {
                                         coroutineScope.launch {
                                             val mw = selectedMatchweek
@@ -4663,11 +4837,14 @@ fun AdminFixturePublisherTab(
                                         .testTag("admin_export_matches_fnc_button"),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
                                 ) {
-                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                                    Icon(Icons.Default.Share, contentDescription = null, modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text("FNC File", fontSize = 11.sp, maxLines = 1)
+                                    Text("FNC File", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
 
                                 com.example.footballpredict.admin.util.AdminExportDestinationDialog(
@@ -4678,7 +4855,7 @@ fun AdminFixturePublisherTab(
                                     }
                                 )
 
-                                Button(
+                                FilledTonalButton(
                                     onClick = {
                                         coroutineScope.launch {
                                             isGeneratingFixturesQr = true
@@ -4696,20 +4873,28 @@ fun AdminFixturePublisherTab(
                                         .testTag("admin_share_fixtures_qr_button"),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.secondary)
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    )
                                 ) {
                                     if (isGeneratingFixturesQr) {
-                                        CircularProgressIndicator(modifier = Modifier.size(14.dp), strokeWidth = 2.dp, color = Color.White)
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(14.dp),
+                                            strokeWidth = 2.dp,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                         Spacer(modifier = Modifier.width(4.dp))
                                         Text("...", fontSize = 11.sp, maxLines = 1)
                                     } else {
-                                        Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp), tint = Color.White)
+                                        Icon(Icons.Default.QrCode, contentDescription = null, modifier = Modifier.size(14.dp))
                                         Spacer(modifier = Modifier.width(3.dp))
-                                        Text("QR Code", fontSize = 11.sp, maxLines = 1)
+                                        Text("QR Code", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                     }
                                 }
 
-                                Button(
+                                FilledTonalButton(
                                     onClick = {
                                         wifiFixturesPayload = viewModel.generateGameweekFixturesJsonPayload(localOrder).toString()
                                     },
@@ -4720,11 +4905,15 @@ fun AdminFixturePublisherTab(
                                         .testTag("admin_share_fixtures_wifi_button"),
                                     shape = RoundedCornerShape(10.dp),
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp),
-                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF0284C7))
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    )
                                 ) {
-                                    Icon(Icons.Default.Wifi, contentDescription = "Share Matches via Wi-Fi Direct", modifier = Modifier.size(14.dp), tint = Color.White)
+                                    Icon(Icons.Default.Wifi, contentDescription = "Share Matches via Wi-Fi Direct", modifier = Modifier.size(14.dp))
                                     Spacer(modifier = Modifier.width(3.dp))
-                                    Text("Wi-Fi Direct", fontSize = 11.sp, maxLines = 1)
+                                    Text("Wi-Fi Direct", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                                 }
                             }
                         }
@@ -4904,10 +5093,13 @@ fun AdminFixturePublisherTab(
                         pendingReorderList = null
                         viewModel.rearrangeFixturesDeletingPredictions(toCommit)
                     },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.error,
+                        contentColor = MaterialTheme.colorScheme.onError
+                    ),
                     modifier = Modifier.testTag("admin_rearrange_confirm_delete_button")
                 ) {
-                    Text("Delete Predictions & Edit", fontWeight = FontWeight.Bold, color = Color.White)
+                    Text("Delete Predictions & Edit", fontWeight = FontWeight.Bold)
                 }
             },
             dismissButton = {
@@ -4956,14 +5148,14 @@ fun AdminFixturePublisherTab(
                         viewModel.suggestFixturesFromSchedule(clearExistingPredictions = true)
                     },
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = if (hasPredictions) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                        containerColor = if (hasPredictions) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary,
+                        contentColor = if (hasPredictions) MaterialTheme.colorScheme.onError else MaterialTheme.colorScheme.onPrimary
                     ),
                     modifier = Modifier.testTag("admin_suggest_confirm_button")
                 ) {
                     Text(
                         text = if (hasPredictions) "Delete Predictions & Suggest" else "Replace Fixtures",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
+                        fontWeight = FontWeight.Bold
                     )
                 }
             },
@@ -5738,11 +5930,23 @@ fun AdminMatchResultsTab(
                     val isCanceled = !isPending && saved.isCanceled
                     val isFullTime = !isPending && !isCanceled
 
+                    val isDarkResults = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                    val fullTimeAccent = if (isDarkResults) Color(0xFF34D399) else Color(0xFF15803D)
+                    val canceledAccent = if (isDarkResults) Color(0xFFFBBF24) else Color(0xFFB45309)
+
                     Card(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("admin_result_card_$fixtureId"),
-                        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        border = BorderStroke(
+                            1.dp,
+                            when {
+                                isCanceled -> canceledAccent.copy(alpha = 0.45f)
+                                isFullTime -> fullTimeAccent.copy(alpha = 0.4f)
+                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+                            }
+                        ),
                         shape = RoundedCornerShape(18.dp),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
@@ -5761,8 +5965,8 @@ fun AdminMatchResultsTab(
                             ) {
                                 Surface(
                                     color = when {
-                                        isCanceled -> Color(0xFFF59E0B)
-                                        isFullTime -> Color(0xFF00C853)
+                                        isCanceled -> canceledAccent.copy(alpha = 0.16f)
+                                        isFullTime -> fullTimeAccent.copy(alpha = 0.16f)
                                         else -> MaterialTheme.colorScheme.surfaceVariant
                                     },
                                     shape = RoundedCornerShape(8.dp),
@@ -5789,7 +5993,11 @@ fun AdminMatchResultsTab(
                                         },
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = if (isCanceled || isFullTime) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = when {
+                                            isCanceled -> canceledAccent
+                                            isFullTime -> fullTimeAccent
+                                            else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                        },
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                     )
                                 }
@@ -5797,7 +6005,7 @@ fun AdminMatchResultsTab(
                                 Text(
                                     text = "$dateStr • $timeStr".uppercase(),
                                     fontSize = 10.sp,
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
                             }
@@ -5925,14 +6133,17 @@ fun AdminMatchResultsTab(
                                             .heightIn(min = 48.dp)
                                             .testTag("admin_set_score_button_$fixtureId"),
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                                        colors = ButtonDefaults.buttonColors(
+                                            containerColor = MaterialTheme.colorScheme.primary,
+                                            contentColor = MaterialTheme.colorScheme.onPrimary
+                                        )
                                     ) {
-                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp), tint = Color.White)
+                                        Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Set Full-Time", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = Color.White, maxLines = 1)
+                                        Text("Set Full-Time", fontWeight = FontWeight.Bold, fontSize = 12.sp, maxLines = 1)
                                     }
                                 } else {
-                                    Button(
+                                    FilledTonalButton(
                                         onClick = {
                                             viewModel.upsertMatchResult(
                                                 AdminMatchResultEntity(
@@ -5950,11 +6161,15 @@ fun AdminMatchResultsTab(
                                             .heightIn(min = 48.dp)
                                             .testTag("admin_edit_score_button_$fixtureId"),
                                         shape = RoundedCornerShape(12.dp),
-                                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)),
+                                        colors = ButtonDefaults.filledTonalButtonColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                                            contentColor = MaterialTheme.colorScheme.onSurface
+                                        )
                                     ) {
-                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
                                         Spacer(modifier = Modifier.width(4.dp))
-                                        Text("Set Pending", fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+                                        Text("Set Pending", fontWeight = FontWeight.SemiBold, fontSize = 12.sp, maxLines = 1)
                                     }
                                 }
 
@@ -5977,17 +6192,20 @@ fun AdminMatchResultsTab(
                                         .heightIn(min = 48.dp)
                                         .testTag("admin_match_canceled_button_$fixtureId"),
                                     shape = RoundedCornerShape(12.dp),
-                                    border = BorderStroke(1.dp, Color(0xFFF59E0B)),
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (isCanceled) canceledAccent.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outlineVariant
+                                    ),
                                     colors = ButtonDefaults.outlinedButtonColors(
-                                        containerColor = if (isCanceled) Color(0xFFF59E0B) else Color.Transparent,
-                                        contentColor = if (isCanceled) Color.White else Color(0xFFF59E0B)
+                                        containerColor = if (isCanceled) canceledAccent.copy(alpha = 0.16f) else Color.Transparent,
+                                        contentColor = if (isCanceled) canceledAccent else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 ) {
                                     Icon(Icons.Default.Block, contentDescription = "Match Canceled", modifier = Modifier.size(16.dp))
                                     Spacer(modifier = Modifier.width(4.dp))
                                     Text(
                                         text = if (isCanceled) "Canceled ✓" else "Match Canceled",
-                                        fontWeight = FontWeight.Bold,
+                                        fontWeight = FontWeight.SemiBold,
                                         fontSize = 11.sp,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -6024,11 +6242,14 @@ fun AdminMatchResultsTab(
                     .height(50.dp)
                     .testTag("admin_calculate_standings_button"),
                 shape = RoundedCornerShape(14.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00C853))
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                )
             ) {
-                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(20.dp), tint = Color.White)
+                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(20.dp))
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Done & Calculate Standings", fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
+                Text("Done & Calculate Standings", fontWeight = FontWeight.Bold, fontSize = 14.sp)
             }
         }
     }
@@ -6251,9 +6472,10 @@ fun AdminSelfPredictTab(
             )
         }
         successMsg?.let { msg ->
+            val isDarkPredTab = MaterialTheme.colorScheme.background.luminance() < 0.5f
             Text(
                 text = msg,
-                color = Color(0xFF00C853),
+                color = if (isDarkPredTab) Color(0xFF34D399) else Color(0xFF15803D),
                 fontSize = 12.sp,
                 fontWeight = FontWeight.Bold
             )
@@ -6285,8 +6507,9 @@ fun AdminSelfPredictTab(
                         .fillMaxWidth()
                         .testTag("admin_predict_match_card_$fId"),
                     shape = RoundedCornerShape(18.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    elevation = CardDefaults.cardElevation(defaultElevation = 3.dp)
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                 ) {
                     Column(
                         modifier = Modifier
@@ -6512,13 +6735,21 @@ fun AdminPredictionCard(
         list
     }
 
+    val isDarkCard = MaterialTheme.colorScheme.background.luminance() < 0.5f
+    val paidAccent = if (isDarkCard) Color(0xFF34D399) else Color(0xFF15803D)
+    val unpaidAccent = if (isDarkCard) Color(0xFFFBBF24) else Color(0xFFB45309)
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .testTag("admin_prediction_card_${pred.id}"),
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(18.dp),
+        border = BorderStroke(
+            1.dp,
+            if (pred.isDuplicateUsername) unpaidAccent.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
+        ),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        elevation = CardDefaults.cardElevation(defaultElevation = 4.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
         Column(
             modifier = Modifier
@@ -6537,7 +6768,7 @@ fun AdminPredictionCard(
                     modifier = Modifier.weight(1f)
                 ) {
                     Surface(
-                        color = if (pred.isDuplicateUsername) Color(0xFFF59E0B) else MaterialTheme.colorScheme.primaryContainer,
+                        color = if (pred.isDuplicateUsername) unpaidAccent.copy(alpha = 0.18f) else MaterialTheme.colorScheme.primaryContainer,
                         shape = CircleShape,
                         modifier = Modifier.size(36.dp)
                     ) {
@@ -6546,7 +6777,7 @@ fun AdminPredictionCard(
                                 initials,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 13.sp,
-                                color = if (pred.isDuplicateUsername) Color.White else MaterialTheme.colorScheme.onPrimaryContainer
+                                color = if (pred.isDuplicateUsername) unpaidAccent else MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         }
                     }
@@ -6569,7 +6800,7 @@ fun AdminPredictionCard(
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                     if (pred.isDuplicateUsername) {
                         Surface(
-                            color = Color(0xFFF59E0B),
+                            color = unpaidAccent.copy(alpha = 0.16f),
                             shape = RoundedCornerShape(6.dp)
                         ) {
                             Row(
@@ -6577,25 +6808,25 @@ fun AdminPredictionCard(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                             ) {
-                                Icon(Icons.Default.Warning, contentDescription = "Duplicate Username", modifier = Modifier.size(11.dp), tint = Color.White)
+                                Icon(Icons.Default.Warning, contentDescription = "Duplicate Username", modifier = Modifier.size(11.dp), tint = unpaidAccent)
                                 Text(
                                     text = "DUPLICATE",
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 9.sp,
-                                    color = Color.White
+                                    color = unpaidAccent
                                 )
                             }
                         }
                     }
                     Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
+                        color = MaterialTheme.colorScheme.surfaceVariant,
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
                             text = "Game #${pred.matchweek}",
-                            fontWeight = FontWeight.Bold,
+                            fontWeight = FontWeight.SemiBold,
                             fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                         )
                     }
@@ -6622,8 +6853,6 @@ fun AdminPredictionCard(
             }
 
             if (onTogglePaid != null) {
-                val paidBg = Color(0xFF15803D)
-                val unpaidBorder = Color(0xFFD97706)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -6639,14 +6868,15 @@ fun AdminPredictionCard(
                         text = paymentStatusLabel,
                         fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold,
-                        color = if (pred.isPaid) paidBg else Color(0xFFB45309)
+                        color = if (pred.isPaid) paidAccent else unpaidAccent
                     )
                     if (pred.isPaid) {
-                        Button(
+                        FilledTonalButton(
                             onClick = onTogglePaid,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = paidBg,
-                                contentColor = Color.White
+                            border = BorderStroke(1.dp, paidAccent.copy(alpha = 0.45f)),
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = paidAccent.copy(alpha = 0.16f),
+                                contentColor = paidAccent
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp),
@@ -6665,9 +6895,9 @@ fun AdminPredictionCard(
                     } else {
                         OutlinedButton(
                             onClick = onTogglePaid,
-                            border = BorderStroke(1.2.dp, unpaidBorder),
+                            border = BorderStroke(1.dp, unpaidAccent.copy(alpha = 0.55f)),
                             colors = ButtonDefaults.outlinedButtonColors(
-                                contentColor = Color(0xFFB45309)
+                                contentColor = unpaidAccent
                             ),
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                             shape = RoundedCornerShape(10.dp),
@@ -6772,6 +7002,10 @@ fun AdminPaymentsTab(
             )
         }
 
+        val isDarkPayments = MaterialTheme.colorScheme.background.luminance() < 0.5f
+        val paidAccent = if (isDarkPayments) Color(0xFF34D399) else Color(0xFF15803D)
+        val unpaidAccent = if (isDarkPayments) Color(0xFFFBBF24) else Color(0xFFB45309)
+
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -6784,7 +7018,9 @@ fun AdminPaymentsTab(
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("admin_payments_tab_summary"),
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                 ) {
                     Column(
@@ -6815,11 +7051,12 @@ fun AdminPaymentsTab(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
+                            val allPaidTab = allPredictions.isNotEmpty() && unpaidList.isEmpty()
                             Surface(
-                                color = if (allPredictions.isNotEmpty() && unpaidList.isEmpty()) {
-                                    Color(0xFF15803D)
+                                color = if (allPaidTab) {
+                                    paidAccent.copy(alpha = 0.16f)
                                 } else {
-                                    MaterialTheme.colorScheme.primaryContainer
+                                    MaterialTheme.colorScheme.surfaceVariant
                                 },
                                 shape = RoundedCornerShape(8.dp)
                             ) {
@@ -6827,11 +7064,7 @@ fun AdminPaymentsTab(
                                     text = "${paidList.size}/${allPredictions.size} Paid",
                                     fontSize = 11.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = if (allPredictions.isNotEmpty() && unpaidList.isEmpty()) {
-                                        Color.White
-                                    } else {
-                                        MaterialTheme.colorScheme.onPrimaryContainer
-                                    },
+                                    color = if (allPaidTab) paidAccent else MaterialTheme.colorScheme.onSurfaceVariant,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
                             }
@@ -6856,12 +7089,16 @@ fun AdminPaymentsTab(
                                     .testTag("admin_payments_tab_fee_input"),
                                 shape = RoundedCornerShape(10.dp)
                             )
-                            Button(
+                            FilledTonalButton(
                                 onClick = { onSaveEntryFee(entryFeeDraft) },
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
                                     .testTag("admin_payments_tab_save_fee"),
-                                shape = RoundedCornerShape(10.dp)
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
                             ) {
                                 Text("Save Fee", fontWeight = FontWeight.Bold, fontSize = 12.sp)
                             }
@@ -6872,7 +7109,7 @@ fun AdminPaymentsTab(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Surface(
-                                color = Color(0xFF15803D).copy(alpha = 0.12f),
+                                color = paidAccent.copy(alpha = 0.12f),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -6881,7 +7118,7 @@ fun AdminPaymentsTab(
                                         text = "Paid (${paidList.size})",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFF15803D)
+                                        color = paidAccent
                                     )
                                     Text(
                                         text = if (feePerPlayer > 0) "$collectedAmount Nfk" else "${paidList.size} players",
@@ -6892,7 +7129,7 @@ fun AdminPaymentsTab(
                                 }
                             }
                             Surface(
-                                color = Color(0xFFD97706).copy(alpha = 0.12f),
+                                color = unpaidAccent.copy(alpha = 0.12f),
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
@@ -6901,7 +7138,7 @@ fun AdminPaymentsTab(
                                         text = "Unpaid (${unpaidList.size})",
                                         fontSize = 11.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = Color(0xFFB45309)
+                                        color = unpaidAccent
                                     )
                                     Text(
                                         text = if (feePerPlayer > 0) "$pendingAmount Nfk" else "${unpaidList.size} players",
@@ -6941,8 +7178,6 @@ fun AdminPaymentsTab(
             } else {
                 items(displayedPredictions, key = { it.id }) { pred ->
                     val initials = remember(pred.username) { UsernameUtils.initials(pred.username) }
-                    val paidBg = Color(0xFF15803D)
-                    val unpaidBorder = Color(0xFFD97706)
                     val paidTimeStr = remember(pred.paidAtTimestamp) {
                         if (pred.paidAtTimestamp > 0L) dateFmt.format(Date(pred.paidAtTimestamp)) else null
                     }
@@ -6951,6 +7186,8 @@ fun AdminPaymentsTab(
                             .fillMaxWidth()
                             .testTag("admin_payment_row_${pred.id}"),
                         shape = RoundedCornerShape(16.dp),
+                        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)),
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
                     ) {
                         Row(
@@ -6966,7 +7203,7 @@ fun AdminPaymentsTab(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Surface(
-                                    color = if (pred.isPaid) paidBg.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
+                                    color = if (pred.isPaid) paidAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant,
                                     shape = CircleShape,
                                     modifier = Modifier.size(38.dp)
                                 ) {
@@ -6975,7 +7212,7 @@ fun AdminPaymentsTab(
                                             text = initials,
                                             fontWeight = FontWeight.Bold,
                                             fontSize = 13.sp,
-                                            color = if (pred.isPaid) paidBg else MaterialTheme.colorScheme.onSurfaceVariant
+                                            color = if (pred.isPaid) paidAccent else MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                 }
@@ -6997,17 +7234,18 @@ fun AdminPaymentsTab(
                                     Text(
                                         text = subLine,
                                         fontSize = 11.sp,
-                                        color = if (pred.isPaid) paidBg else Color(0xFFB45309),
+                                        color = if (pred.isPaid) paidAccent else unpaidAccent,
                                         fontWeight = FontWeight.Medium
                                     )
                                 }
                             }
                             if (pred.isPaid) {
-                                Button(
+                                FilledTonalButton(
                                     onClick = { onTogglePaid(pred) },
-                                    colors = ButtonDefaults.buttonColors(
-                                        containerColor = paidBg,
-                                        contentColor = Color.White
+                                    border = BorderStroke(1.dp, paidAccent.copy(alpha = 0.45f)),
+                                    colors = ButtonDefaults.filledTonalButtonColors(
+                                        containerColor = paidAccent.copy(alpha = 0.16f),
+                                        contentColor = paidAccent
                                     ),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     shape = RoundedCornerShape(10.dp),
@@ -7022,8 +7260,8 @@ fun AdminPaymentsTab(
                             } else {
                                 OutlinedButton(
                                     onClick = { onTogglePaid(pred) },
-                                    border = BorderStroke(1.2.dp, unpaidBorder),
-                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = Color(0xFFB45309)),
+                                    border = BorderStroke(1.dp, unpaidAccent.copy(alpha = 0.55f)),
+                                    colors = ButtonDefaults.outlinedButtonColors(contentColor = unpaidAccent),
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
                                     shape = RoundedCornerShape(10.dp),
                                     modifier = Modifier
