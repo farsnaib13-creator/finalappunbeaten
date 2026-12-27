@@ -1015,17 +1015,20 @@ fun PredictionTransferModal(
     var selectedTab by remember(initialTab, allowSmsTab) {
         mutableStateOf(if (!allowSmsTab && initialTab == 4) 0 else initialTab)
     }
-    var currentFrameIndex by remember(animatedBitmaps) { mutableStateOf(0) }
+    var currentFrameIndex by remember(username) { mutableStateOf(0) }
     var isPlaying by remember { mutableStateOf(true) }
     var speedSteps by remember { mutableStateOf(4) } // 2..8 -> 0.50x..2.00x in 0.25x steps (4 = 1.0x)
     val qrSpeed = speedSteps * 0.25f
     val qrFrameDelayMs = (750.0 / qrSpeed).toLong().coerceIn(300L, 2000L)
 
-    LaunchedEffect(isPlaying, animatedBitmaps, selectedTab, qrFrameDelayMs) {
+    LaunchedEffect(isPlaying, animatedBitmaps.size > 1, selectedTab, qrFrameDelayMs) {
         if (selectedTab == 0 && isPlaying && animatedBitmaps.size > 1) {
             while (true) {
                 delay(qrFrameDelayMs)
-                currentFrameIndex = (currentFrameIndex + 1) % animatedBitmaps.size
+                val count = animatedBitmaps.size
+                if (count > 1) {
+                    currentFrameIndex = (currentFrameIndex + 1) % count
+                }
             }
         }
     }
@@ -1250,7 +1253,15 @@ fun PredictionTransferModal(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                Box(modifier = Modifier.size(8.dp).background(Color(0xFF00C853), RoundedCornerShape(50)))
+                                if (isLoadingQr) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 2.dp,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                } else {
+                                    Box(modifier = Modifier.size(8.dp).background(Color(0xFF00C853), RoundedCornerShape(50)))
+                                }
                                 Text(
                                     text = AppStrings.format("frame_of_total", (currentFrameIndex % maxOf(1, animatedBitmaps.size)) + 1, animatedBitmaps.size),
                                     style = MaterialTheme.typography.labelMedium,
@@ -1268,7 +1279,7 @@ fun PredictionTransferModal(
                     ) {
                         Box(
                             contentAlignment = Alignment.Center,
-                            modifier = Modifier.fillMaxSize().padding(10.dp)
+                            modifier = Modifier.fillMaxSize().padding(6.dp)
                         ) {
                             val displayBmp = when (selectedTab) {
                                 0 -> if (animatedBitmaps.isNotEmpty()) animatedBitmaps[currentFrameIndex % animatedBitmaps.size] else singleBitmap
@@ -1276,6 +1287,16 @@ fun PredictionTransferModal(
                             }
 
                             when {
+                                displayBmp != null -> {
+                                    Image(
+                                        bitmap = displayBmp.asImageBitmap(),
+                                        contentDescription = "QR Code",
+                                        filterQuality = FilterQuality.None,
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .testTag("mypicks_qr_image")
+                                    )
+                                }
                                 isLoadingQr -> {
                                     Column(
                                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1284,14 +1305,6 @@ fun PredictionTransferModal(
                                         CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
                                         Text(AppStrings.get("generating_qr"), color = Color(0xFF0F172A), fontSize = 12.sp)
                                     }
-                                }
-                                displayBmp != null -> {
-                                    Image(
-                                        bitmap = displayBmp.asImageBitmap(),
-                                        contentDescription = "QR Code",
-                                        filterQuality = FilterQuality.None,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
                                 }
                                 else -> {
                                     Text(

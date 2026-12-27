@@ -22,6 +22,8 @@ import com.example.footballpredict.util.QrBitmapHelper
 import com.example.footballpredict.util.UsernameUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
@@ -151,6 +153,8 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
 
     private val _allPicksPayloadJson = MutableStateFlow<String?>(null)
     val allPicksPayloadJson: StateFlow<String?> = _allPicksPayloadJson.asStateFlow()
+
+    private var qrGenerationJob: Job? = null
 
     private val scanMutex = Mutex()
     private val accumulatedPicksFrames = mutableMapOf<String, MutableMap<Int, List<ParticipantPredictionEntity>>>()
@@ -331,7 +335,97 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    private data class PackedUserSlice(
+        val username: String,
+        val deviceId: String,
+        val scores: List<JSONObject>
+    )
+
+    private fun packSingleUserScoreChunks(
+        qrObjs: List<JSONObject>,
+        maxScoresChars: Int = 250
+    ): List<List<JSONObject>> {
+        if (qrObjs.isEmpty()) return listOf(emptyList())
+        val result = mutableListOf<List<JSONObject>>()
+        var current = mutableListOf<JSONObject>()
+        var currentLen = 2 // "[]"
+        for (item in qrObjs) {
+            val itemLen = item.toString().length + 1
+            if (current.isNotEmpty() && currentLen + itemLen > maxScoresChars) {
+                result.add(current)
+                current = mutableListOf()
+                currentLen = 2
+            }
+            current.add(item)
+            currentLen += itemLen
+        }
+        if (current.isNotEmpty()) result.add(current)
+        return result
+    }
+
+    private fun packAllPicksQrFrames(
+        picksToShare: List<ParticipantPredictionEntity>,
+        firstFrameBudget: Int = 225,
+        otherFrameBudget: Int = 255
+    ): List<List<PackedUserSlice>> {
+        val frames = mutableListOf<List<PackedUserSlice>>()
+        var currentFrame = mutableListOf<PackedUserSlice>()
+        var currentFrameLen = 2 // "[]"
+
+        fun frameBudget(): Int = if (frames.isEmpty()) firstFrameBudget else otherFrameBudget
+
+        fun flushFrame() {
+            if (currentFrame.isNotEmpty()) {
+                frames.add(currentFrame)
+                currentFrame = mutableListOf()
+                currentFrameLen = 2
+            }
+        }
+
+        for (p in picksToShare) {
+            val qrObjs = ultraCompactQrScoreObjects(p.predictionsJson)
+            val userHeaderLen = 46 + p.username.length + p.deviceId.length
+            if (qrObjs.isEmpty()) {
+                if (currentFrame.isNotEmpty() && currentFrameLen + userHeaderLen + 1 > frameBudget()) {
+                    flushFrame()
+                }
+                currentFrame.add(PackedUserSlice(p.username, p.deviceId, emptyList()))
+                currentFrameLen += userHeaderLen + 1
+                continue
+            }
+
+            var idx = 0
+            while (idx < qrObjs.size) {
+                val firstScoreLen = qrObjs[idx].toString().length
+                if (currentFrame.isNotEmpty() && currentFrameLen + userHeaderLen + firstScoreLen + 2 > frameBudget()) {
+                    flushFrame()
+                }
+                val budget = frameBudget()
+                val sliceScores = mutableListOf<JSONObject>()
+                var addedLen = userHeaderLen + (if (currentFrame.isEmpty()) 0 else 1)
+                while (idx < qrObjs.size) {
+                    val s = qrObjs[idx]
+                    val sLen = s.toString().length + (if (sliceScores.isEmpty()) 0 else 1)
+                    if (sliceScores.isNotEmpty() && currentFrameLen + addedLen + sLen > budget) {
+                        break
+                    }
+                    sliceScores.add(s)
+                    addedLen += sLen
+                    idx++
+                }
+                currentFrame.add(PackedUserSlice(p.username, p.deviceId, sliceScores))
+                currentFrameLen += addedLen
+                if (idx < qrObjs.size) {
+                    flushFrame()
+                }
+            }
+        }
+        flushFrame()
+        return frames
+    }
+
     fun generateSinglePickQrData(pick: ParticipantPredictionEntity) {
+        qrGenerationJob?.cancel()
         if (AppSettings.isAdminLocked.value) {
             _isSharingAllUsers.value = false
             _sharingSingleUsername.value = null
@@ -349,14 +443,14 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         _singleQrBitmap.value = null
         _allPicksPayloadJson.value = null
 
-        viewModelScope.launch {
+        qrGenerationJob = viewModelScope.launch {
             try {
                 val mw = pick.matchweek
-                val prepared = withContext(Dispatchers.Default) {
+                val (payloadJson, qrObjs) = withContext(Dispatchers.Default) {
                     val compactObjs = compactScoreObjects(pick.predictionsJson)
-                    val qrObjs = ultraCompactQrScoreObjects(pick.predictionsJson)
+                    val qrList = ultraCompactQrScoreObjects(pick.predictionsJson)
                     val predsArr = JSONArray().apply { compactObjs.forEach { put(it) } }
-                    val payloadJson = PayloadSigner.signUserPayload(JSONObject().apply {
+                    val payload = PayloadSigner.signUserPayload(JSONObject().apply {
                         put("type", "FP_PARTICIPANT_PREDICTION_EXPORT")
                         put("username", pick.username)
                         put("deviceId", pick.deviceId)
@@ -364,8 +458,13 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                         put("predictions", predsArr)
                         put("exportedAt", System.currentTimeMillis())
                     }).toString()
+                    payload to qrList
+                }
 
-                    // Single QR only when genuinely crisp & low-density; otherwise Animated QR is used
+                // Publish payload immediately so Wi-Fi Hotspot & File sharing start without waiting on QR rendering
+                _allPicksPayloadJson.value = payloadJson
+
+                val singleBmp = withContext(Dispatchers.Default) {
                     val singleQrPayload = PayloadSigner.signUserPayload(JSONObject().apply {
                         put("t", "FP_SUB")
                         put("d", pick.deviceId)
@@ -373,15 +472,19 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                         put("mw", mw)
                         put("p", JSONArray().apply { qrObjs.forEach { put(it) } })
                     }).toString()
-                    val singleBmp = if (singleQrPayload.length <= 450) {
-                        QrBitmapHelper.createQrBitmap(singleQrPayload, 768)
+                    if (singleQrPayload.length <= 450) {
+                        QrBitmapHelper.createQrBitmap(singleQrPayload, 512)
                     } else null
+                }
+                _singleQrBitmap.value = singleBmp
 
-                    val ts = System.currentTimeMillis()
-                    val subBatchId = "s_${pick.deviceId.take(4)}_${ts % 100000}"
-                    val chunks = if (qrObjs.isEmpty()) listOf(emptyList()) else qrObjs.chunked(1)
-                    val frames = mutableListOf<Bitmap>()
+                val ts = System.currentTimeMillis()
+                val subBatchId = "s_${pick.deviceId.take(4)}_${ts % 100000}"
+                val chunks = packSingleUserScoreChunks(qrObjs, maxScoresChars = 250)
+                val frames = mutableListOf<Bitmap>()
+                withContext(Dispatchers.Default) {
                     for ((idx, chunk) in chunks.withIndex()) {
+                        ensureActive()
                         val chunkArr = JSONArray().apply { chunk.forEach { put(it) } }
                         val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
                             put("t", "FP_SUB")
@@ -393,22 +496,21 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             put("total", chunks.size)
                             put("p", chunkArr)
                         }).toString()
-                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
+                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
                         if (bmp == null) {
                             frames.clear()
                             break
                         }
                         frames.add(bmp)
+                        if (idx == 0 || (idx + 1) % 4 == 0) {
+                            _animatedQrBitmaps.value = frames.toList()
+                        }
                     }
-                    Triple(payloadJson, singleBmp, frames)
                 }
-
-                _allPicksPayloadJson.value = prepared.first
-                _singleQrBitmap.value = prepared.second
-                _animatedQrBitmaps.value = if (prepared.third.isNotEmpty()) {
-                    prepared.third
+                _animatedQrBitmaps.value = if (frames.isNotEmpty()) {
+                    frames.toList()
                 } else {
-                    listOfNotNull(prepared.second)
+                    listOfNotNull(singleBmp)
                 }
             } finally {
                 _isGeneratingQr.value = false
@@ -417,6 +519,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun generateAllPicksQrData(shareAllUsers: Boolean = AppSettings.isAdminLocked.value) {
+        qrGenerationJob?.cancel()
         val lockAll = shareAllUsers && AppSettings.isAdminLocked.value
         _isSharingAllUsers.value = lockAll
         _sharingSingleUsername.value = null
@@ -425,56 +528,65 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         _singleQrBitmap.value = null
         _allPicksPayloadJson.value = null
 
-        viewModelScope.launch {
+        qrGenerationJob = viewModelScope.launch {
             try {
                 val mw = activeMatchweek.value
-                val prepared = withContext(Dispatchers.Default) {
-                    val allPicks = withContext(Dispatchers.IO) { dao.getParticipantPredictions(mw).first() }
-                    val picksToShare = if (lockAll) {
-                        allPicks
-                    } else {
-                        val devicePicks = allPicks.filter { it.deviceId == localDeviceId }
-                        if (devicePicks.isNotEmpty()) devicePicks else allPicks
-                    }
-                    val payloadJson = buildAllPicksJsonString(picksToShare, lockAllUsers = lockAll)
-                    if (picksToShare.isEmpty()) {
-                        return@withContext Triple(payloadJson, null as Bitmap?, emptyList<Bitmap>())
-                    }
+                val allPicks = withContext(Dispatchers.IO) { dao.getParticipantPredictions(mw).first() }
+                val picksToShare = if (lockAll) {
+                    allPicks
+                } else {
+                    val devicePicks = allPicks.filter { it.deviceId == localDeviceId }
+                    if (devicePicks.isNotEmpty()) devicePicks else allPicks
+                }
+                val payloadJson = withContext(Dispatchers.Default) {
+                    buildAllPicksJsonString(picksToShare, lockAllUsers = lockAll)
+                }
 
-                    val exportedAt = System.currentTimeMillis()
-                    val lockedAtTs = AppSettings.adminLockedAt.value ?: exportedAt
-                    val rawBatch = AppSettings.currentBatchId.value ?: "${localDeviceId.take(4)}_${exportedAt % 100000}"
-                    val batchTag = rawBatch.take(14)
+                // Publish payload immediately so Wi-Fi Hotspot opens & renders its QR right away
+                _allPicksPayloadJson.value = payloadJson
 
-                    // Strictly 1 ultra-compact match pick per QR frame for large, crisp, instant-scan squares
-                    data class PickSlice(val pick: ParticipantPredictionEntity, val scores: List<JSONObject>)
-                    val slices = mutableListOf<PickSlice>()
-                    picksToShare.forEach { p ->
-                        val qrObjs = ultraCompactQrScoreObjects(p.predictionsJson)
-                        if (qrObjs.isEmpty()) {
-                            slices.add(PickSlice(p, emptyList()))
-                        } else {
-                            qrObjs.forEach { singleScore ->
-                                slices.add(PickSlice(p, listOf(singleScore)))
-                            }
-                        }
-                    }
+                if (picksToShare.isEmpty()) {
+                    _animatedQrBitmaps.value = emptyList()
+                    _singleQrBitmap.value = null
+                    return@launch
+                }
 
-                    // Honest Single QR: encode FULL payload ONLY if it fits cleanly at crisp low density
-                    val singleBmp = if (payloadJson.length <= 450) {
-                        QrBitmapHelper.createQrBitmap(payloadJson, 768)
+                val exportedAt = System.currentTimeMillis()
+                val lockedAtTs = AppSettings.adminLockedAt.value ?: exportedAt
+                val rawBatch = AppSettings.currentBatchId.value ?: "${localDeviceId.take(4)}_${exportedAt % 100000}"
+                val batchTag = rawBatch.take(14)
+                val prizePools = AppSettings.getPrizePoolForMatchweek(mw)
+                val hasPositivePrize = prizePools.hasAnyPositivePrize()
+
+                // Honest Single QR: encode FULL payload ONLY if it fits cleanly at crisp low density
+                val singleBmp = withContext(Dispatchers.Default) {
+                    if (payloadJson.length <= 450) {
+                        QrBitmapHelper.createQrBitmap(payloadJson, 512)
                     } else null
+                }
+                _singleQrBitmap.value = singleBmp
 
-                    val prizePools = AppSettings.getPrizePoolForMatchweek(mw)
-                    val frames = mutableListOf<Bitmap>()
-                    for ((idx, slice) in slices.withIndex()) {
-                        val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                val packedFrames = withContext(Dispatchers.Default) {
+                    packAllPicksQrFrames(
+                        picksToShare = picksToShare,
+                        firstFrameBudget = if (hasPositivePrize) 235 else 265,
+                        otherFrameBudget = 265
+                    )
+                }
+
+                val frames = mutableListOf<Bitmap>()
+                withContext(Dispatchers.Default) {
+                    for ((idx, frameEntries) in packedFrames.withIndex()) {
+                        ensureActive()
                         val entryArr = JSONArray().apply {
-                            put(JSONObject().apply {
-                                put("username", slice.pick.username)
-                                put("deviceId", slice.pick.deviceId)
-                                put("predictions", scoresArr)
-                            })
+                            frameEntries.forEach { slice ->
+                                val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                                put(JSONObject().apply {
+                                    put("username", slice.username)
+                                    put("deviceId", slice.deviceId)
+                                    put("predictions", scoresArr)
+                                })
+                            }
                         }
                         val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
                             put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
@@ -484,37 +596,35 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                             if (lockAll) {
                                 put("lockedAt", lockedAtTs)
                             }
-                            if (prizePools.hasAnyPositivePrize()) {
+                            if (idx == 0 && hasPositivePrize) {
                                 put("ppPct", prizePools.toCompactPercentageArray())
                             }
                             put("mw", mw)
                             put("batchId", batchTag)
                             put("f", idx + 1)
-                            put("total", slices.size)
+                            put("total", packedFrames.size)
                             put("allPredictions", entryArr)
                         }).toString()
-                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
+                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
                         if (bmp == null) {
                             frames.clear()
                             break
                         }
                         frames.add(bmp)
+                        if (idx == 0 || (idx + 1) % 4 == 0) {
+                            _animatedQrBitmaps.value = frames.toList()
+                        }
                     }
-                    Triple(payloadJson, singleBmp, frames)
                 }
 
-                _allPicksPayloadJson.value = prepared.first
-                val singleBmp = prepared.second
-                val frameBitmaps = prepared.third
-                if (frameBitmaps.isEmpty() && singleBmp == null) {
+                if (frames.isEmpty() && singleBmp == null) {
                     _animatedQrBitmaps.value = emptyList()
                     _singleQrBitmap.value = null
                     _scanMessage.value = "Could not encode QR for these picks. Share via File (.fnc) or Wi-Fi Direct instead."
                     return@launch
                 }
 
-                _singleQrBitmap.value = singleBmp
-                _animatedQrBitmaps.value = if (frameBitmaps.isNotEmpty()) frameBitmaps else listOfNotNull(singleBmp)
+                _animatedQrBitmaps.value = if (frames.isNotEmpty()) frames.toList() else listOfNotNull(singleBmp)
             } finally {
                 _isGeneratingQr.value = false
             }

@@ -1454,9 +1454,37 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val lockedAt = AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis()
                 val batchId = AdminSettings.currentBatchId.value.take(14)
 
-                // Strictly 1 ultra-compact match pick per QR frame (id, hs, as) so every QR frame has large, crystal-clear squares
-                data class PickSlice(val pred: AdminPredictionEntity, val scores: List<JSONObject>)
-                val slices = mutableListOf<PickSlice>()
+                // Pack multiple compact picks & users per crisp low-density QR frame (~465 chars max signed)
+                data class PackedAdminSlice(
+                    val username: String,
+                    val deviceId: String,
+                    val scores: List<JSONObject>
+                )
+                val pools = PrizePools.fromStrings(
+                    firstPrize.value,
+                    secondPrize.value,
+                    thirdPrize.value,
+                    fourthPrize.value,
+                    fifthPrize.value,
+                    prizeMode.value
+                )
+                val hasPositivePrize = pools.hasAnyPositivePrize()
+                val firstFrameBudget = if (hasPositivePrize) 235 else 265
+                val otherFrameBudget = 265
+
+                val packedFrames = mutableListOf<List<PackedAdminSlice>>()
+                var currentFrame = mutableListOf<PackedAdminSlice>()
+                var currentFrameLen = 2
+
+                fun frameBudget(): Int = if (packedFrames.isEmpty()) firstFrameBudget else otherFrameBudget
+                fun flushFrame() {
+                    if (currentFrame.isNotEmpty()) {
+                        packedFrames.add(currentFrame)
+                        currentFrame = mutableListOf()
+                        currentFrameLen = 2
+                    }
+                }
+
                 preds.forEach { p ->
                     val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
                     val compactObjs = (0 until arr.length()).mapNotNull { i ->
@@ -1474,32 +1502,54 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                             put("as", obj.optInt("awayScore", obj.optInt("as", 0)))
                         }
                     }
+                    val userHeaderLen = 46 + p.username.length + p.deviceId.length
                     if (compactObjs.isEmpty()) {
-                        slices.add(PickSlice(p, emptyList()))
+                        if (currentFrame.isNotEmpty() && currentFrameLen + userHeaderLen + 1 > frameBudget()) {
+                            flushFrame()
+                        }
+                        currentFrame.add(PackedAdminSlice(p.username, p.deviceId, emptyList()))
+                        currentFrameLen += userHeaderLen + 1
                     } else {
-                        compactObjs.forEach { singleScore ->
-                            slices.add(PickSlice(p, listOf(singleScore)))
+                        var idx = 0
+                        while (idx < compactObjs.size) {
+                            val firstScoreLen = compactObjs[idx].toString().length
+                            if (currentFrame.isNotEmpty() && currentFrameLen + userHeaderLen + firstScoreLen + 2 > frameBudget()) {
+                                flushFrame()
+                            }
+                            val budget = frameBudget()
+                            val sliceScores = mutableListOf<JSONObject>()
+                            var addedLen = userHeaderLen + (if (currentFrame.isEmpty()) 0 else 1)
+                            while (idx < compactObjs.size) {
+                                val s = compactObjs[idx]
+                                val sLen = s.toString().length + (if (sliceScores.isEmpty()) 0 else 1)
+                                if (sliceScores.isNotEmpty() && currentFrameLen + addedLen + sLen > budget) {
+                                    break
+                                }
+                                sliceScores.add(s)
+                                addedLen += sLen
+                                idx++
+                            }
+                            currentFrame.add(PackedAdminSlice(p.username, p.deviceId, sliceScores))
+                            currentFrameLen += addedLen
+                            if (idx < compactObjs.size) {
+                                flushFrame()
+                            }
                         }
                     }
                 }
+                flushFrame()
 
-                val pools = PrizePools.fromStrings(
-                    firstPrize.value,
-                    secondPrize.value,
-                    thirdPrize.value,
-                    fourthPrize.value,
-                    fifthPrize.value,
-                    prizeMode.value
-                )
                 val bitmaps = mutableListOf<Bitmap>()
-                slices.forEachIndexed { idx, slice ->
-                    val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                packedFrames.forEachIndexed { idx, frameEntries ->
                     val entryArr = JSONArray().apply {
-                        put(JSONObject().apply {
-                            put("username", slice.pred.username)
-                            put("deviceId", slice.pred.deviceId)
-                            put("predictions", scoresArr)
-                        })
+                        frameEntries.forEach { slice ->
+                            val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
+                            put(JSONObject().apply {
+                                put("username", slice.username)
+                                put("deviceId", slice.deviceId)
+                                put("predictions", scoresArr)
+                            })
+                        }
                     }
                     val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
                         put("type", "FP_ALL_PICKS_EXPORT")
@@ -1509,13 +1559,13 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("batchId", batchId)
                         put("mw", mw)
                         put("f", idx + 1)
-                        put("total", slices.size)
-                        if (pools.hasAnyPositivePrize()) {
+                        put("total", packedFrames.size)
+                        if (idx == 0 && hasPositivePrize) {
                             put("ppPct", pools.toCompactPercentageArray())
                         }
                         put("allPredictions", entryArr)
                     }).toString()
-                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
+                    val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
                     if (bmp == null) {
                         _statusMessage.value = "QR frame ${idx + 1} failed to encode. Please share via .FNC File or Wi-Fi Direct."
                         return@withContext emptyList()

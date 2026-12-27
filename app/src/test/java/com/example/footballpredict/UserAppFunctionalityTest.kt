@@ -1404,7 +1404,10 @@ class UserAppFunctionalityTest {
         myPicksVm.generateAllPicksQrData(shareAllUsers = true)
         waitUntil(timeoutMs = 8000) { !myPicksVm.isGeneratingQr.value && myPicksVm.animatedQrBitmaps.value.isNotEmpty() }
         assertNull(myPicksVm.singleQrBitmap.value)
-        assertEquals(36, myPicksVm.animatedQrBitmaps.value.size) // 6 users * 6 matches (strictly 1 ultra-compact pick per frame)
+        assertTrue(
+            "Expected 6 users x 6 matches to pack into <= 10 compact crisp frames (was 36), got ${myPicksVm.animatedQrBitmaps.value.size}",
+            myPicksVm.animatedQrBitmaps.value.size in 2..10
+        )
         assertTrue(myPicksVm.animatedQrBitmaps.value.all { it.width == it.height && it.width >= 512 })
 
         // Export .fnc file in lockAll mode -> must NOT silently lock device before explicit confirmation!
@@ -3783,6 +3786,112 @@ class UserAppFunctionalityTest {
         // calculate1224Ranks also ties strictly on total points
         val uiRanked = com.example.footballpredict.ui.standings.calculate1224Ranks(ranked.map { it.second })
         assertEquals(listOf(1, 2, 2, 2, 5), uiRanked.map { it.first })
+    }
+
+    @Test
+    fun allPicksSharing_publishesPayloadImmediatelyForHotspot_andPacksCompactCrispAnimatedQr(): Unit = runBlocking {
+        val myPicksVm = MyPicksViewModel(app)
+        val predictionsVm = PredictionsViewModel(app)
+
+        // Load 10 fixtures for Game #55
+        val fixturesArr = JSONArray().apply {
+            for (i in 1..10) {
+                put(JSONObject().apply {
+                    put("id", 5500 + i)
+                    put("league", "Premier League")
+                    put("homeTeamName", "Home$i")
+                    put("awayTeamName", "Away$i")
+                    put("matchDate", "12 Dec 2026")
+                    put("matchTime", "15:00")
+                })
+            }
+        }
+        val fixturesPayload = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_FIXTURES_SYNC")
+            put("matchweek", 55)
+            put("batchId", "mw_55_compact")
+            put("fixtures", fixturesArr)
+        }).toString()
+        predictionsVm.updateFixturesFromQr(fixturesPayload)
+        waitUntil { runBlocking(Dispatchers.IO) { db.footballDao().getFixturesForMatchweek(55).first().size == 10 } }
+
+        // Insert 10 players x 10 matches = 100 picks and lock as Admin All Picks
+        val samplePicks = (1..10).map { u ->
+            val predsArr = JSONArray().apply {
+                for (i in 1..10) {
+                    put(JSONObject().apply {
+                        put("fixtureId", 5500 + i)
+                        put("home", "Home$i")
+                        put("away", "Away$i")
+                        put("homeScore", (u + i) % 4)
+                        put("awayScore", i % 3)
+                    })
+                }
+            }
+            ParticipantPredictionEntity(
+                matchweek = 55,
+                username = "User$u",
+                deviceId = "dev_$u",
+                predictionsJson = predsArr.toString(),
+                isSharedToAdmin = true
+            )
+        }
+        db.footballDao().insertParticipantPredictions(samplePicks)
+        AppSettings.setActiveMatchweek(55, "mw_55_compact")
+        AppSettings.setAdminLocked(true, System.currentTimeMillis(), "mw_55_compact")
+
+        // Generate All Picks QR & Hotspot payload
+        myPicksVm.generateAllPicksQrData(shareAllUsers = true)
+        // Payload for Hotspot / File sharing must become available fast
+        waitUntil(timeoutMs = 5000) { !myPicksVm.allPicksPayloadJson.value.isNullOrBlank() }
+        assertTrue(myPicksVm.allPicksPayloadJson.value!!.contains("FP_ALL_PICKS_EXPORT"))
+
+        // Animated QR frames must finish fast and pack 100 picks into far fewer crisp frames (<= 16 instead of 100!)
+        waitUntil(timeoutMs = 8000) { !myPicksVm.isGeneratingQr.value && myPicksVm.animatedQrBitmaps.value.isNotEmpty() }
+        val frames = myPicksVm.animatedQrBitmaps.value
+        assertTrue("Expected <= 16 compact QR frames for 10 users x 10 matches, got ${frames.size}", frames.size in 4..16)
+        assertTrue(frames.all { it.width == it.height && it.width >= 512 })
+
+        // Decode every generated QR bitmap with ZXing and verify crisp length & 100% lossless round-trip import
+        val reader = com.google.zxing.qrcode.QRCodeReader()
+        val decodedPayloads = frames.map { bmp ->
+            val w = bmp.width
+            val h = bmp.height
+            val pixels = IntArray(w * h)
+            bmp.getPixels(pixels, 0, w, 0, 0, w, h)
+            val source = com.google.zxing.RGBLuminanceSource(w, h, pixels)
+            val binary = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
+            val text = reader.decode(binary, mapOf(com.google.zxing.DecodeHintType.PURE_BARCODE to true)).text
+            assertTrue("Expected crisp low-density QR payload <= 520 chars, got ${text.length}", text.length <= 520)
+            text
+        }
+
+        // Wipe predictions and re-import strictly from the decoded animated QR frames
+        AppSettings.resetForTesting()
+        AppSettings.setActiveMatchweek(55, "mw_55_compact")
+        db.footballDao().deleteParticipantPredictionsForMatchweek(55)
+        myPicksVm.resetScanCompletion()
+        decodedPayloads.forEach { rawFrame ->
+            myPicksVm.processAdminSyncQr(rawFrame)
+        }
+        waitUntil(timeoutMs = 5000) {
+            AppSettings.isAdminLocked.value &&
+                runBlocking(Dispatchers.IO) { db.footballDao().getParticipantPredictions(55).first().size == 10 }
+        }
+        val restored = db.footballDao().getParticipantPredictions(55).first()
+        assertEquals(10, restored.size)
+        assertTrue(restored.all { JSONArray(it.predictionsJson).length() == 10 })
+
+        // Also verify Single Pick QR packs 10 matches into 1-2 crisp frames (instead of 10!)
+        AppSettings.resetForTesting()
+        AppSettings.setActiveMatchweek(55, "mw_55_compact")
+        myPicksVm.generateSinglePickQrData(samplePicks.first())
+        waitUntil(timeoutMs = 5000) { !myPicksVm.isGeneratingQr.value && myPicksVm.animatedQrBitmaps.value.isNotEmpty() }
+        assertTrue(
+            "Expected 10-match single pick to pack into 1-2 crisp frames, got ${myPicksVm.animatedQrBitmaps.value.size}",
+            myPicksVm.animatedQrBitmaps.value.size in 1..2
+        )
+        assertNotNull(myPicksVm.allPicksPayloadJson.value)
     }
 }
 

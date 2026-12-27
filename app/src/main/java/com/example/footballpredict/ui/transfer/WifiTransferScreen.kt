@@ -173,7 +173,7 @@ fun WifiDirectSendPanel(
         val raw = hotspotState.qrJson
         hotspotQrBitmap = if (!raw.isNullOrBlank()) {
             withContext(Dispatchers.Default) {
-                QrBitmapHelper.createQrBitmap(raw, 640)
+                QrBitmapHelper.createQrBitmap(raw, 512)
             }
         } else {
             null
@@ -314,14 +314,14 @@ fun WifiDirectSendPanel(
             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             shadowElevation = 2.dp,
             modifier = Modifier
-                .size(224.dp)
+                .size(236.dp)
                 .testTag("wifi_hotspot_qr_container")
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(12.dp)
+                    .padding(8.dp)
             ) {
                 when {
                     hotspotState.isStarting || hotspotQrBitmap == null -> {

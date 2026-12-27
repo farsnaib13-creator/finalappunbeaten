@@ -1303,7 +1303,8 @@ class AdminFunctionalityTest {
         waitUntil { p2.isCompleted }
 
         val qrFrames = viewModel.generateAllPredictionsAnimatedQrBitmaps()
-        assertTrue("Expected crisp animated QR frames for Game #3 All Picks", qrFrames.size >= 4)
+        assertTrue("Expected compact crisp animated QR frames for Game #3 All Picks, got ${qrFrames.size}", qrFrames.size in 1..6)
+        assertTrue(qrFrames.all { it.width == it.height && it.width >= 512 })
         assertTrue(viewModel.isMatchweekLocked.value)
     }
 

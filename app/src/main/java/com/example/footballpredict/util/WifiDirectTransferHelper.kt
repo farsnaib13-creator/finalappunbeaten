@@ -282,11 +282,11 @@ object WifiDirectTransferHelper {
         }
     }
 
-    private suspend fun awaitHotspotIpAddress(preferP2p: Boolean, maxWaitMs: Long = 1200L): String {
+    private suspend fun awaitHotspotIpAddress(preferP2p: Boolean, maxWaitMs: Long = 900L): String {
         val deadline = System.currentTimeMillis() + maxWaitMs
         while (System.currentTimeMillis() < deadline) {
             findActiveHotspotIp(preferP2p)?.let { return it }
-            delay(60L)
+            delay(50L)
         }
         return getHotspotIpAddress(preferP2p)
     }
@@ -357,14 +357,17 @@ object WifiDirectTransferHelper {
             }
 
             try {
-                tryEnableWifiAutomatically(context)
+                withContext(Dispatchers.IO) { tryEnableWifiAutomatically(context) }
+                val autoStatus = checkAutoConnectStatus(context)
+                val canOpenAutoHotspot = autoStatus.hasNearbyWifiPermission &&
+                    (!autoStatus.isLocationRequired || autoStatus.isLocationEnabled)
                 // Step 1: Try Android Local-Only Hotspot (API 26+)
                 var creds: HotspotCredentials? = null
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && hasWifiDirectPermission(context)) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && canOpenAutoHotspot) {
                     creds = startLocalOnlyHotspotInternal(context)
                 }
                 // Step 2: Fallback to Wi-Fi Direct Autonomous Group (creates WPA2 AP at 192.168.49.1)
-                if (creds == null && hasWifiDirectPermission(context)) {
+                if (creds == null && canOpenAutoHotspot) {
                     creds = startWifiDirectGroupInternal(context)
                 }
                 val autoHotspotFailed = creds == null
@@ -373,7 +376,7 @@ object WifiDirectTransferHelper {
                     mode = "lan",
                     ssid = "",
                     passphrase = "",
-                    hostIp = getLocalIpAddress(),
+                    hostIp = withContext(Dispatchers.IO) { getLocalIpAddress() },
                     release = {}
                 )
                 releaseNetwork = activeCreds.release
@@ -617,7 +620,7 @@ object WifiDirectTransferHelper {
             context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
         }.getOrNull() ?: return null
 
-        val rawCreds = withTimeoutOrNull(4500L) {
+        val rawCreds = withTimeoutOrNull(3500L) {
             suspendCancellableCoroutine<HotspotCredentials?> { cont ->
                 try {
                     val callback = object : WifiManager.LocalOnlyHotspotCallback() {
@@ -662,7 +665,7 @@ object WifiDirectTransferHelper {
             }
         } ?: return null
 
-        val resolvedIp = awaitHotspotIpAddress(preferP2p = false)
+        val resolvedIp = withContext(Dispatchers.IO) { awaitHotspotIpAddress(preferP2p = false) }
         return rawCreds.copy(hostIp = resolvedIp)
     }
 
@@ -673,7 +676,13 @@ object WifiDirectTransferHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             val softAp = reservation.softApConfiguration
             val ssid = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                softAp.wifiSsid?.toString()?.trim('"') ?: softAp.ssid.orEmpty()
+                val wifiSsid = softAp.wifiSsid
+                val fromBytes = wifiSsid?.bytes?.let { bytes ->
+                    if (bytes.isNotEmpty()) String(bytes, Charsets.UTF_8).trim('"') else ""
+                }.orEmpty()
+                fromBytes.ifBlank {
+                    wifiSsid?.toString()?.trim('"') ?: softAp.ssid.orEmpty()
+                }
             } else {
                 softAp.ssid.orEmpty()
             }
@@ -695,7 +704,7 @@ object WifiDirectTransferHelper {
             manager.initialize(context.applicationContext, Looper.getMainLooper(), null)
         }.getOrNull() ?: return null
 
-        return withTimeoutOrNull(4500L) {
+        return withTimeoutOrNull(3500L) {
             suspendCancellableCoroutine { cont ->
                 val handler = Handler(Looper.getMainLooper())
                 val retryDelays = longArrayOf(100L, 150L, 250L, 400L)

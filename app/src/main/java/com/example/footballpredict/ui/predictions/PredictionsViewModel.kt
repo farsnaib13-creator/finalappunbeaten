@@ -301,11 +301,10 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
             try {
                 val (singleBmp, frameBitmaps) = withContext(Dispatchers.Default) {
                     val single = if (fullPayload.length <= 450) {
-                        QrBitmapHelper.createQrBitmap(fullPayload, 768)
+                        QrBitmapHelper.createQrBitmap(fullPayload, 512)
                     } else {
                         null
                     }
-                    // Strictly 1 ultra-compact match prediction per animated QR frame for crisp low-density scanning
                     val frames = mutableListOf<Bitmap>()
                     val chunks = predItems.chunked(1)
                     for ((idx, chunk) in chunks.withIndex()) {
@@ -320,7 +319,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
                             put("total", chunks.size)
                             put("p", chunkArr)
                         }).toString()
-                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 768)
+                        val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
                         if (bmp == null) {
                             frames.clear()
                             break
