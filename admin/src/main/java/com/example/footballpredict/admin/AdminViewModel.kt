@@ -185,6 +185,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
 
     private val accumulatedAdminPicksFrames = mutableMapOf<String, MutableMap<Int, List<AdminPredictionEntity>>>()
     private val accumulatedSubFrames = mutableMapOf<String, MutableMap<Int, JSONArray>>()
+    private val adminCompressedQrAssembler = com.example.footballpredict.admin.util.QrCompressedCodec.FrameAssembler()
 
     private val _scanComplete = MutableStateFlow(false)
     val scanComplete: StateFlow<Boolean> = _scanComplete.asStateFlow()
@@ -197,6 +198,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         _scanProgressText.value = null
         accumulatedAdminPicksFrames.clear()
         accumulatedSubFrames.clear()
+        adminCompressedQrAssembler.clear()
     }
 
     init {
@@ -1454,12 +1456,6 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val lockedAt = AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis()
                 val batchId = AdminSettings.currentBatchId.value.take(14)
 
-                // Pack multiple compact picks & users per crisp low-density QR frame (~465 chars max signed)
-                data class PackedAdminSlice(
-                    val username: String,
-                    val deviceId: String,
-                    val scores: List<JSONObject>
-                )
                 val pools = PrizePools.fromStrings(
                     firstPrize.value,
                     secondPrize.value,
@@ -1469,102 +1465,58 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                     prizeMode.value
                 )
                 val hasPositivePrize = pools.hasAnyPositivePrize()
-                val firstFrameBudget = if (hasPositivePrize) 235 else 265
-                val otherFrameBudget = 265
 
-                val packedFrames = mutableListOf<List<PackedAdminSlice>>()
-                var currentFrame = mutableListOf<PackedAdminSlice>()
-                var currentFrameLen = 2
-
-                fun frameBudget(): Int = if (packedFrames.isEmpty()) firstFrameBudget else otherFrameBudget
-                fun flushFrame() {
-                    if (currentFrame.isNotEmpty()) {
-                        packedFrames.add(currentFrame)
-                        currentFrame = mutableListOf()
-                        currentFrameLen = 2
-                    }
-                }
-
-                preds.forEach { p ->
-                    val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
-                    val compactObjs = (0 until arr.length()).mapNotNull { i ->
-                        val obj = arr.optJSONObject(i) ?: return@mapNotNull null
-                        val fid = obj.optInt("fixtureId", obj.optInt("id", 0))
-                        JSONObject().apply {
-                            put("id", fid)
-                            if (fid <= 0) {
-                                val h = obj.optString("home", obj.optString("h", ""))
-                                val a = obj.optString("away", obj.optString("a", ""))
-                                if (h.isNotEmpty()) put("h", h)
-                                if (a.isNotEmpty()) put("a", a)
-                            }
-                            put("hs", obj.optInt("homeScore", obj.optInt("hs", 0)))
-                            put("as", obj.optInt("awayScore", obj.optInt("as", 0)))
-                        }
-                    }
-                    val userHeaderLen = 46 + p.username.length + p.deviceId.length
-                    if (compactObjs.isEmpty()) {
-                        if (currentFrame.isNotEmpty() && currentFrameLen + userHeaderLen + 1 > frameBudget()) {
-                            flushFrame()
-                        }
-                        currentFrame.add(PackedAdminSlice(p.username, p.deviceId, emptyList()))
-                        currentFrameLen += userHeaderLen + 1
-                    } else {
-                        var idx = 0
-                        while (idx < compactObjs.size) {
-                            val firstScoreLen = compactObjs[idx].toString().length
-                            if (currentFrame.isNotEmpty() && currentFrameLen + userHeaderLen + firstScoreLen + 2 > frameBudget()) {
-                                flushFrame()
-                            }
-                            val budget = frameBudget()
-                            val sliceScores = mutableListOf<JSONObject>()
-                            var addedLen = userHeaderLen + (if (currentFrame.isEmpty()) 0 else 1)
-                            while (idx < compactObjs.size) {
-                                val s = compactObjs[idx]
-                                val sLen = s.toString().length + (if (sliceScores.isEmpty()) 0 else 1)
-                                if (sliceScores.isNotEmpty() && currentFrameLen + addedLen + sLen > budget) {
-                                    break
+                val allEntriesArr = JSONArray().apply {
+                    preds.forEach { p ->
+                        val arr = runCatching { JSONArray(p.predictionsJson) }.getOrNull() ?: JSONArray()
+                        val compactObjs = (0 until arr.length()).mapNotNull { i ->
+                            val obj = arr.optJSONObject(i) ?: return@mapNotNull null
+                            val fid = obj.optInt("fixtureId", obj.optInt("id", 0))
+                            JSONObject().apply {
+                                put("id", fid)
+                                if (fid <= 0) {
+                                    val h = obj.optString("home", obj.optString("h", ""))
+                                    val a = obj.optString("away", obj.optString("a", ""))
+                                    if (h.isNotEmpty()) put("h", h)
+                                    if (a.isNotEmpty()) put("a", a)
                                 }
-                                sliceScores.add(s)
-                                addedLen += sLen
-                                idx++
-                            }
-                            currentFrame.add(PackedAdminSlice(p.username, p.deviceId, sliceScores))
-                            currentFrameLen += addedLen
-                            if (idx < compactObjs.size) {
-                                flushFrame()
+                                put("hs", obj.optInt("homeScore", obj.optInt("hs", 0)))
+                                put("as", obj.optInt("awayScore", obj.optInt("as", 0)))
                             }
                         }
+                        put(JSONObject().apply {
+                            put("username", p.username)
+                            put("deviceId", p.deviceId)
+                            put("predictions", JSONArray().apply { compactObjs.forEach { put(it) } })
+                        })
                     }
                 }
-                flushFrame()
+
+                val compactSignedPayload = PayloadSigner.signAdminPayload(JSONObject().apply {
+                    put("type", "FP_ALL_PICKS_EXPORT")
+                    put("fromAdmin", true)
+                    put("isLocked", true)
+                    put("lockedAt", lockedAt)
+                    put("batchId", batchId)
+                    put("mw", mw)
+                    if (hasPositivePrize) {
+                        put("ppPct", pools.toCompactPercentageArray())
+                    }
+                    put("allPredictions", allEntriesArr)
+                }).toString()
+
+                val framePayloads = if (compactSignedPayload.length <= 420) {
+                    listOf(compactSignedPayload)
+                } else {
+                    com.example.footballpredict.admin.util.QrCompressedCodec.encodeToFrames(
+                        signedJson = compactSignedPayload,
+                        batchTag = batchId,
+                        maxChunkChars = 340
+                    )
+                }
 
                 val bitmaps = mutableListOf<Bitmap>()
-                packedFrames.forEachIndexed { idx, frameEntries ->
-                    val entryArr = JSONArray().apply {
-                        frameEntries.forEach { slice ->
-                            val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
-                            put(JSONObject().apply {
-                                put("username", slice.username)
-                                put("deviceId", slice.deviceId)
-                                put("predictions", scoresArr)
-                            })
-                        }
-                    }
-                    val framePayload = PayloadSigner.signAdminPayload(JSONObject().apply {
-                        put("type", "FP_ALL_PICKS_EXPORT")
-                        put("fromAdmin", true)
-                        put("isLocked", true)
-                        put("lockedAt", lockedAt)
-                        put("batchId", batchId)
-                        put("mw", mw)
-                        put("f", idx + 1)
-                        put("total", packedFrames.size)
-                        if (idx == 0 && hasPositivePrize) {
-                            put("ppPct", pools.toCompactPercentageArray())
-                        }
-                        put("allPredictions", entryArr)
-                    }).toString()
+                framePayloads.forEachIndexed { idx, framePayload ->
                     val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
                     if (bmp == null) {
                         _statusMessage.value = "QR frame ${idx + 1} failed to encode. Please share via .FNC File or Wi-Fi Direct."
@@ -1844,7 +1796,23 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             return msg
         }
         return try {
-            val json = FncFileCodec.decodeFncString(rawContent)
+            val decoded = FncFileCodec.decodeFncString(rawContent)
+            val json = if (com.example.footballpredict.admin.util.QrCompressedCodec.isCompressedFrame(decoded)) {
+                when (val res = adminCompressedQrAssembler.addFrame(decoded)) {
+                    is com.example.footballpredict.admin.util.QrCompressedCodec.AssemblyResult.Progress -> {
+                        val msg = "Scanned frame ${res.received} of ${res.total}. Keep camera pointed to scan next frame..."
+                        _statusMessage.value = msg
+                        return msg
+                    }
+                    is com.example.footballpredict.admin.util.QrCompressedCodec.AssemblyResult.Complete -> res.payloadJson
+                    is com.example.footballpredict.admin.util.QrCompressedCodec.AssemblyResult.Error -> {
+                        _statusMessage.value = res.message
+                        return res.message
+                    }
+                }
+            } else {
+                decoded
+            }
             val payloadType = json.optString("type", json.optString("t", ""))
             val activeMw = selectedMatchweek.value
             val matchweek = json.optInt("matchweek", json.optInt("mw", activeMw))

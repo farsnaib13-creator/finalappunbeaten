@@ -3846,10 +3846,10 @@ class UserAppFunctionalityTest {
         waitUntil(timeoutMs = 5000) { !myPicksVm.allPicksPayloadJson.value.isNullOrBlank() }
         assertTrue(myPicksVm.allPicksPayloadJson.value!!.contains("FP_ALL_PICKS_EXPORT"))
 
-        // Animated QR frames must finish fast and pack 100 picks into far fewer crisp frames (<= 16 instead of 100!)
+        // Animated QR frames must finish fast and pack 100 picks into ultra-few crisp frames (<= 4 instead of 100!)
         waitUntil(timeoutMs = 8000) { !myPicksVm.isGeneratingQr.value && myPicksVm.animatedQrBitmaps.value.isNotEmpty() }
         val frames = myPicksVm.animatedQrBitmaps.value
-        assertTrue("Expected <= 16 compact QR frames for 10 users x 10 matches, got ${frames.size}", frames.size in 4..16)
+        assertTrue("Expected <= 4 ultra-compact compressed QR frames for 10 users x 10 matches, got ${frames.size}", frames.size in 1..4)
         assertTrue(frames.all { it.width == it.height && it.width >= 512 })
 
         // Decode every generated QR bitmap with ZXing and verify crisp length & 100% lossless round-trip import
@@ -3862,7 +3862,7 @@ class UserAppFunctionalityTest {
             val source = com.google.zxing.RGBLuminanceSource(w, h, pixels)
             val binary = com.google.zxing.BinaryBitmap(com.google.zxing.common.HybridBinarizer(source))
             val text = reader.decode(binary, mapOf(com.google.zxing.DecodeHintType.PURE_BARCODE to true)).text
-            assertTrue("Expected crisp low-density QR payload <= 520 chars, got ${text.length}", text.length <= 520)
+            assertTrue("Expected crisp low-density QR payload <= 420 chars, got ${text.length}", text.length <= 420)
             text
         }
 
@@ -3892,6 +3892,140 @@ class UserAppFunctionalityTest {
             myPicksVm.animatedQrBitmaps.value.size in 1..2
         )
         assertNotNull(myPicksVm.allPicksPayloadJson.value)
+    }
+
+    @Test
+    fun copyPayloadToClipboardSafely_compressesLargeAllPicksWithoutCrashing_andRoundTrips() {
+        // Build a large 150-user x 10-match All Picks payload (> 120 KB raw JSON)
+        val usersArr = JSONArray().apply {
+            for (u in 1..150) {
+                put(JSONObject().apply {
+                    put("username", "Supporter_$u")
+                    put("deviceId", "dev_uuid_long_device_identifier_$u")
+                    put("picks", JSONArray().apply {
+                        for (m in 1..10) {
+                            put(JSONObject().apply {
+                                put("fixtureId", 7000 + m)
+                                put("home", "Manchester United")
+                                put("away", "Brighton & Hove Albion")
+                                put("homeScore", (u + m) % 4)
+                                put("awayScore", m % 3)
+                            })
+                        }
+                    })
+                })
+            }
+        }
+        val hugeJson = JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("matchweek", 70)
+            put("users", usersArr)
+        }.toString()
+        assertTrue("Expected raw JSON > 120 KB, got ${hugeJson.length}", hugeJson.length > 120_000)
+
+        // Safe clipboard copy compresses to FNCZ: (< 20 KB) and succeeds without TransactionTooLargeException
+        val result = com.example.footballpredict.util.FncFileCodec.copyPayloadToClipboardSafely(
+            context = app,
+            label = "All Picks Payload",
+            rawJson = hugeJson
+        )
+        assertTrue("Large All Picks copy must succeed via FNCZ compression", result.copied)
+        assertTrue("Large payload should be compressed", result.compressed)
+        assertFalse(result.tooLargeForClipboard)
+
+        val clipboard = app.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        val copiedText = clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+        assertNotNull(copiedText)
+        assertTrue(copiedText!!.startsWith("FNCZ:"))
+        assertTrue("Expected compressed clipboard size < 20 KB, got ${copiedText.length}", copiedText.length < 20_000)
+
+        // Round-trip decode restores exact JSON losslessly
+        val decoded = com.example.footballpredict.util.FncFileCodec.decodeFncString(copiedText)
+        assertEquals("FP_ALL_PICKS_EXPORT", decoded.getString("type"))
+        assertEquals(70, decoded.getInt("matchweek"))
+        assertEquals(150, decoded.getJSONArray("users").length())
+        assertEquals("Supporter_150", decoded.getJSONArray("users").getJSONObject(149).getString("username"))
+
+        // Intentionally uncompressible random payload exceeding clipboard limit fails gracefully without crashing
+        val rnd = java.util.Random(42)
+        val randomBytes = ByteArray(260_000).also { rnd.nextBytes(it) }
+        val hugeUncompressible = android.util.Base64.encodeToString(randomBytes, android.util.Base64.NO_WRAP)
+        val tooLargeRes = com.example.footballpredict.util.FncFileCodec.copyPayloadToClipboardSafely(
+            context = app,
+            label = "Oversized",
+            rawJson = hugeUncompressible
+        )
+        assertFalse("Oversized payload must be blocked cleanly before Binder crash", tooLargeRes.copied)
+        assertTrue(tooLargeRes.tooLargeForClipboard)
+    }
+
+    @Test
+    fun standingsScoresDialog_displaysAllTeamLogosAndFullLongTeamNamesCleanly() {
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(2001, "Manchester United", "MUN", "teams/premier_league/manchester_united.png"),
+                    TeamEntity(2002, "Brighton & Hove Albion", "BHA", "teams/premier_league/brighton.png"),
+                    TeamEntity(2003, "Atletico Madrid", "ATM", "teams/la_liga/atletico_madrid.png"),
+                    TeamEntity(2004, "Borussia Monchengladbach", "BMG", "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 2101,
+                        matchweek = 12,
+                        homeTeamId = 2001,
+                        awayTeamId = 2002,
+                        kickoffTimestamp = System.currentTimeMillis() + 3_600_000L
+                    ),
+                    FixtureEntity(
+                        id = 2102,
+                        matchweek = 12,
+                        homeTeamId = 2003,
+                        awayTeamId = 2004,
+                        kickoffTimestamp = System.currentTimeMillis() + 7_200_000L
+                    )
+                )
+            )
+            AppSettings.setActiveMatchweek(12, "mw_12")
+        }
+
+        val standingsVm = StandingsViewModel(app)
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        waitUntil { standingsVm.fixturesForStandings.value.size == 2 }
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("standings_scores_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("standings_scores_dialog").assertIsDisplayed()
+
+        // Verify both home & away logos and full long team names are visible with full crest plate width (>= 40dp)
+        listOf(
+            Triple(2101, "Manchester United", "Brighton & Hove Albion"),
+            Triple(2102, "Atletico Madrid", "Borussia Monchengladbach")
+        ).forEach { (fId, homeName, awayName) ->
+            composeTestRule.onNodeWithTag("scores_match_card_$fId").performScrollTo().assertIsDisplayed()
+            val homeLogoBounds = composeTestRule.onNodeWithTag("scores_home_logo_$fId", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            val awayLogoBounds = composeTestRule.onNodeWithTag("scores_away_logo_$fId", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .fetchSemanticsNode().boundsInRoot
+            assertTrue("Home logo must never collapse to 0px (got ${homeLogoBounds.width})", homeLogoBounds.width > 30f)
+            assertTrue("Away logo must never collapse to 0px (got ${awayLogoBounds.width})", awayLogoBounds.width > 30f)
+
+            composeTestRule.onNodeWithTag("scores_home_name_$fId", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals(homeName)
+            composeTestRule.onNodeWithTag("scores_away_name_$fId", useUnmergedTree = true)
+                .assertIsDisplayed()
+                .assertTextEquals(awayName)
+        }
     }
 }
 

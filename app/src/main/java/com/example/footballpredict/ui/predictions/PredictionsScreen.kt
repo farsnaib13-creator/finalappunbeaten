@@ -769,11 +769,16 @@ fun PredictionsScreen(
             onCopyData = {
                 val payload = lastSubmissionPayloadJson
                 if (!payload.isNullOrBlank()) {
-                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                    val clip = ClipData.newPlainText("Prediction Data", payload)
-                    clipboard.setPrimaryClip(clip)
                     coroutineScope.launch {
-                        snackbarHostState.showAutoDismissSnackbar(copiedPayloadMsg)
+                        val result = com.example.footballpredict.util.FncFileCodec.copyPayloadToClipboardSafely(
+                            context = context,
+                            label = "Prediction Data",
+                            rawJson = payload
+                        )
+                        snackbarHostState.showAutoDismissSnackbar(
+                            if (result.copied) copiedPayloadMsg
+                            else (result.errorMessage ?: "Payload too large for clipboard. Share as .fnc file instead.")
+                        )
                     }
                 } else {
                     coroutineScope.launch {

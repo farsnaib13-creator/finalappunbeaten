@@ -80,8 +80,10 @@ import com.example.footballpredict.util.WifiQrInfo
 import com.example.footballpredict.util.showAutoDismissSnackbar
 import com.google.mlkit.vision.barcode.BarcodeScanning
 import com.google.mlkit.vision.common.InputImage
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -899,14 +901,24 @@ fun MyPicksScreen(
                 }
             },
             onCopyData = {
-                val payload = allPicksPayloadJson ?: viewModel.buildAllPicksJsonString(lockAllUsers = lockAllMode)
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                val clip = ClipData.newPlainText("All Picks Data", payload)
-                clipboard.setPrimaryClip(clip)
                 coroutineScope.launch {
-                    snackbarHostState.showAutoDismissSnackbar(
-                        if (lockAllMode) copiedAllPicksLockedMsg else copiedPicksSharedMsg
+                    val payload = withContext(Dispatchers.Default) {
+                        allPicksPayloadJson ?: viewModel.buildAllPicksJsonString(lockAllUsers = lockAllMode)
+                    }
+                    val safeResult = com.example.footballpredict.util.FncFileCodec.copyPayloadToClipboardSafely(
+                        context = context,
+                        label = "All Picks Data",
+                        rawJson = payload
                     )
+                    if (safeResult.copied) {
+                        snackbarHostState.showAutoDismissSnackbar(
+                            if (lockAllMode) copiedAllPicksLockedMsg else copiedPicksSharedMsg
+                        )
+                    } else {
+                        snackbarHostState.showAutoDismissSnackbar(
+                            safeResult.errorMessage ?: "Payload is too large for clipboard. Share as .fnc file instead."
+                        )
+                    }
                 }
             }
         )

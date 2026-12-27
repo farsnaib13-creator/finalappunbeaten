@@ -292,6 +292,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
     ): List<LeaderboardEntity> = computeStandingsSnapshot(matchweek, savedLb, preds, fixtures, pools).leaderboard
 
     private val scanMutex = Mutex()
+    private val compressedQrAssembler = com.example.footballpredict.util.QrCompressedCodec.FrameAssembler()
     private val _scanMessage = MutableStateFlow<String?>(null)
     val scanMessage: StateFlow<String?> = _scanMessage.asStateFlow()
 
@@ -319,6 +320,7 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
         _scanComplete.value = false
         _scanProgressText.value = null
         accumulatedStandingsFrames.clear()
+        compressedQrAssembler.clear()
     }
 
     private suspend fun captureCurrentRankMap(matchweek: Int): Map<String, Int> {
@@ -625,7 +627,27 @@ class StandingsViewModel(application: Application) : AndroidViewModel(applicatio
     fun processScannedAdminResultsQr(qrContent: String) {
         viewModelScope.launch {
             try {
-                val json = FncFileCodec.decodeFncString(qrContent)
+                val decoded = FncFileCodec.decodeFncString(qrContent)
+                val json = if (com.example.footballpredict.util.QrCompressedCodec.isCompressedFrame(decoded)) {
+                    when (val res = scanMutex.withLock { compressedQrAssembler.addFrame(decoded) }) {
+                        is com.example.footballpredict.util.QrCompressedCodec.AssemblyResult.Progress -> {
+                            val msg = "Scanned frame ${res.received} of ${res.total}. Keep camera pointed to scan next frame..."
+                            _scanMessage.value = msg
+                            _scanProgressText.value = msg
+                            _scanComplete.value = false
+                            return@launch
+                        }
+                        is com.example.footballpredict.util.QrCompressedCodec.AssemblyResult.Complete -> res.payloadJson
+                        is com.example.footballpredict.util.QrCompressedCodec.AssemblyResult.Error -> {
+                            _scanMessage.value = res.message
+                            _scanProgressText.value = res.message
+                            _scanComplete.value = false
+                            return@launch
+                        }
+                    }
+                } else {
+                    decoded
+                }
                 val payloadType = json.optString("type", "")
                 val isSupported = payloadType == "FP_STANDINGS_RESULTS_EXPORT" ||
                     payloadType == "FP_PEER_STANDINGS_SHARE" ||

@@ -3712,4 +3712,77 @@ class AdminFunctionalityTest {
         assertTrue(dao.getMatchResultsForMatchweek(targetMw).first().isEmpty())
         assertEquals(1, dao.getFixturesForMatchweekOnce(targetMw).size)
     }
+
+    @Test
+    fun compressedClipboardAndQr_roundTripsLargeAllPicksInAdmin(): Unit = runBlocking {
+        // 1. Verify Admin FncFileCodec encodes/decodes FNCZ: compressed clipboard strings losslessly
+        val largeJson = JSONObject().apply {
+            put("type", "FP_ALL_PICKS_EXPORT")
+            put("matchweek", 41)
+            put("users", JSONArray().apply {
+                for (u in 1..80) {
+                    put(JSONObject().apply {
+                        put("username", "AdminUser_$u")
+                        put("deviceId", "dev_admin_$u")
+                        put("picks", JSONArray().apply {
+                            for (m in 1..10) {
+                                put(JSONObject().apply {
+                                    put("fixtureId", 4100 + m)
+                                    put("home", "HomeTeam$m")
+                                    put("away", "AwayTeam$m")
+                                    put("homeScore", u % 3)
+                                    put("awayScore", m % 2)
+                                })
+                            }
+                        })
+                    })
+                }
+            })
+        }.toString()
+        val fncz = com.example.footballpredict.admin.util.FncFileCodec.encodeCompressedString(largeJson)
+        assertTrue(fncz.startsWith("FNCZ:"))
+        assertTrue("Expected > 75% compression on 80-user All Picks JSON", fncz.length < largeJson.length / 4)
+        val decodedAdmin = com.example.footballpredict.admin.util.FncFileCodec.decodeFncString(fncz)
+        assertEquals("FP_ALL_PICKS_EXPORT", decodedAdmin.getString("type"))
+        assertEquals(80, decodedAdmin.getJSONArray("users").length())
+
+        // 2. Verify Admin QrCompressedCodec compresses 10 users x 10 matches into <= 4 crisp frames (<= 420 chars each)
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(41)
+        for (m in 1..10) {
+            viewModel.addMatchFixture("Premier League", "Home$m", "Away$m", "20 Dec 2026", "15:00")
+        }
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(41).first().size == 10 } }
+        val fixtures = db.adminDao().getFixturesForMatchweek(41).first()
+        for (u in 1..10) {
+            val done = CompletableDeferred<Boolean>()
+            val scoreMap = fixtures.associate { it.id to ((u + it.id) % 4 to it.id % 3) }
+            viewModel.placeAdminPrediction("Player$u", scoreMap) { ok, _ -> done.complete(ok) }
+            waitUntil { done.isCompleted }
+            assertTrue(done.await())
+        }
+        val qrFrames = viewModel.generateAllPredictionsAnimatedQrBitmaps()
+        assertTrue("Expected <= 4 compressed QR frames for 10 users x 10 matches, got ${qrFrames.size}", qrFrames.size in 1..4)
+
+        val reader = com.google.zxing.qrcode.QRCodeReader()
+        val assembler = com.example.footballpredict.admin.util.QrCompressedCodec.FrameAssembler()
+        var reassembled: JSONObject? = null
+        qrFrames.forEach { bmp ->
+            val pixels = IntArray(bmp.width * bmp.height)
+            bmp.getPixels(pixels, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+            val binary = com.google.zxing.BinaryBitmap(
+                com.google.zxing.common.HybridBinarizer(com.google.zxing.RGBLuminanceSource(bmp.width, bmp.height, pixels))
+            )
+            val text = reader.decode(binary, mapOf(com.google.zxing.DecodeHintType.PURE_BARCODE to true)).text
+            assertTrue("Expected crisp <= 420 char frame, got ${text.length}", text.length <= 420)
+            val res = assembler.addFrame(JSONObject(text))
+            if (res is com.example.footballpredict.admin.util.QrCompressedCodec.AssemblyResult.Complete) {
+                reassembled = res.payloadJson
+            }
+        }
+        assertNotNull("Compressed Admin All Picks QR frames must reassemble losslessly", reassembled)
+        val parsed = reassembled!!
+        assertEquals("FP_ALL_PICKS_EXPORT", parsed.getString("type"))
+        assertEquals(10, parsed.getJSONArray("allPredictions").length())
+    }
 }

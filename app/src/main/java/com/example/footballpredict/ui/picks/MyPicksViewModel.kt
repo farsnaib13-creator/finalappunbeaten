@@ -19,6 +19,7 @@ import com.example.footballpredict.data.settings.AppSettings
 import com.example.footballpredict.util.FncFileCodec
 import com.example.footballpredict.util.PayloadSigner
 import com.example.footballpredict.util.QrBitmapHelper
+import com.example.footballpredict.util.QrCompressedCodec
 import com.example.footballpredict.util.UsernameUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -134,6 +135,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         _scanProgressText.value = null
         accumulatedPicksFrames.clear()
         accumulatedSingleSubFrames.clear()
+        compressedQrAssembler.clear()
     }
 
     private val _isSharingAllUsers = MutableStateFlow(false)
@@ -159,6 +161,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
     private val scanMutex = Mutex()
     private val accumulatedPicksFrames = mutableMapOf<String, MutableMap<Int, List<ParticipantPredictionEntity>>>()
     private val accumulatedSingleSubFrames = mutableMapOf<String, MutableMap<Int, List<JSONObject>>>()
+    private val compressedQrAssembler = QrCompressedCodec.FrameAssembler()
 
     private var lastMarkedSharedIds: List<Int> = emptyList()
 
@@ -240,8 +243,8 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         }
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("UNB Prediction SMS", smsBody)
-        clipboard.setPrimaryClip(clip)
-        _scanMessage.value = "Copied SMS prediction text for '@${chosen?.username ?: "User"}' to clipboard!"
+        val ok = runCatching { clipboard.setPrimaryClip(clip) }.isSuccess
+        _scanMessage.value = if (ok) "Copied SMS prediction text for '@${chosen?.username ?: "User"}' to clipboard!" else "Could not copy SMS text to clipboard."
     }
 
     fun buildAllPicksJsonString(
@@ -558,64 +561,63 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                 val prizePools = AppSettings.getPrizePoolForMatchweek(mw)
                 val hasPositivePrize = prizePools.hasAnyPositivePrize()
 
-                // Honest Single QR: encode FULL payload ONLY if it fits cleanly at crisp low density
-                val singleBmp = withContext(Dispatchers.Default) {
-                    if (payloadJson.length <= 450) {
-                        QrBitmapHelper.createQrBitmap(payloadJson, 512)
-                    } else null
-                }
-                _singleQrBitmap.value = singleBmp
+                val framePayloads = withContext(Dispatchers.Default) {
+                    val allEntriesArr = JSONArray().apply {
+                        picksToShare.forEach { p ->
+                            val qrObjs = ultraCompactQrScoreObjects(p.predictionsJson)
+                            put(JSONObject().apply {
+                                put("username", p.username)
+                                put("deviceId", p.deviceId)
+                                put("predictions", JSONArray().apply { qrObjs.forEach { put(it) } })
+                            })
+                        }
+                    }
+                    val compactSignedPayload = PayloadSigner.signUserPayload(JSONObject().apply {
+                        put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
+                        put("fromAdmin", false)
+                        put("isAllPicksShare", lockAll)
+                        put("isLocked", lockAll)
+                        if (lockAll) {
+                            put("lockedAt", lockedAtTs)
+                        }
+                        if (hasPositivePrize) {
+                            put("ppPct", prizePools.toCompactPercentageArray())
+                        }
+                        put("mw", mw)
+                        put("batchId", batchTag)
+                        put("allPredictions", allEntriesArr)
+                    }).toString()
 
-                val packedFrames = withContext(Dispatchers.Default) {
-                    packAllPicksQrFrames(
-                        picksToShare = picksToShare,
-                        firstFrameBudget = if (hasPositivePrize) 235 else 265,
-                        otherFrameBudget = 265
-                    )
+                    if (compactSignedPayload.length <= 420) {
+                        listOf(compactSignedPayload)
+                    } else {
+                        QrCompressedCodec.encodeToFrames(
+                            signedJson = compactSignedPayload,
+                            batchTag = batchTag,
+                            maxChunkChars = 340
+                        )
+                    }
                 }
 
                 val frames = mutableListOf<Bitmap>()
                 withContext(Dispatchers.Default) {
-                    for ((idx, frameEntries) in packedFrames.withIndex()) {
+                    for ((idx, framePayload) in framePayloads.withIndex()) {
                         ensureActive()
-                        val entryArr = JSONArray().apply {
-                            frameEntries.forEach { slice ->
-                                val scoresArr = JSONArray().apply { slice.scores.forEach { put(it) } }
-                                put(JSONObject().apply {
-                                    put("username", slice.username)
-                                    put("deviceId", slice.deviceId)
-                                    put("predictions", scoresArr)
-                                })
-                            }
-                        }
-                        val framePayload = PayloadSigner.signUserPayload(JSONObject().apply {
-                            put("type", if (lockAll) "FP_ALL_PICKS_EXPORT" else "FP_PEER_PICKS_SHARE")
-                            put("fromAdmin", false)
-                            put("isAllPicksShare", lockAll)
-                            put("isLocked", lockAll)
-                            if (lockAll) {
-                                put("lockedAt", lockedAtTs)
-                            }
-                            if (idx == 0 && hasPositivePrize) {
-                                put("ppPct", prizePools.toCompactPercentageArray())
-                            }
-                            put("mw", mw)
-                            put("batchId", batchTag)
-                            put("f", idx + 1)
-                            put("total", packedFrames.size)
-                            put("allPredictions", entryArr)
-                        }).toString()
                         val bmp = QrBitmapHelper.createQrBitmap(framePayload, 512)
                         if (bmp == null) {
                             frames.clear()
                             break
                         }
                         frames.add(bmp)
-                        if (idx == 0 || (idx + 1) % 4 == 0) {
+                        if (idx == 0 || (idx + 1) % 3 == 0) {
                             _animatedQrBitmaps.value = frames.toList()
                         }
                     }
                 }
+
+                // Honest Single QR: ONLY when the entire All Picks payload fits in 1 single crisp QR frame
+                val singleBmp = if (frames.size == 1) frames.first() else null
+                _singleQrBitmap.value = singleBmp
 
                 if (frames.isEmpty() && singleBmp == null) {
                     _animatedQrBitmaps.value = emptyList()
@@ -624,7 +626,7 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
                     return@launch
                 }
 
-                _animatedQrBitmaps.value = if (frames.isNotEmpty()) frames.toList() else listOfNotNull(singleBmp)
+                _animatedQrBitmaps.value = frames.toList()
             } finally {
                 _isGeneratingQr.value = false
             }
@@ -739,7 +741,27 @@ class MyPicksViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             try {
                 val json = FncFileCodec.decodeFncString(qrContent)
-                applyImportedPicksPayload(json)
+                if (QrCompressedCodec.isCompressedFrame(json)) {
+                    val result = scanMutex.withLock { compressedQrAssembler.addFrame(json) }
+                    when (result) {
+                        is QrCompressedCodec.AssemblyResult.Progress -> {
+                            val msg = "Scanned frame ${result.received} of ${result.total}. Keep camera pointed to scan next frame..."
+                            _scanMessage.value = msg
+                            _scanProgressText.value = msg
+                            _scanComplete.value = false
+                        }
+                        is QrCompressedCodec.AssemblyResult.Complete -> {
+                            applyImportedPicksPayload(result.payloadJson)
+                        }
+                        is QrCompressedCodec.AssemblyResult.Error -> {
+                            _scanMessage.value = result.message
+                            _scanProgressText.value = result.message
+                            _scanComplete.value = false
+                        }
+                    }
+                } else {
+                    applyImportedPicksPayload(json)
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
                 _scanMessage.value = "Error reading payload: ${e.localizedMessage}"

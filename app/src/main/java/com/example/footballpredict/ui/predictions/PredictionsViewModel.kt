@@ -86,6 +86,7 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
         _scanProgressText.value = null
         accumulatedFixturesFrames.clear()
         accumulatedPicksFramesForPredictions.clear()
+        compressedQrAssembler.clear()
     }
 
     private val _submissionQrBitmap = MutableStateFlow<Bitmap?>(null)
@@ -456,8 +457,8 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
         }
         val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
         val clip = android.content.ClipData.newPlainText("UNB Prediction SMS", smsBody)
-        clipboard.setPrimaryClip(clip)
-        _predictionError.value = "Copied SMS prediction text to clipboard!"
+        val ok = runCatching { clipboard.setPrimaryClip(clip) }.isSuccess
+        _predictionError.value = if (ok) "Copied SMS prediction text to clipboard!" else "Could not copy SMS text to clipboard."
     }
 
     fun exportPredictionFileUri(context: Context): Uri? {
@@ -523,12 +524,33 @@ class PredictionsViewModel(application: Application) : AndroidViewModel(applicat
 
     private val accumulatedFixturesFrames =
         mutableMapOf<String, MutableMap<Int, Pair<List<TeamEntity>, List<FixtureEntity>>>>()
+    private val compressedQrAssembler = com.example.footballpredict.util.QrCompressedCodec.FrameAssembler()
 
     fun updateFixturesFromQr(qrContent: String) {
         viewModelScope.launch {
             try {
                 val json = FncFileCodec.decodeFncString(qrContent)
-                applyImportedFixturesOrLockPayload(json)
+                if (com.example.footballpredict.util.QrCompressedCodec.isCompressedFrame(json)) {
+                    val result = scanMutex.withLock { compressedQrAssembler.addFrame(json) }
+                    when (result) {
+                        is com.example.footballpredict.util.QrCompressedCodec.AssemblyResult.Progress -> {
+                            val msg = "Scanned frame ${result.received} of ${result.total}. Keep camera pointed to scan next frame..."
+                            _predictionError.value = msg
+                            _scanProgressText.value = msg
+                            _scanComplete.value = false
+                        }
+                        is com.example.footballpredict.util.QrCompressedCodec.AssemblyResult.Complete -> {
+                            applyImportedFixturesOrLockPayload(result.payloadJson)
+                        }
+                        is com.example.footballpredict.util.QrCompressedCodec.AssemblyResult.Error -> {
+                            _predictionError.value = result.message
+                            _scanProgressText.value = result.message
+                            _scanComplete.value = false
+                        }
+                    }
+                } else {
+                    applyImportedFixturesOrLockPayload(json)
+                }
             } catch (e: Exception) {
                 e.printStackTrace()
                 _predictionError.value = "Error loading fixtures: ${e.localizedMessage}"

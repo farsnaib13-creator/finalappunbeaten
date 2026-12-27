@@ -36,6 +36,7 @@ import androidx.compose.material.icons.automirrored.filled.CompareArrows
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentPaste
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.EmojiEvents
@@ -105,25 +106,64 @@ fun TeamLogo(
         AsyncImage(
             model = assetUrl,
             contentDescription = teamName,
+            contentScale = androidx.compose.ui.layout.ContentScale.Fit,
             modifier = modifier
         )
     } else {
         Surface(
-            color = MaterialTheme.colorScheme.surfaceVariant,
-            shape = RoundedCornerShape(6.dp),
-            modifier = modifier.size(28.dp)
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+            shape = CircleShape,
+            modifier = modifier
         ) {
             Box(
                 contentAlignment = Alignment.Center,
                 modifier = Modifier.fillMaxSize()
             ) {
                 Text(
-                    text = teamName.take(2).uppercase(),
+                    text = teamName.trim().split(Regex("\\s+")).take(2)
+                        .joinToString("") { it.take(1) }
+                        .ifEmpty { teamName.take(2) }
+                        .uppercase(),
                     fontSize = 11.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    fontWeight = FontWeight.ExtraBold,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                    maxLines = 1,
+                    softWrap = false
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun TeamCrestBadge(
+    teamName: String,
+    league: String,
+    badgeSize: androidx.compose.ui.unit.Dp = 46.dp,
+    modifier: Modifier = Modifier
+) {
+    val isDark = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+    Surface(
+        color = if (isDark) Color(0xFFF8FAFC) else Color.White,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(
+            width = 1.dp,
+            color = if (isDark) Color.White.copy(alpha = 0.16f) else MaterialTheme.colorScheme.outlineVariant
+        ),
+        shadowElevation = if (isDark) 0.dp else 1.dp,
+        modifier = modifier.size(badgeSize)
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(5.dp)
+        ) {
+            TeamLogo(
+                teamName = teamName,
+                league = league,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -1293,8 +1333,10 @@ fun StandingsScreen(
 
                     OutlinedButton(
                         onClick = {
-                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                            val clipText = clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                            val clipText = runCatching {
+                                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                clipboard.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                            }.getOrNull()
                             if (!clipText.isNullOrBlank()) {
                                 viewModel.processScannedAdminResultsQr(clipText)
                                 showScanDialog = false
@@ -1472,6 +1514,10 @@ fun StandingsScreen(
         }
 
         val resolvedCount = statusMap.value.entries.count { it.value || canceledMap.value[it.key] == true }
+        val progressFraction = if (fixturesList.isEmpty()) 0f else (resolvedCount.toFloat() / fixturesList.size).coerceIn(0f, 1f)
+        val isDarkDialog = MaterialTheme.colorScheme.surface.luminance() < 0.5f
+        val fullTimeAccent = if (isDarkDialog) Color(0xFF34D399) else Color(0xFF059669)
+        val canceledAccent = if (isDarkDialog) Color(0xFFFBBF24) else Color(0xFFD97706)
 
         Dialog(
             onDismissRequest = { showScoresDialog = false },
@@ -1480,51 +1526,103 @@ fun StandingsScreen(
             Surface(
                 modifier = Modifier
                     .fillMaxWidth(0.96f)
-                    .fillMaxHeight(0.88f)
+                    .widthIn(max = 600.dp)
+                    .fillMaxHeight(0.90f)
                     .testTag("standings_scores_dialog"),
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                shape = RoundedCornerShape(26.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
                 tonalElevation = 6.dp
             ) {
                 Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                    modifier = Modifier.fillMaxSize()
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                    // Header with live progress bar
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Column {
-                            Text(AppStrings.get("enter_match_scores"), fontWeight = FontWeight.Bold, fontSize = 18.sp)
-                            Text(
-                                AppStrings.format("scores_resolved_count", resolvedCount, fixturesList.size),
-                                fontSize = 12.sp,
-                                color = MaterialTheme.colorScheme.outline
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 18.dp, end = 8.dp, top = 14.dp, bottom = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = AppStrings.get("enter_match_scores"),
+                                        style = MaterialTheme.typography.titleLarge,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Surface(
+                                            color = (if (resolvedCount == fixturesList.size && fixturesList.isNotEmpty()) fullTimeAccent else MaterialTheme.colorScheme.primary)
+                                                .copy(alpha = 0.16f),
+                                            shape = RoundedCornerShape(50)
+                                        ) {
+                                            Text(
+                                                text = AppStrings.format("scores_resolved_count", resolvedCount, fixturesList.size),
+                                                fontSize = 11.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = if (resolvedCount == fixturesList.size && fixturesList.isNotEmpty()) fullTimeAccent else MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { showScoresDialog = false }
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = AppStrings.get("close"),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                            LinearProgressIndicator(
+                                progress = { progressFraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(end = 10.dp)
+                                    .height(5.dp)
+                                    .clip(RoundedCornerShape(50)),
+                                color = if (resolvedCount == fixturesList.size && fixturesList.isNotEmpty()) fullTimeAccent else MaterialTheme.colorScheme.primary,
+                                trackColor = MaterialTheme.colorScheme.surfaceVariant
                             )
                         }
-                        IconButton(
-                            onClick = { showScoresDialog = false },
-                            modifier = Modifier.size(48.dp)
-                        ) {
-                            Text("✕", fontSize = 16.sp, fontWeight = FontWeight.Bold)
-                        }
                     }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
 
                     Column(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxWidth()
-                            .verticalScroll(rememberScrollState()),
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Button(
+                            FilledTonalButton(
                                 onClick = {
                                     val newStatus = statusMap.value.toMutableMap()
                                     val newCanceled = canceledMap.value.toMutableMap()
@@ -1538,12 +1636,22 @@ fun StandingsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(4.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = fullTimeAccent.copy(alpha = 0.16f),
+                                    contentColor = fullTimeAccent
+                                )
                             ) {
-                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(14.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text(AppStrings.get("mark_all_fulltime"), fontSize = 11.sp)
+                                Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    AppStrings.get("mark_all_fulltime"),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                             OutlinedButton(
                                 onClick = {
@@ -1559,22 +1667,31 @@ fun StandingsScreen(
                                 modifier = Modifier
                                     .weight(1f)
                                     .heightIn(min = 48.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                contentPadding = PaddingValues(4.dp)
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                             ) {
-                                Text(AppStrings.get("reset_all_pending"), fontSize = 11.sp)
+                                Text(
+                                    AppStrings.get("reset_all_pending"),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
                         }
 
                         Surface(
-                            color = MaterialTheme.colorScheme.surfaceVariant,
-                            shape = RoundedCornerShape(8.dp)
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f),
+                            shape = RoundedCornerShape(12.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Text(
                                 text = AppStrings.get("scores_explanation"),
                                 fontSize = 11.sp,
+                                lineHeight = 15.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(10.dp)
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 9.dp)
                             )
                         }
 
@@ -1583,40 +1700,56 @@ fun StandingsScreen(
                             val isCanceled = canceledMap.value[fId] == true
                             val isFullTime = !isCanceled && statusMap.value[fId] == true
                             val (hScore, aScore) = resultMap.value[fId] ?: (0 to 0)
+                            val cardBorderColor = when {
+                                isCanceled -> canceledAccent.copy(alpha = 0.55f)
+                                isFullTime -> fullTimeAccent.copy(alpha = 0.50f)
+                                else -> MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
+                            }
 
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                            Surface(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("scores_match_card_${fId}"),
+                                shape = RoundedCornerShape(18.dp),
+                                color = MaterialTheme.colorScheme.surface,
+                                border = BorderStroke(1.dp, cardBorderColor),
+                                tonalElevation = 2.dp
                             ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(14.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
+                                    // Match metadata + tappable status chip
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text(
-                                            "${AppStrings.format("game_num_short", fixture.matchweek)} • ${fixture.homeTeamShort} vs ${fixture.awayTeamShort}",
+                                            text = "${AppStrings.format("game_num_short", fixture.matchweek)} • ${fixture.league}",
                                             fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.outline
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                                         )
                                         Surface(
                                             color = when {
-                                                isCanceled -> Color(0xFFF59E0B)
-                                                isFullTime -> Color(0xFF00C853)
+                                                isCanceled -> canceledAccent
+                                                isFullTime -> fullTimeAccent
                                                 else -> MaterialTheme.colorScheme.surfaceVariant
                                             },
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.clickable {
-                                                canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, false) }
-                                                statusMap.value = statusMap.value.toMutableMap().apply { put(fId, !isFullTime) }
-                                            }
+                                            shape = RoundedCornerShape(50),
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .clip(RoundedCornerShape(50))
+                                                .clickable {
+                                                    canceledMap.value = canceledMap.value.toMutableMap().apply { put(fId, false) }
+                                                    statusMap.value = statusMap.value.toMutableMap().apply { put(fId, !isFullTime) }
+                                                }
                                         ) {
                                             Text(
                                                 text = when {
@@ -1627,35 +1760,114 @@ fun StandingsScreen(
                                                 fontSize = 11.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = if (isFullTime || isCanceled) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                                             )
                                         }
                                     }
 
+                                    // 3-column broadcast matchup hero: BOTH crests & full 2-line team names always 100% visible
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        verticalAlignment = Alignment.Top
                                     ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.weight(1f)
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(end = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
                                         ) {
-                                            TeamLogo(teamName = fixture.homeTeamName, league = fixture.league, modifier = Modifier.size(28.dp))
-                                            Text(fixture.homeTeamName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                            TeamCrestBadge(
+                                                teamName = fixture.homeTeamName,
+                                                league = fixture.league,
+                                                badgeSize = 46.dp,
+                                                modifier = Modifier.testTag("scores_home_logo_${fId}")
+                                            )
+                                            Text(
+                                                text = fixture.homeTeamName,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                lineHeight = 16.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("scores_home_name_${fId}")
+                                            )
                                         }
-                                        Text(AppStrings.get("vs_caps"), fontSize = 12.sp, color = MaterialTheme.colorScheme.outline, modifier = Modifier.padding(horizontal = 4.dp))
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                            modifier = Modifier.weight(1f)
+
+                                        Column(
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.Center,
+                                            modifier = Modifier.padding(top = 8.dp, start = 4.dp, end = 4.dp)
                                         ) {
-                                            Text(fixture.awayTeamName, fontWeight = FontWeight.Bold, fontSize = 13.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.End)
-                                            TeamLogo(teamName = fixture.awayTeamName, league = fixture.league, modifier = Modifier.size(28.dp))
+                                            Surface(
+                                                color = when {
+                                                    isCanceled -> canceledAccent.copy(alpha = 0.16f)
+                                                    isFullTime -> fullTimeAccent.copy(alpha = 0.16f)
+                                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                                },
+                                                shape = RoundedCornerShape(12.dp),
+                                                border = BorderStroke(
+                                                    1.dp,
+                                                    when {
+                                                        isCanceled -> canceledAccent.copy(alpha = 0.45f)
+                                                        isFullTime -> fullTimeAccent.copy(alpha = 0.45f)
+                                                        else -> MaterialTheme.colorScheme.outlineVariant
+                                                    }
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = when {
+                                                        isCanceled -> "CANC"
+                                                        isFullTime -> "$hScore - $aScore"
+                                                        else -> AppStrings.get("vs_caps")
+                                                    },
+                                                    fontSize = if (isFullTime) 16.sp else 12.sp,
+                                                    fontWeight = FontWeight.ExtraBold,
+                                                    color = when {
+                                                        isCanceled -> canceledAccent
+                                                        isFullTime -> fullTimeAccent
+                                                        else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                    },
+                                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                                )
+                                            }
+                                        }
+
+                                        Column(
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .padding(start = 4.dp),
+                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            TeamCrestBadge(
+                                                teamName = fixture.awayTeamName,
+                                                league = fixture.league,
+                                                badgeSize = 46.dp,
+                                                modifier = Modifier.testTag("scores_away_logo_${fId}")
+                                            )
+                                            Text(
+                                                text = fixture.awayTeamName,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                lineHeight = 16.sp,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis,
+                                                textAlign = TextAlign.Center,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("scores_away_name_${fId}")
+                                            )
                                         }
                                     }
 
+                                    // Tactile Score Stepper Row
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
                                         horizontalArrangement = Arrangement.Center,
@@ -1669,7 +1881,13 @@ fun StandingsScreen(
                                                 statusMap.value = statusMap.value.toMutableMap().apply { put(fId, true) }
                                             }
                                         )
-                                        Text(" : ", fontWeight = FontWeight.Bold, fontSize = 18.sp)
+                                        Text(
+                                            text = ":",
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 20.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(horizontal = 10.dp)
+                                        )
                                         ScoreStepperSmall(
                                             value = aScore,
                                             enabled = !isCanceled,
@@ -1692,12 +1910,12 @@ fun StandingsScreen(
                                             .fillMaxWidth()
                                             .heightIn(min = 48.dp)
                                             .testTag("match_canceled_button_${fId}"),
-                                        shape = RoundedCornerShape(10.dp),
+                                        shape = RoundedCornerShape(12.dp),
                                         colors = ButtonDefaults.outlinedButtonColors(
-                                            containerColor = if (isCanceled) Color(0xFFF59E0B) else Color.Transparent,
-                                            contentColor = if (isCanceled) Color.White else Color(0xFFF59E0B)
+                                            containerColor = if (isCanceled) canceledAccent else Color.Transparent,
+                                            contentColor = if (isCanceled) Color.White else canceledAccent
                                         ),
-                                        border = BorderStroke(1.dp, Color(0xFFF59E0B))
+                                        border = BorderStroke(1.dp, canceledAccent.copy(alpha = 0.75f))
                                     ) {
                                         Text(
                                             text = if (isCanceled) AppStrings.get("match_canceled_checked") else AppStrings.get("match_canceled_btn"),
@@ -1710,24 +1928,36 @@ fun StandingsScreen(
                         }
                     }
 
-                    Button(
-                        onClick = {
-                            showScoresDialog = false
-                            viewModel.saveMatchScoresAndCalculateStandingsLocally(
-                                resultMap = resultMap.value,
-                                statusMap = statusMap.value,
-                                canceledMap = canceledMap.value
-                            )
-                        },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("standings_calculate_button"),
-                        shape = RoundedCornerShape(12.dp)
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(AppStrings.get("calculate_standings"), fontWeight = FontWeight.Bold)
+                        Button(
+                            onClick = {
+                                showScoresDialog = false
+                                viewModel.saveMatchScoresAndCalculateStandingsLocally(
+                                    resultMap = resultMap.value,
+                                    statusMap = statusMap.value,
+                                    canceledMap = canceledMap.value
+                                )
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp)
+                                .heightIn(min = 50.dp)
+                                .testTag("standings_calculate_button"),
+                            shape = RoundedCornerShape(14.dp)
+                        ) {
+                            Icon(Icons.Default.CalendarToday, contentDescription = null, modifier = Modifier.size(17.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                AppStrings.get("calculate_standings"),
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
                 }
             }
@@ -1977,16 +2207,46 @@ fun ScoreStepperSmall(
     enabled: Boolean = true,
     onValueChange: (Int) -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    Surface(
+        color = if (enabled) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.75f)
+        else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.65f))
     ) {
-        IconButton(onClick = { if (value > 0) onValueChange(value - 1) }, enabled = enabled) {
-            Text("-", fontWeight = FontWeight.Bold, fontSize = 16.sp)
-        }
-        Text(text = value.toString(), fontWeight = FontWeight.Bold, fontSize = 14.sp)
-        IconButton(onClick = { onValueChange(value + 1) }, enabled = enabled) {
-            Text("+", fontWeight = FontWeight.Bold, fontSize = 16.sp)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            IconButton(
+                onClick = { if (value > 0) onValueChange(value - 1) },
+                enabled = enabled && value > 0
+            ) {
+                Text(
+                    text = "−",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp,
+                    color = if (enabled && value > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                )
+            }
+            Text(
+                text = value.toString(),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 18.sp,
+                textAlign = TextAlign.Center,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.outline,
+                modifier = Modifier.widthIn(min = 26.dp)
+            )
+            IconButton(
+                onClick = { onValueChange(value + 1) },
+                enabled = enabled
+            ) {
+                Text(
+                    text = "+",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp,
+                    color = if (enabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                )
+            }
         }
     }
 }
