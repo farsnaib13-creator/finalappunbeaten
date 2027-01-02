@@ -44,11 +44,17 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
@@ -2484,16 +2490,16 @@ fun AdminStandingsTab(
                 val adminTakeSubtitle = when {
                     isPercentInputMode && adminTakeVal > 0.0 && totalCollectedNfk > 0.0 -> {
                         val takeNfk = totalCollectedNfk * adminTakeVal / 100.0
-                        "${PrizeCalculator.formatNakfaCompact(takeNfk)} of ${PrizeCalculator.formatNakfaCompact(totalCollectedNfk)} • Hidden from users"
+                        "${PrizeCalculator.formatNakfaCompact(takeNfk)} • Hidden"
                     }
                     isPercentInputMode && adminTakeVal > 0.0 -> {
-                        "${PrizeCalculator.formatPercent(adminTakeVal)} deducted • Hidden from users"
+                        "${PrizeCalculator.formatPercent(adminTakeVal)} • Hidden"
                     }
                     !isPercentInputMode && adminTakeVal > 0.0 && effectiveGrossTotal > 0.0 -> {
                         val takePct = (adminTakeVal * 100.0) / effectiveGrossTotal
-                        "${PrizeCalculator.formatPercent(takePct)} of ${PrizeCalculator.formatNakfaCompact(effectiveGrossTotal)} • Hidden from users"
+                        "${PrizeCalculator.formatPercent(takePct)} of total • Hidden"
                     }
-                    else -> "Optional share deducted before player prizes"
+                    else -> "Deducted before prizes"
                 }
 
                 // Prize Pool Setup Card (Collection + Admin Take + 1st - 5th)
@@ -2614,10 +2620,11 @@ fun AdminStandingsTab(
                                             text = "COLLECTED",
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.5.sp,
+                                            letterSpacing = 0.4.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = PrizeCalculator.formatNakfaCompact(totalCollectedNfk),
@@ -2625,6 +2632,7 @@ fun AdminStandingsTab(
                                             fontWeight = FontWeight.ExtraBold,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
@@ -2632,6 +2640,7 @@ fun AdminStandingsTab(
                                             fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -2655,10 +2664,11 @@ fun AdminStandingsTab(
                                             text = "PLAYER POOL",
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.5.sp,
+                                            letterSpacing = 0.4.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = if (isPercentInputMode) {
@@ -2670,6 +2680,7 @@ fun AdminStandingsTab(
                                             fontWeight = FontWeight.ExtraBold,
                                             color = adminPrizeColor,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
@@ -2683,6 +2694,7 @@ fun AdminStandingsTab(
                                             fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -2711,10 +2723,11 @@ fun AdminStandingsTab(
                                             text = if (isPercentInputMode) "ALLOCATED" else "PRIZES SET",
                                             fontSize = 9.5.sp,
                                             fontWeight = FontWeight.Bold,
-                                            letterSpacing = 0.5.sp,
+                                            letterSpacing = 0.4.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
-                                            softWrap = false
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
                                             text = if (isPercentInputMode) {
@@ -2726,6 +2739,7 @@ fun AdminStandingsTab(
                                             fontWeight = FontWeight.ExtraBold,
                                             color = bannerAccent,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
@@ -2739,6 +2753,7 @@ fun AdminStandingsTab(
                                             fontSize = 10.sp,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                                             maxLines = 1,
+                                            softWrap = false,
                                             overflow = TextOverflow.Ellipsis
                                         )
                                     }
@@ -2884,7 +2899,7 @@ fun AdminStandingsTab(
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
@@ -2902,8 +2917,12 @@ fun AdminStandingsTab(
                                         )
                                     }
                                 }
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
                                     Row(
+                                        modifier = Modifier.fillMaxWidth(),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
@@ -2913,7 +2932,9 @@ fun AdminStandingsTab(
                                             fontSize = 13.sp,
                                             color = MaterialTheme.colorScheme.onSurface,
                                             maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
+                                            softWrap = false,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
                                         )
                                         Surface(
                                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
@@ -2921,10 +2942,12 @@ fun AdminStandingsTab(
                                         ) {
                                             Text(
                                                 text = "PRIVATE",
-                                                fontSize = 9.sp,
+                                                fontSize = 8.5.sp,
                                                 fontWeight = FontWeight.Bold,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                                maxLines = 1,
+                                                softWrap = false,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
                                             )
                                         }
                                     }
@@ -2933,57 +2956,15 @@ fun AdminStandingsTab(
                                         fontSize = 11.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
-                                OutlinedTextField(
+                                AdminCompactNumberField(
                                     value = tempAdminTake,
-                                    onValueChange = { raw ->
-                                        val cleaned = if (isPercentInputMode) {
-                                            val sb = StringBuilder()
-                                            var dot = false
-                                            for (c in raw) {
-                                                if (c.isDigit()) sb.append(c)
-                                                else if (c == '.' && !dot) {
-                                                    dot = true
-                                                    sb.append(c)
-                                                }
-                                            }
-                                            sb.toString()
-                                        } else {
-                                            raw.filter { c -> c.isDigit() }
-                                        }
-                                        tempAdminTake = cleaned
-                                    },
-                                    placeholder = {
-                                        Text(
-                                            text = "0",
-                                            fontSize = 13.sp,
-                                            textAlign = TextAlign.End,
-                                            modifier = Modifier.fillMaxWidth()
-                                        )
-                                    },
-                                    suffix = {
-                                        Text(
-                                            text = if (isPercentInputMode) "%" else "Nfk",
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    },
-                                    keyboardOptions = KeyboardOptions(
-                                        keyboardType = if (isPercentInputMode) KeyboardType.Decimal else KeyboardType.Number
-                                    ),
-                                    singleLine = true,
-                                    shape = RoundedCornerShape(10.dp),
-                                    textStyle = TextStyle(
-                                        fontSize = 14.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        textAlign = TextAlign.End
-                                    ),
-                                    modifier = Modifier
-                                        .widthIn(min = 104.dp, max = 140.dp)
-                                        .testTag("admin_prize_take_input")
+                                    onValueChange = { tempAdminTake = it },
+                                    isPercentMode = isPercentInputMode,
+                                    inputTestTag = "admin_prize_take_input"
                                 )
                             }
                         }
@@ -3750,22 +3731,42 @@ fun AdminStandingsTab(
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Text("Total Collected", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = "Total Collected",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    softWrap = false,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
                                 Text(
                                     text = PrizeCalculator.formatNakfaCompact(totalCollectedNfk),
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onSurface
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                             if (confirmTake > 0.0) {
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Text("Admin Take (Private)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    Text(
+                                        text = "Admin Take (Private)",
+                                        fontSize = 12.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        softWrap = false,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
                                     val takeLabel = if (isPctConfirm) {
                                         if (totalCollectedNfk > 0.0) {
                                             "${PrizeCalculator.formatPercent(confirmTake)} (${PrizeCalculator.formatNakfaCompact(totalCollectedNfk * confirmTake / 100.0)})"
@@ -3780,7 +3781,9 @@ fun AdminStandingsTab(
                                         text = takeLabel,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
-                                        color = MaterialTheme.colorScheme.onSurface
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
@@ -3791,19 +3794,20 @@ fun AdminStandingsTab(
                         val (bg, fg) = colors
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Row(
+                                modifier = Modifier.weight(1f),
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 Surface(color = bg, shape = CircleShape, modifier = Modifier.size(24.dp)) {
                                     Box(contentAlignment = Alignment.Center) {
-                                        Text("$rankNum", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = fg)
+                                        Text("$rankNum", fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, color = fg, maxLines = 1, softWrap = false)
                                     }
                                 }
-                                Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                                Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis)
                             }
                             val tierText = when {
                                 isPctConfirm && amount > 0.0 && totalCollectedNfk > 0.0 ->
@@ -3817,17 +3821,27 @@ fun AdminStandingsTab(
                                 text = tierText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
-                                color = if (amount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                color = if (amount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                softWrap = false
                             )
                         }
                     }
                     HorizontalDivider()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Player Prizes", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "Player Prizes",
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
                         val totalText = if (isPctConfirm) {
                             PrizeCalculator.formatPercent(confirmTotal)
                         } else if (confirmTotal > 0.0 && confirmGross > 0.0) {
@@ -3839,7 +3853,9 @@ fun AdminStandingsTab(
                             text = totalText,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -4132,6 +4148,108 @@ private fun AdminPointsAndPrizeRow(
 }
 
 @Composable
+private fun AdminCompactNumberField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    isPercentMode: Boolean,
+    inputTestTag: String,
+    modifier: Modifier = Modifier
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val focusRequester = remember { FocusRequester() }
+    val interactionSource = remember { MutableInteractionSource() }
+    val borderColor = if (isFocused) {
+        MaterialTheme.colorScheme.primary
+    } else {
+        MaterialTheme.colorScheme.outlineVariant
+    }
+    val borderWidth = if (isFocused) 1.5.dp else 1.dp
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(borderWidth, borderColor),
+        modifier = modifier
+            .width(108.dp)
+            .heightIn(min = 48.dp)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null
+            ) {
+                focusRequester.requestFocus()
+            }
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                if (value.isEmpty()) {
+                    Text(
+                        text = "0",
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                }
+                BasicTextField(
+                    value = value,
+                    onValueChange = { raw ->
+                        val cleaned = if (isPercentMode) {
+                            val sb = StringBuilder()
+                            var dot = false
+                            for (c in raw) {
+                                if (c.isDigit()) sb.append(c)
+                                else if (c == '.' && !dot) {
+                                    dot = true
+                                    sb.append(c)
+                                }
+                            }
+                            sb.toString()
+                        } else {
+                            raw.filter { c -> c.isDigit() }
+                        }
+                        onValueChange(cleaned)
+                    },
+                    singleLine = true,
+                    textStyle = TextStyle(
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        textAlign = TextAlign.End
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = if (isPercentMode) KeyboardType.Decimal else KeyboardType.Number
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester)
+                        .onFocusChanged { isFocused = it.isFocused }
+                        .testTag(inputTestTag)
+                )
+            }
+            Text(
+                text = if (isPercentMode) "%" else "Nfk",
+                fontSize = 11.sp,
+                fontWeight = FontWeight.Bold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                softWrap = false
+            )
+        }
+    }
+}
+
+@Composable
 private fun AdminPrizeTierInputRow(
     rankNumber: Int,
     placeLabel: String,
@@ -4166,7 +4284,7 @@ private fun AdminPrizeTierInputRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 4.dp),
+                .padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -4186,13 +4304,17 @@ private fun AdminPrizeTierInputRow(
                     )
                 }
             }
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
                 Text(
                     text = placeLabel,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     color = MaterialTheme.colorScheme.onSurface,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
@@ -4200,57 +4322,15 @@ private fun AdminPrizeTierInputRow(
                     fontSize = 11.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
+                    softWrap = false,
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            OutlinedTextField(
+            AdminCompactNumberField(
                 value = value,
-                onValueChange = { raw ->
-                    val cleaned = if (isPercentMode) {
-                        val sb = StringBuilder()
-                        var dot = false
-                        for (c in raw) {
-                            if (c.isDigit()) sb.append(c)
-                            else if (c == '.' && !dot) {
-                                dot = true
-                                sb.append(c)
-                            }
-                        }
-                        sb.toString()
-                    } else {
-                        raw.filter { c -> c.isDigit() }
-                    }
-                    onValueChange(cleaned)
-                },
-                placeholder = {
-                    Text(
-                        text = "0",
-                        fontSize = 13.sp,
-                        textAlign = TextAlign.End,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                },
-                suffix = {
-                    Text(
-                        text = if (isPercentMode) "%" else "Nfk",
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                },
-                keyboardOptions = KeyboardOptions(
-                    keyboardType = if (isPercentMode) KeyboardType.Decimal else KeyboardType.Number
-                ),
-                singleLine = true,
-                shape = RoundedCornerShape(10.dp),
-                textStyle = TextStyle(
-                    fontSize = 14.sp,
-                    fontWeight = FontWeight.Bold,
-                    textAlign = TextAlign.End
-                ),
-                modifier = Modifier
-                    .widthIn(min = 104.dp, max = 140.dp)
-                    .testTag(inputTestTag)
+                onValueChange = onValueChange,
+                isPercentMode = isPercentMode,
+                inputTestTag = inputTestTag
             )
         }
     }

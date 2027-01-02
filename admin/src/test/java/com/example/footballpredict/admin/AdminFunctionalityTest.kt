@@ -2532,6 +2532,8 @@ class AdminFunctionalityTest {
 
         composeTestRule.onNodeWithTag("admin_standings_list")
             .performScrollToNode(hasTestTag("admin_standings_row_PctWinner"))
+        composeTestRule.onNodeWithTag("admin_standings_list").performTouchInput { swipeUp() }
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_standings_prize_PctWinner", useUnmergedTree = true)
             .assertIsDisplayed()
             .assertTextEquals("50%")
@@ -2539,8 +2541,8 @@ class AdminFunctionalityTest {
         // Expand row and verify styled match breakdown badge pill (no circle fill)
         composeTestRule.onNodeWithTag("admin_standings_row_PctWinner").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("admin_standings_list")
-            .performScrollToNode(hasTestTag("admin_standings_row_PctWinner"))
+        composeTestRule.onNodeWithTag("admin_standings_list").performTouchInput { swipeUp() }
+        composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("admin_standings_match_badge_PctWinner_0", useUnmergedTree = true)
             .assertIsDisplayed()
             .assert(hasContentDescription("+3 (Exact!)"))
