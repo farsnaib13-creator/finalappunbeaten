@@ -57,7 +57,8 @@ object AdminSettings {
         val fourthPrize: String = "",
         val fifthPrize: String = "",
         val prizeMode: String = "NAKFA",
-        val entryFee: String = ""
+        val entryFee: String = "",
+        val adminTake: String = ""
     )
 
     private data class MatchweekState(
@@ -74,7 +75,8 @@ object AdminSettings {
         val fourthPrize: String = "",
         val fifthPrize: String = "",
         val prizeMode: String = "NAKFA",
-        val entryFee: String = ""
+        val entryFee: String = "",
+        val adminTake: String = ""
     ) {
         fun toSnapshot(): MatchweekStateSnapshot = MatchweekStateSnapshot(
             batchId = batchId,
@@ -90,7 +92,8 @@ object AdminSettings {
             fourthPrize = fourthPrize,
             fifthPrize = fifthPrize,
             prizeMode = prizeMode,
-            entryFee = entryFee
+            entryFee = entryFee,
+            adminTake = adminTake
         )
     }
 
@@ -144,6 +147,9 @@ object AdminSettings {
     private val _entryFee = MutableStateFlow("")
     val entryFee: StateFlow<String> = _entryFee.asStateFlow()
 
+    private val _adminTake = MutableStateFlow("")
+    val adminTake: StateFlow<String> = _adminTake.asStateFlow()
+
     private val _hasFallbackPasscode = MutableStateFlow(false)
     val hasFallbackPasscode: StateFlow<Boolean> = _hasFallbackPasscode.asStateFlow()
 
@@ -174,6 +180,7 @@ object AdminSettings {
         _fifthPrize.value = state.fifthPrize
         _prizeMode.value = state.prizeMode
         _entryFee.value = state.entryFee
+        _adminTake.value = state.adminTake
     }
 
     @Synchronized
@@ -195,6 +202,7 @@ object AdminSettings {
                 put("fifthPrize", st.fifthPrize)
                 put("prizeMode", st.prizeMode)
                 put("entryFee", st.entryFee)
+                put("adminTake", st.adminTake)
             })
         }
         return root.toString()
@@ -226,7 +234,8 @@ object AdminSettings {
                         fourthPrize = obj.optString("fourthPrize", ""),
                         fifthPrize = obj.optString("fifthPrize", ""),
                         prizeMode = obj.optString("prizeMode", "NAKFA").ifBlank { "NAKFA" },
-                        entryFee = obj.optString("entryFee", "")
+                        entryFee = obj.optString("entryFee", ""),
+                        adminTake = obj.optString("adminTake", "")
                     )
                 }
             }
@@ -311,7 +320,8 @@ object AdminSettings {
             fourthPrize = sanitizePrizeInput(snapshot.fourthPrize, allowDecimal),
             fifthPrize = sanitizePrizeInput(snapshot.fifthPrize, allowDecimal),
             prizeMode = resolvedMode,
-            entryFee = snapshot.entryFee.filter { it.isDigit() }
+            entryFee = snapshot.entryFee.filter { it.isDigit() },
+            adminTake = sanitizePrizeInput(snapshot.adminTake, allowDecimal)
         )
         mwStates[matchweek] = restored
         if (selectMatchweek) {
@@ -444,7 +454,8 @@ object AdminSettings {
         fourth: String = "",
         fifth: String = "",
         matchweek: Int = _selectedMatchweek.value,
-        mode: String? = null
+        mode: String? = null,
+        adminTake: String? = null
     ) {
         val current = getOrCreateMwState(matchweek)
         val resolvedMode = when {
@@ -458,13 +469,19 @@ object AdminSettings {
         val p3 = sanitizePrizeInput(third, allowDecimal)
         val p4 = sanitizePrizeInput(fourth, allowDecimal)
         val p5 = sanitizePrizeInput(fifth, allowDecimal)
+        val resolvedTake = if (adminTake != null) {
+            sanitizePrizeInput(adminTake, allowDecimal)
+        } else {
+            current.adminTake
+        }
         mwStates[matchweek] = current.copy(
             firstPrize = p1,
             secondPrize = p2,
             thirdPrize = p3,
             fourthPrize = p4,
             fifthPrize = p5,
-            prizeMode = resolvedMode
+            prizeMode = resolvedMode,
+            adminTake = resolvedTake
         )
         if (_selectedMatchweek.value == matchweek) {
             _firstPrize.value = p1
@@ -473,6 +490,22 @@ object AdminSettings {
             _fourthPrize.value = p4
             _fifthPrize.value = p5
             _prizeMode.value = resolvedMode
+            _adminTake.value = resolvedTake
+        }
+        val statesJson = serializeMwStates()
+        persist { prefs ->
+            prefs[KEY_MW_STATES_JSON] = statesJson
+        }
+    }
+
+    @Synchronized
+    fun setAdminTake(take: String, matchweek: Int = _selectedMatchweek.value) {
+        val current = getOrCreateMwState(matchweek)
+        val allowDecimal = current.prizeMode.equals("PERCENT", ignoreCase = true)
+        val cleanTake = sanitizePrizeInput(take, allowDecimal)
+        mwStates[matchweek] = current.copy(adminTake = cleanTake)
+        if (_selectedMatchweek.value == matchweek) {
+            _adminTake.value = cleanTake
         }
         val statesJson = serializeMwStates()
         persist { prefs ->

@@ -18,7 +18,9 @@ data class PrizePools(
     val secondDecimal: Double = second.toDouble(),
     val thirdDecimal: Double = third.toDouble(),
     val fourthDecimal: Double = fourth.toDouble(),
-    val fifthDecimal: Double = fifth.toDouble()
+    val fifthDecimal: Double = fifth.toDouble(),
+    val adminTake: Double = 0.0,
+    val totalCollected: Double = 0.0
 ) {
     val isPercentMode: Boolean
         get() = mode.equals(MODE_PERCENT, ignoreCase = true)
@@ -47,8 +49,40 @@ data class PrizePools(
     fun hasAnyPositivePrize(): Boolean = asDecimalList().any { it > 0.0 }
 
     /**
+     * Gross Nakfa denominator used to convert player Nakfa tiers into user-facing percentages.
+     * Accounts for total money collected (e.g. 50 Nfk × users entered) and admin take:
+     * gross = max(totalCollected, sum(1st..5th) + adminTake).
+     */
+    fun grossPoolDenominatorBd(): BigDecimal {
+        val prizesSumBd = asDecimalList().fold(BigDecimal.ZERO) { acc, v ->
+            acc.add(BigDecimal.valueOf(v.coerceAtLeast(0.0)))
+        }
+        val takeBd = BigDecimal.valueOf(adminTake.coerceAtLeast(0.0))
+        val allocatedGrossBd = prizesSumBd.add(takeBd)
+        val collectedBd = BigDecimal.valueOf(totalCollected.coerceAtLeast(0.0))
+        return if (collectedBd > allocatedGrossBd) collectedBd else allocatedGrossBd
+    }
+
+    fun grossPoolDenominator(): Double = grossPoolDenominatorBd().toDouble()
+
+    /**
+     * Net share available for players after subtracting Admin Take.
+     * In NAKFA mode: (totalCollected - adminTake).coerceAtLeast(0.0).
+     * In PERCENT mode: (100.0 - adminTake).coerceAtLeast(0.0).
+     */
+    fun availableForPlayers(): Double {
+        val safeTake = adminTake.coerceAtLeast(0.0)
+        return if (isPercentMode) {
+            (100.0 - safeTake).coerceAtLeast(0.0)
+        } else {
+            (totalCollected.coerceAtLeast(0.0) - safeTake).coerceAtLeast(0.0)
+        }
+    }
+
+    /**
      * Converts either Nakfa amounts or direct Percentage inputs into 5 tier percentage weights
-     * (each 0.0..100.0) so the User App ONLY receives percentage shares and never the total Nakfa pool.
+     * (each 0.0..100.0) of the GROSS collected pool so the User App ONLY receives the users'
+     * exact share percentages and NEVER receives admin take or Nakfa totals.
      */
     fun toPercentageWeights(): List<Double> {
         val raw = asDecimalList()
@@ -61,16 +95,14 @@ data class PrizePools(
                     .toDouble()
             }
         }
-        val totalBd = raw.fold(BigDecimal.ZERO) { acc, v ->
-            acc.add(BigDecimal.valueOf(v.coerceAtLeast(0.0)))
-        }
-        if (totalBd <= BigDecimal.ZERO) return listOf(0.0, 0.0, 0.0, 0.0, 0.0)
+        val grossBd = grossPoolDenominatorBd()
+        if (grossBd <= BigDecimal.ZERO) return listOf(0.0, 0.0, 0.0, 0.0, 0.0)
         val hundred = BigDecimal.valueOf(100L)
         return raw.map { v ->
             if (v <= 0.0) 0.0
             else BigDecimal.valueOf(v)
                 .multiply(hundred)
-                .divide(totalBd, 6, RoundingMode.HALF_UP)
+                .divide(grossBd, 6, RoundingMode.HALF_UP)
                 .toDouble()
         }
     }
@@ -112,6 +144,7 @@ data class PrizePools(
     companion object {
         const val MODE_NAKFA = "NAKFA"
         const val MODE_PERCENT = "PERCENT"
+        const val DEFAULT_ENTRY_FEE_NAKFA = 50
 
         fun fromStrings(
             first: String,
@@ -119,13 +152,16 @@ data class PrizePools(
             third: String,
             fourth: String = "",
             fifth: String = "",
-            mode: String = MODE_NAKFA
+            mode: String = MODE_NAKFA,
+            adminTake: String = "",
+            totalCollected: Double = 0.0
         ): PrizePools {
             val d1 = (first.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
             val d2 = (second.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
             val d3 = (third.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
             val d4 = (fourth.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
             val d5 = (fifth.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
+            val dTake = (adminTake.trim().toDoubleOrNull() ?: 0.0).coerceAtLeast(0.0)
             val normalizedMode = if (mode.equals(MODE_PERCENT, ignoreCase = true)) MODE_PERCENT else MODE_NAKFA
             return PrizePools(
                 first = d1.toInt(),
@@ -138,7 +174,9 @@ data class PrizePools(
                 secondDecimal = d2,
                 thirdDecimal = d3,
                 fourthDecimal = d4,
-                fifthDecimal = d5
+                fifthDecimal = d5,
+                adminTake = dTake,
+                totalCollected = totalCollected.coerceAtLeast(0.0)
             )
         }
     }
@@ -196,10 +234,8 @@ object PrizeCalculator {
         if (pools.isPercentMode) {
             return computeSharesFromTierValues(ranked, raw)
         }
-        val totalBd = raw.fold(BigDecimal.ZERO) { acc, v ->
-            acc.add(BigDecimal.valueOf(v.coerceAtLeast(0.0)))
-        }
-        if (totalBd <= BigDecimal.ZERO) {
+        val grossBd = pools.grossPoolDenominatorBd()
+        if (raw.sum() <= 0.0 || grossBd <= BigDecimal.ZERO) {
             return ranked.associate { it.first to 0.0 }
         }
         val hundred = BigDecimal.valueOf(100L)
@@ -222,7 +258,7 @@ object PrizeCalculator {
             val payoutPct = if (combinedNakfa > BigDecimal.ZERO && k > 0) {
                 combinedNakfa
                     .multiply(hundred)
-                    .divide(totalBd.multiply(BigDecimal.valueOf(k.toLong())), 2, RoundingMode.DOWN)
+                    .divide(grossBd.multiply(BigDecimal.valueOf(k.toLong())), 2, RoundingMode.DOWN)
                     .toDouble()
             } else {
                 0.0

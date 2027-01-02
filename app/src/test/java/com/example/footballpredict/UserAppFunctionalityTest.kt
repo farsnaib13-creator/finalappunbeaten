@@ -121,7 +121,13 @@ class UserAppFunctionalityTest {
                 }
             }
             is String -> JSONObject.quote(value)
-            is Number, is Boolean -> value.toString()
+            is Int, is Long, is Short, is Byte -> value.toString()
+            is Number -> {
+                val d = value.toDouble()
+                val bd = java.math.BigDecimal.valueOf(d).stripTrailingZeros()
+                if (bd.compareTo(java.math.BigDecimal.ZERO) == 0) "0" else bd.toPlainString()
+            }
+            is Boolean -> value.toString()
             else -> JSONObject.quote(value.toString())
         }
         val mac = javax.crypto.Mac.getInstance("HmacSHA256")
@@ -4026,6 +4032,101 @@ class UserAppFunctionalityTest {
                 .assertIsDisplayed()
                 .assertTextEquals(awayName)
         }
+    }
+
+    @Test
+    fun userAppStandings_displaysFixedAdminTakeAdjustedPercentagesWithoutShowingAdminTake(): Unit = runBlocking {
+        // Seed matchweek 13 fixture
+        runBlocking(Dispatchers.IO) {
+            db.footballDao().insertTeams(
+                listOf(
+                    TeamEntity(3001, "Arsenal", "ARS", ""),
+                    TeamEntity(3002, "Chelsea", "CHE", "")
+                )
+            )
+            db.footballDao().insertFixtures(
+                listOf(
+                    FixtureEntity(
+                        id = 3101,
+                        matchweek = 13,
+                        homeTeamId = 3001,
+                        awayTeamId = 3002,
+                        kickoffTimestamp = System.currentTimeMillis() - 3_600_000L
+                    )
+                )
+            )
+            AppSettings.setActiveMatchweek(13, "mw_13")
+        }
+
+        // Admin exported percentages calculated after hidden 20% Admin Take (50%, 20%, 10% = 80% total to players)
+        val adminSyncPayload = signAsAdminForTest(JSONObject().apply {
+            put("type", "FP_STANDINGS_RESULTS_EXPORT")
+            put("fromAdmin", true)
+            put("isLocked", true)
+            put("isStandingsShare", true)
+            put("batchId", "mw_13_admin_take")
+            put("matchweek", 13)
+            put("prizeMode", "PERCENT")
+            put("prizePercent", JSONObject().apply {
+                put("first", 50.0)
+                put("second", 20.0)
+                put("third", 10.0)
+                put("fourth", 0.0)
+                put("fifth", 0.0)
+            })
+            put("results", JSONArray().apply {
+                put(JSONObject().apply { put("fixtureId", 3101); put("homeScore", 2); put("awayScore", 1); put("isCanceled", false) })
+            })
+            put("allPredictions", JSONArray().apply {
+                put(JSONObject().apply {
+                    put("username", "TieAlpha"); put("deviceId", "dev-a")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 3101); put("homeScore", 2); put("awayScore", 1) })
+                    })
+                })
+                put(JSONObject().apply {
+                    put("username", "TieBeta"); put("deviceId", "dev-b")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 3101); put("homeScore", 2); put("awayScore", 1) })
+                    })
+                })
+                put(JSONObject().apply {
+                    put("username", "ThirdPlace"); put("deviceId", "dev-c")
+                    put("predictions", JSONArray().apply {
+                        put(JSONObject().apply { put("fixtureId", 3101); put("homeScore", 1); put("awayScore", 0) })
+                    })
+                })
+            })
+        }).toString()
+
+        val standingsVm = StandingsViewModel(app)
+        standingsVm.processScannedAdminResultsQr(adminSyncPayload)
+        waitUntil { standingsVm.standingsSnapshot.value.rankedLeaderboard.size == 3 }
+
+        // Verify exact tie-split math on non-100% weights: 2-way tie for 1st = (50+20)/2 = 35%, 3rd = 10%
+        val snapshot = standingsVm.standingsSnapshot.value
+        assertEquals(35.0, snapshot.sharesByRank[1]!!, 0.001)
+        assertEquals(10.0, snapshot.sharesByRank[3]!!, 0.001)
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                StandingsScreen(viewModel = standingsVm)
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        // Prize Shares banner MUST show 50%, 20%, 10% (NOT re-normalized 62.5%/25%/12.5%)
+        composeTestRule.onNodeWithTag("standings_prize_shares_card").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_1", useUnmergedTree = true).assertTextEquals("50%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_2", useUnmergedTree = true).assertTextEquals("20%")
+        composeTestRule.onNodeWithTag("standings_prize_tier_pct_3", useUnmergedTree = true).assertTextEquals("10%")
+
+        // User App must NEVER display "Admin Take" anywhere
+        assertTrue(
+            composeTestRule.onAllNodesWithText("Admin Take", substring = true, ignoreCase = true)
+                .fetchSemanticsNodes()
+                .isEmpty()
+        )
     }
 }
 

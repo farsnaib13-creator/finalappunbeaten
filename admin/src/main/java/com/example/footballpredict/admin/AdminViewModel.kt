@@ -86,6 +86,24 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
     val fifthPrize: StateFlow<String> = AdminSettings.fifthPrize
     val prizeMode: StateFlow<String> = AdminSettings.prizeMode
     val entryFee: StateFlow<String> = AdminSettings.entryFee
+    val adminTake: StateFlow<String> = AdminSettings.adminTake
+
+    fun effectiveEntryFeeNakfa(): Int =
+        entryFee.value.trim().toIntOrNull()?.takeIf { it > 0 } ?: PrizePools.DEFAULT_ENTRY_FEE_NAKFA
+
+    fun buildCurrentPrizePools(userCount: Int): PrizePools {
+        val collected = (effectiveEntryFeeNakfa() * userCount.coerceAtLeast(0)).toDouble()
+        return PrizePools.fromStrings(
+            first = firstPrize.value.trim(),
+            second = secondPrize.value.trim(),
+            third = thirdPrize.value.trim(),
+            fourth = fourthPrize.value.trim(),
+            fifth = fifthPrize.value.trim(),
+            mode = prizeMode.value,
+            adminTake = adminTake.value.trim(),
+            totalCollected = collected
+        )
+    }
 
     fun setEntryFee(fee: String) {
         val clean = fee.filter { it.isDigit() }
@@ -101,15 +119,20 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
         AdminSettings.setPrizeMode(mode, selectedMatchweek.value)
     }
 
+    fun setAdminTake(take: String) {
+        AdminSettings.setAdminTake(take, selectedMatchweek.value)
+    }
+
     fun setPrizes(
         first: String,
         second: String,
         third: String,
         fourth: String = "",
         fifth: String = "",
-        mode: String? = null
+        mode: String? = null,
+        adminTake: String? = null
     ) {
-        AdminSettings.setPrizes(first, second, third, fourth, fifth, selectedMatchweek.value, mode)
+        AdminSettings.setPrizes(first, second, third, fourth, fifth, selectedMatchweek.value, mode, adminTake)
         _statusMessage.value = "Prizes saved for Game #${selectedMatchweek.value}!"
     }
 
@@ -120,7 +143,8 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             thirdPrize.value,
             fourthPrize.value,
             fifthPrize.value,
-            prizeMode.value
+            prizeMode.value,
+            adminTake.value
         ).hasAnyPositivePrize()
 
     private val _statusMessage = MutableStateFlow<String?>(null)
@@ -1378,14 +1402,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                         put("predictionsJson", p.predictionsJson)
                     })
                 }
-                val pools = PrizePools.fromStrings(
-                    firstPrize.value,
-                    secondPrize.value,
-                    thirdPrize.value,
-                    fourthPrize.value,
-                    fifthPrize.value,
-                    prizeMode.value
-                )
+                val pools = buildCurrentPrizePools(preds.size)
                 val mwFixtures = dao.getFixturesForMatchweekOnce(mw)
                 val fixtureRefs = mwFixtures.map {
                     com.example.footballpredict.admin.util.MatchCompatibilityValidator.FixtureRef(
@@ -1456,14 +1473,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
                 val lockedAt = AdminSettings.lockedAtTimestamp.value ?: System.currentTimeMillis()
                 val batchId = AdminSettings.currentBatchId.value.take(14)
 
-                val pools = PrizePools.fromStrings(
-                    firstPrize.value,
-                    secondPrize.value,
-                    thirdPrize.value,
-                    fourthPrize.value,
-                    fifthPrize.value,
-                    prizeMode.value
-                )
+                val pools = buildCurrentPrizePools(preds.size)
                 val hasPositivePrize = pools.hasAnyPositivePrize()
 
                 val allEntriesArr = JSONArray().apply {
@@ -2085,13 +2095,7 @@ class AdminViewModel(application: Application) : AndroidViewModel(application) {
             val matchResults = dao.getMatchResultsForMatchweek(matchweek).first()
             val userPredictions = dao.getPredictionsForMatchweek(matchweek).first()
 
-            val fPrize = firstPrize.value.trim()
-            val sPrize = secondPrize.value.trim()
-            val tPrize = thirdPrize.value.trim()
-            val foPrize = fourthPrize.value.trim()
-            val fiPrize = fifthPrize.value.trim()
-
-            val pools = PrizePools.fromStrings(fPrize, sPrize, tPrize, foPrize, fiPrize, prizeMode.value)
+            val pools = buildCurrentPrizePools(userPredictions.size)
             if (requirePrizes && !pools.hasAnyPositivePrize()) {
                 return@withContext null
             }

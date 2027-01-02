@@ -220,6 +220,7 @@ object PredictionBackupManager {
                 })
                 put("prizeMode", mwState.prizeMode)
                 put("entryFee", mwState.entryFee)
+                put("adminTake", mwState.adminTake)
                 put("fixtures", fixturesArr)
                 put("predictions", predsArr)
                 put("results", resultsArr)
@@ -930,6 +931,7 @@ object PredictionBackupManager {
                 val bkStandingsCalc = json.optBoolean("isStandingsCalculated", false)
                 val bkStandingsPdf = json.optBoolean("isStandingsPdfSaved", false)
                 val bkEntryFee = json.optString("entryFee", "")
+                val bkAdminTake = json.optString("adminTake", "")
 
                 AdminSettings.restoreMatchweekState(
                     matchweek = targetMw,
@@ -947,7 +949,8 @@ object PredictionBackupManager {
                         fourthPrize = resolvedP4,
                         fifthPrize = resolvedP5,
                         prizeMode = resolvedPrizeMode,
-                        entryFee = bkEntryFee
+                        entryFee = bkEntryFee,
+                        adminTake = bkAdminTake
                     ),
                     selectMatchweek = true
                 )
@@ -957,6 +960,7 @@ object PredictionBackupManager {
                 val existingState = AdminSettings.getMatchweekStateSnapshot(targetMw)
                 val hasAnyPrize = hasPrizePayload && listOf(resolvedP1, resolvedP2, resolvedP3, resolvedP4, resolvedP5).any { it.isNotBlank() }
                 val savedEntryFee = json.optString("entryFee", "")
+                val savedAdminTake = json.optString("adminTake", "")
                 val fileLocked = json.optBoolean("isLocked", false)
                 val mergedLocked = existingState.isLocked || fileLocked
                 val mergedLockedAt = if (mergedLocked) {
@@ -984,7 +988,8 @@ object PredictionBackupManager {
                         fourthPrize = if (hasAnyPrize) resolvedP4 else existingState.fourthPrize,
                         fifthPrize = if (hasAnyPrize) resolvedP5 else existingState.fifthPrize,
                         prizeMode = if (hasAnyPrize) resolvedPrizeMode else existingState.prizeMode,
-                        entryFee = if (savedEntryFee.isNotBlank()) savedEntryFee else existingState.entryFee
+                        entryFee = if (savedEntryFee.isNotBlank()) savedEntryFee else existingState.entryFee,
+                        adminTake = if (savedAdminTake.isNotBlank()) savedAdminTake else existingState.adminTake
                     ),
                     selectMatchweek = true
                 )

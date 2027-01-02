@@ -2283,6 +2283,8 @@ fun AdminStandingsTab(
     val fourthPrize by viewModel.fourthPrize.collectAsState()
     val fifthPrize by viewModel.fifthPrize.collectAsState()
     val prizeMode by viewModel.prizeMode.collectAsState()
+    val adminTake by viewModel.adminTake.collectAsState()
+    val entryFee by viewModel.entryFee.collectAsState()
 
     var tempFirst by rememberSaveable(selectedMatchweek, firstPrize) { mutableStateOf(firstPrize) }
     var tempSecond by rememberSaveable(selectedMatchweek, secondPrize) { mutableStateOf(secondPrize) }
@@ -2290,19 +2292,29 @@ fun AdminStandingsTab(
     var tempFourth by rememberSaveable(selectedMatchweek, fourthPrize) { mutableStateOf(fourthPrize) }
     var tempFifth by rememberSaveable(selectedMatchweek, fifthPrize) { mutableStateOf(fifthPrize) }
     var tempPrizeMode by rememberSaveable(selectedMatchweek, prizeMode) { mutableStateOf(prizeMode) }
+    var tempAdminTake by rememberSaveable(selectedMatchweek, adminTake) { mutableStateOf(adminTake) }
     var showConfirmDialog by rememberSaveable { mutableStateOf(false) }
     var wifiStandingsPayload by remember { mutableStateOf<String?>(null) }
 
+    val effectiveEntryFee = remember(entryFee) {
+        entryFee.trim().toIntOrNull()?.takeIf { it > 0 } ?: PrizePools.DEFAULT_ENTRY_FEE_NAKFA
+    }
+    val enteredUsersCount = allPredictions.size
+    val totalCollectedNfk = remember(effectiveEntryFee, enteredUsersCount) {
+        (effectiveEntryFee * enteredUsersCount).toDouble()
+    }
+
     val hasUnsavedPrizeEdits = remember(
-        tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode,
-        firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode
+        tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode, tempAdminTake,
+        firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode, adminTake
     ) {
         tempFirst != firstPrize ||
             tempSecond != secondPrize ||
             tempThird != thirdPrize ||
             tempFourth != fourthPrize ||
             tempFifth != fifthPrize ||
-            tempPrizeMode != prizeMode
+            tempPrizeMode != prizeMode ||
+            tempAdminTake != adminTake
     }
 
     val snackbarHostState = remember { SnackbarHostState() }
@@ -2337,8 +2349,19 @@ fun AdminStandingsTab(
         fallbackRankedLeaderboard
     }
 
-    val savedPools = remember(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode) {
-        PrizePools.fromStrings(firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode)
+    val savedPools = remember(
+        firstPrize, secondPrize, thirdPrize, fourthPrize, fifthPrize, prizeMode, adminTake, totalCollectedNfk
+    ) {
+        PrizePools.fromStrings(
+            first = firstPrize,
+            second = secondPrize,
+            third = thirdPrize,
+            fourth = fourthPrize,
+            fifth = fifthPrize,
+            mode = prizeMode,
+            adminTake = adminTake,
+            totalCollected = totalCollectedNfk
+        )
     }
 
     val hasScoredMatches = remember(rankedLeaderboard, currentMatchResults) {
@@ -2425,17 +2448,55 @@ fun AdminStandingsTab(
             item(key = "admin_prize_setup") {
                 val isDarkCardSurface = MaterialTheme.colorScheme.surface.luminance() < 0.5f
                 val adminPrizeColor = if (isDarkCardSurface) Color(0xFF4ADE80) else Color(0xFF15803D)
+                val warnAmberColor = if (isDarkCardSurface) Color(0xFFFBBF24) else Color(0xFFB45309)
                 val isPercentInputMode = tempPrizeMode == PrizePools.MODE_PERCENT
                 val p1Val = tempFirst.toDoubleOrNull() ?: 0.0
                 val p2Val = tempSecond.toDoubleOrNull() ?: 0.0
                 val p3Val = tempThird.toDoubleOrNull() ?: 0.0
                 val p4Val = tempFourth.toDoubleOrNull() ?: 0.0
                 val p5Val = tempFifth.toDoubleOrNull() ?: 0.0
+                val adminTakeVal = tempAdminTake.toDoubleOrNull() ?: 0.0
                 val liveTotalPool = p1Val + p2Val + p3Val + p4Val + p5Val
-                val hasAnyText = listOf(tempFirst, tempSecond, tempThird, tempFourth, tempFifth).any { it.isNotBlank() }
-                val isOver100Percent = isPercentInputMode && liveTotalPool > 100.001
+                val hasAnyText = listOf(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempAdminTake).any { it.isNotBlank() }
 
-                // Prize Pool Setup Card (1st - 5th)
+                val availablePlayerPoolNfk = if (isPercentInputMode) {
+                    totalCollectedNfk * (100.0 - adminTakeVal).coerceAtLeast(0.0) / 100.0
+                } else {
+                    (totalCollectedNfk - adminTakeVal).coerceAtLeast(0.0)
+                }
+                val availablePlayerPct = if (isPercentInputMode) {
+                    (100.0 - adminTakeVal).coerceAtLeast(0.0)
+                } else if (totalCollectedNfk > 0.0) {
+                    (availablePlayerPoolNfk * 100.0 / totalCollectedNfk).coerceIn(0.0, 100.0)
+                } else {
+                    0.0
+                }
+                val effectiveGrossTotal = if (isPercentInputMode) {
+                    100.0
+                } else {
+                    maxOf(totalCollectedNfk, liveTotalPool + adminTakeVal)
+                }
+                val totalAllocatedPct = liveTotalPool + adminTakeVal
+                val isOver100Percent = isPercentInputMode && totalAllocatedPct > 100.001
+                val isOverPlayerPoolNakfa = !isPercentInputMode && totalCollectedNfk > 0.0 && liveTotalPool > availablePlayerPoolNfk + 0.001
+                val remainingNakfa = (availablePlayerPoolNfk - liveTotalPool).coerceAtLeast(0.0)
+
+                val adminTakeSubtitle = when {
+                    isPercentInputMode && adminTakeVal > 0.0 && totalCollectedNfk > 0.0 -> {
+                        val takeNfk = totalCollectedNfk * adminTakeVal / 100.0
+                        "${PrizeCalculator.formatNakfaCompact(takeNfk)} of ${PrizeCalculator.formatNakfaCompact(totalCollectedNfk)} • Hidden from users"
+                    }
+                    isPercentInputMode && adminTakeVal > 0.0 -> {
+                        "${PrizeCalculator.formatPercent(adminTakeVal)} deducted • Hidden from users"
+                    }
+                    !isPercentInputMode && adminTakeVal > 0.0 && effectiveGrossTotal > 0.0 -> {
+                        val takePct = (adminTakeVal * 100.0) / effectiveGrossTotal
+                        "${PrizeCalculator.formatPercent(takePct)} of ${PrizeCalculator.formatNakfaCompact(effectiveGrossTotal)} • Hidden from users"
+                    }
+                    else -> "Optional share deducted before player prizes"
+                }
+
+                // Prize Pool Setup Card (Collection + Admin Take + 1st - 5th)
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(20.dp),
@@ -2444,8 +2505,8 @@ fun AdminStandingsTab(
                     elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
                 ) {
                     Column(
-                        modifier = Modifier.padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2476,11 +2537,7 @@ fun AdminStandingsTab(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isPercentInputMode) {
-                                        "Game #$selectedMatchweek • Percent (%)"
-                                    } else {
-                                        "Game #$selectedMatchweek • Nakfa (Nfk)"
-                                    },
+                                    text = "Game #$selectedMatchweek • $enteredUsersCount players × $effectiveEntryFee Nfk",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1,
@@ -2488,17 +2545,16 @@ fun AdminStandingsTab(
                                 )
                             }
                             if (hasUnsavedPrizeEdits) {
-                                val unsavedTint = if (isDarkCardSurface) Color(0xFFFBBF24) else Color(0xFFB45309)
                                 Surface(
-                                    color = unsavedTint.copy(alpha = 0.14f),
+                                    color = warnAmberColor.copy(alpha = 0.14f),
                                     shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, unsavedTint.copy(alpha = 0.4f))
+                                    border = BorderStroke(1.dp, warnAmberColor.copy(alpha = 0.4f))
                                 ) {
                                     Text(
                                         text = "UNSAVED",
                                         fontSize = 10.sp,
                                         fontWeight = FontWeight.Bold,
-                                        color = unsavedTint,
+                                        color = warnAmberColor,
                                         maxLines = 1,
                                         softWrap = false,
                                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
@@ -2523,6 +2579,257 @@ fun AdminStandingsTab(
                             }
                         }
 
+                        // Unified 3-Column Financial Summary Panel + Segmented Allocation Bar
+                        val bannerAccent = when {
+                            isOver100Percent -> MaterialTheme.colorScheme.error
+                            isOverPlayerPoolNakfa -> warnAmberColor
+                            else -> adminPrizeColor
+                        }
+                        Surface(
+                            color = bannerAccent.copy(alpha = 0.08f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.28f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_prize_total_banner")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    // Column 1: Total Collected
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("admin_prize_collected_summary"),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = "COLLECTED",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = PrizeCalculator.formatNakfaCompact(totalCollectedNfk),
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = "$enteredUsersCount × $effectiveEntryFee Nfk",
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 6.dp)
+                                            .width(1.dp)
+                                            .height(34.dp)
+                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                    )
+
+                                    // Column 2: Net Player Pool (After Admin Take)
+                                    Column(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .testTag("admin_prize_player_pool_summary"),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = "PLAYER POOL",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = if (isPercentInputMode) {
+                                                PrizeCalculator.formatPercent(availablePlayerPct)
+                                            } else {
+                                                PrizeCalculator.formatNakfaCompact(availablePlayerPoolNfk)
+                                            },
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = adminPrizeColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                isPercentInputMode && totalCollectedNfk > 0.0 ->
+                                                    PrizeCalculator.formatNakfaCompact(availablePlayerPoolNfk)
+                                                !isPercentInputMode && totalCollectedNfk > 0.0 ->
+                                                    "${PrizeCalculator.formatPercent(availablePlayerPct)} of total"
+                                                else -> "After take"
+                                            },
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+
+                                    Box(
+                                        modifier = Modifier
+                                            .padding(horizontal = 6.dp)
+                                            .width(1.dp)
+                                            .height(34.dp)
+                                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
+                                    )
+
+                                    // Column 3: Allocated Prizes
+                                    val userTotalPct = if (isPercentInputMode) {
+                                        liveTotalPool
+                                    } else if (effectiveGrossTotal > 0.0) {
+                                        liveTotalPool * 100.0 / effectiveGrossTotal
+                                    } else {
+                                        0.0
+                                    }
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        Text(
+                                            text = if (isPercentInputMode) "ALLOCATED" else "PRIZES SET",
+                                            fontSize = 9.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            letterSpacing = 0.5.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                        Text(
+                                            text = if (isPercentInputMode) {
+                                                PrizeCalculator.formatPercent(totalAllocatedPct)
+                                            } else {
+                                                PrizeCalculator.formatNakfaCompact(liveTotalPool)
+                                            },
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = bannerAccent,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = when {
+                                                isPercentInputMode ->
+                                                    "${PrizeCalculator.formatPercent(liveTotalPool)} to users"
+                                                liveTotalPool > 0.0 && effectiveGrossTotal > 0.0 ->
+                                                    "${PrizeCalculator.formatPercent(userTotalPct)} to users"
+                                                else -> "Set tiers"
+                                            },
+                                            fontSize = 10.sp,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                val barDenom = if (isPercentInputMode) 100.0 else effectiveGrossTotal
+                                if (barDenom > 0.0 && (liveTotalPool > 0.0 || adminTakeVal > 0.0)) {
+                                    val segTake = (adminTakeVal / barDenom).toFloat().coerceIn(0f, 1f)
+                                    val seg1 = (p1Val / barDenom).toFloat().coerceIn(0f, 1f)
+                                    val seg2 = (p2Val / barDenom).toFloat().coerceIn(0f, 1f)
+                                    val seg3 = (p3Val / barDenom).toFloat().coerceIn(0f, 1f)
+                                    val seg45 = ((p4Val + p5Val) / barDenom).toFloat().coerceIn(0f, 1f)
+                                    val usedSum = segTake + seg1 + seg2 + seg3 + seg45
+                                    val scaleFactor = if (usedSum > 1f) 1f / usedSum else 1f
+                                    val remWeight = (1f - usedSum).coerceAtLeast(0f)
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(5.dp)
+                                            .clip(RoundedCornerShape(3.dp))
+                                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                                        horizontalArrangement = Arrangement.spacedBy(1.dp)
+                                    ) {
+                                        if (segTake > 0.001f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .weight((segTake * scaleFactor).coerceAtLeast(0.001f))
+                                                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f))
+                                            )
+                                        }
+                                        if (seg1 > 0.001f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .weight((seg1 * scaleFactor).coerceAtLeast(0.001f))
+                                                    .background(Color(0xFFD4AF37))
+                                            )
+                                        }
+                                        if (seg2 > 0.001f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .weight((seg2 * scaleFactor).coerceAtLeast(0.001f))
+                                                    .background(Color(0xFF94A3B8))
+                                            )
+                                        }
+                                        if (seg3 > 0.001f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .weight((seg3 * scaleFactor).coerceAtLeast(0.001f))
+                                                    .background(Color(0xFFB87333))
+                                            )
+                                        }
+                                        if (seg45 > 0.001f) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .fillMaxHeight()
+                                                    .weight((seg45 * scaleFactor).coerceAtLeast(0.001f))
+                                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.7f))
+                                            )
+                                        }
+                                        if (remWeight > 0.001f) {
+                                            Spacer(modifier = Modifier.weight(remWeight))
+                                        }
+                                    }
+                                }
+
+                                val statusSubtext = when {
+                                    isOver100Percent ->
+                                        "Admin Take + Prizes (${PrizeCalculator.formatPercent(totalAllocatedPct)}) exceed 100%. Adjust to 100% or less."
+                                    isOverPlayerPoolNakfa ->
+                                        "Exceeds net player pool by ${PrizeCalculator.formatNakfaCompact(liveTotalPool - availablePlayerPoolNfk)}"
+                                    isPercentInputMode && (liveTotalPool > 0.0 || adminTakeVal > 0.0) && (100.0 - totalAllocatedPct) > 0.001 ->
+                                        "Unallocated share: ${PrizeCalculator.formatPercent((100.0 - totalAllocatedPct).coerceAtLeast(0.0))}"
+                                    !isPercentInputMode && totalCollectedNfk > 0.0 && remainingNakfa > 0.001 && (liveTotalPool > 0.0 || adminTakeVal > 0.0) ->
+                                        "Remaining in player pool: ${PrizeCalculator.formatNakfaCompact(remainingNakfa)}"
+                                    else -> null
+                                }
+                                if (statusSubtext != null) {
+                                    Text(
+                                        text = statusSubtext,
+                                        fontSize = 11.sp,
+                                        fontWeight = if (isOver100Percent || isOverPlayerPoolNakfa) FontWeight.SemiBold else FontWeight.Normal,
+                                        color = if (isOver100Percent || isOverPlayerPoolNakfa) bannerAccent else MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+
                         // Mode Toggle: Nakfa (Nfk) vs Percent (%)
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2530,7 +2837,10 @@ fun AdminStandingsTab(
                         ) {
                             FilterChip(
                                 selected = !isPercentInputMode,
-                                onClick = { tempPrizeMode = PrizePools.MODE_NAKFA },
+                                onClick = {
+                                    tempPrizeMode = PrizePools.MODE_NAKFA
+                                    tempAdminTake = tempAdminTake.filter { it.isDigit() }
+                                },
                                 label = {
                                     Text(
                                         "Nakfa (Nfk)",
@@ -2564,54 +2874,118 @@ fun AdminStandingsTab(
                             )
                         }
 
-                        // Live Total Pool Summary Bar
-                        val bannerAccent = if (isOver100Percent) MaterialTheme.colorScheme.error else adminPrizeColor
+                        // Admin Take Input Row (Private — never shown in User App)
                         Surface(
-                            color = bannerAccent.copy(alpha = 0.12f),
-                            shape = RoundedCornerShape(12.dp),
-                            border = BorderStroke(1.dp, bannerAccent.copy(alpha = 0.35f)),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("admin_prize_total_banner")
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.52f),
+                            shape = RoundedCornerShape(14.dp),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Text(
-                                    text = if (isPercentInputMode) "Total Allocated" else "Total Prize Pool",
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = if (isPercentInputMode) {
-                                        PrizeCalculator.formatPercent(liveTotalPool)
-                                    } else {
-                                        PrizeCalculator.formatNakfaCompact(liveTotalPool)
+                                Surface(
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.14f),
+                                    shape = CircleShape,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.Payments,
+                                            contentDescription = "Admin Take",
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Admin Take",
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 13.sp,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Surface(
+                                            color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                            shape = RoundedCornerShape(4.dp)
+                                        ) {
+                                            Text(
+                                                text = "PRIVATE",
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = adminTakeSubtitle,
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                OutlinedTextField(
+                                    value = tempAdminTake,
+                                    onValueChange = { raw ->
+                                        val cleaned = if (isPercentInputMode) {
+                                            val sb = StringBuilder()
+                                            var dot = false
+                                            for (c in raw) {
+                                                if (c.isDigit()) sb.append(c)
+                                                else if (c == '.' && !dot) {
+                                                    dot = true
+                                                    sb.append(c)
+                                                }
+                                            }
+                                            sb.toString()
+                                        } else {
+                                            raw.filter { c -> c.isDigit() }
+                                        }
+                                        tempAdminTake = cleaned
                                     },
-                                    fontSize = 15.sp,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    color = bannerAccent,
-                                    maxLines = 1,
-                                    softWrap = false
+                                    placeholder = {
+                                        Text(
+                                            text = "0",
+                                            fontSize = 13.sp,
+                                            textAlign = TextAlign.End,
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    },
+                                    suffix = {
+                                        Text(
+                                            text = if (isPercentInputMode) "%" else "Nfk",
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    },
+                                    keyboardOptions = KeyboardOptions(
+                                        keyboardType = if (isPercentInputMode) KeyboardType.Decimal else KeyboardType.Number
+                                    ),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    textStyle = TextStyle(
+                                        fontSize = 14.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        textAlign = TextAlign.End
+                                    ),
+                                    modifier = Modifier
+                                        .widthIn(min = 104.dp, max = 140.dp)
+                                        .testTag("admin_prize_take_input")
                                 )
                             }
-                        }
-
-                        if (isOver100Percent) {
-                            Text(
-                                text = "Total percentages exceed 100%. Adjust tiers so total is 100% or less.",
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.error,
-                                fontWeight = FontWeight.Medium
-                            )
                         }
 
                         Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -2622,7 +2996,8 @@ fun AdminStandingsTab(
                                 badgeTextColor = Color.Black,
                                 value = tempFirst,
                                 onValueChange = { tempFirst = it },
-                                totalPool = liveTotalPool,
+                                grossTotal = effectiveGrossTotal,
+                                totalCollected = totalCollectedNfk,
                                 isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_1st_input"
                             )
@@ -2633,7 +3008,8 @@ fun AdminStandingsTab(
                                 badgeTextColor = Color.Black,
                                 value = tempSecond,
                                 onValueChange = { tempSecond = it },
-                                totalPool = liveTotalPool,
+                                grossTotal = effectiveGrossTotal,
+                                totalCollected = totalCollectedNfk,
                                 isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_2nd_input"
                             )
@@ -2644,7 +3020,8 @@ fun AdminStandingsTab(
                                 badgeTextColor = Color.White,
                                 value = tempThird,
                                 onValueChange = { tempThird = it },
-                                totalPool = liveTotalPool,
+                                grossTotal = effectiveGrossTotal,
+                                totalCollected = totalCollectedNfk,
                                 isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_3rd_input"
                             )
@@ -2655,7 +3032,8 @@ fun AdminStandingsTab(
                                 badgeTextColor = MaterialTheme.colorScheme.onSurface,
                                 value = tempFourth,
                                 onValueChange = { tempFourth = it },
-                                totalPool = liveTotalPool,
+                                grossTotal = effectiveGrossTotal,
+                                totalCollected = totalCollectedNfk,
                                 isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_4th_input"
                             )
@@ -2666,14 +3044,15 @@ fun AdminStandingsTab(
                                 badgeTextColor = MaterialTheme.colorScheme.onSurface,
                                 value = tempFifth,
                                 onValueChange = { tempFifth = it },
-                                totalPool = liveTotalPool,
+                                grossTotal = effectiveGrossTotal,
+                                totalCollected = totalCollectedNfk,
                                 isPercentMode = isPercentInputMode,
                                 inputTestTag = "admin_prize_5th_input"
                             )
                         }
 
                         Text(
-                            text = "User app displays percentage shares only (never the Nakfa total). Tied players split absorbed tiers equally.",
+                            text = "User app displays each place's % of total collected ($effectiveEntryFee Nfk × players). Admin Take is private and never shown to users.",
                             fontSize = 11.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2690,6 +3069,7 @@ fun AdminStandingsTab(
                                     tempThird = ""
                                     tempFourth = ""
                                     tempFifth = ""
+                                    tempAdminTake = ""
                                 },
                                 enabled = hasAnyText,
                                 modifier = Modifier
@@ -2782,7 +3162,7 @@ fun AdminStandingsTab(
                                 onClick = {
                                     coroutineScope.launch {
                                         if (hasUnsavedPrizeEdits) {
-                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
+                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode, tempAdminTake)
                                         }
                                         val payloadJson = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)
                                         if (payloadJson != null) {
@@ -2848,7 +3228,7 @@ fun AdminStandingsTab(
                                 onClick = {
                                     coroutineScope.launch {
                                         if (hasUnsavedPrizeEdits) {
-                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
+                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode, tempAdminTake)
                                         }
                                         val effectiveP1 = if (hasUnsavedPrizeEdits) tempFirst else firstPrize
                                         val effectiveP2 = if (hasUnsavedPrizeEdits) tempSecond else secondPrize
@@ -2914,7 +3294,7 @@ fun AdminStandingsTab(
                                 onClick = {
                                     coroutineScope.launch {
                                         if (hasUnsavedPrizeEdits) {
-                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
+                                            viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode, tempAdminTake)
                                         }
                                         val payload = viewModel.generateGameweekSyncJsonPayload(requirePrizes = false)?.toString()
                                         if (payload != null) {
@@ -3332,7 +3712,9 @@ fun AdminStandingsTab(
         val p3 = tempThird.toDoubleOrNull() ?: 0.0
         val p4 = tempFourth.toDoubleOrNull() ?: 0.0
         val p5 = tempFifth.toDoubleOrNull() ?: 0.0
+        val confirmTake = tempAdminTake.toDoubleOrNull() ?: 0.0
         val confirmTotal = p1 + p2 + p3 + p4 + p5
+        val confirmGross = if (isPctConfirm) 100.0 else maxOf(totalCollectedNfk, confirmTotal + confirmTake)
         val confirmTiers = listOf(
             Triple(1, "1st Place", p1) to Pair(Color(0xFFEAB308), Color.Black),
             Triple(2, "2nd Place", p2) to Pair(Color(0xFF94A3B8), Color.Black),
@@ -3353,14 +3735,57 @@ fun AdminStandingsTab(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
-                        text = if (isPctConfirm) {
-                            "Save these percentage prize shares for Game #$selectedMatchweek?"
-                        } else {
-                            "Save these prize amounts for Game #$selectedMatchweek?"
-                        },
-                        fontSize = 13.sp,
+                        text = "Review Game #$selectedMatchweek breakdown ($enteredUsersCount players × $effectiveEntryFee Nfk).",
+                        fontSize = 12.sp,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Surface(
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text("Total Collected", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = PrizeCalculator.formatNakfaCompact(totalCollectedNfk),
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                            if (confirmTake > 0.0) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Text("Admin Take (Private)", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    val takeLabel = if (isPctConfirm) {
+                                        if (totalCollectedNfk > 0.0) {
+                                            "${PrizeCalculator.formatPercent(confirmTake)} (${PrizeCalculator.formatNakfaCompact(totalCollectedNfk * confirmTake / 100.0)})"
+                                        } else {
+                                            PrizeCalculator.formatPercent(confirmTake)
+                                        }
+                                    } else {
+                                        val takePct = if (confirmGross > 0.0) confirmTake * 100.0 / confirmGross else 0.0
+                                        "${PrizeCalculator.formatNakfaCompact(confirmTake)} (${PrizeCalculator.formatPercent(takePct)})"
+                                    }
+                                    Text(
+                                        text = takeLabel,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
+                    }
                     confirmTiers.forEach { (tier, colors) ->
                         val (rankNum, label, amount) = tier
                         val (bg, fg) = colors
@@ -3380,8 +3805,16 @@ fun AdminStandingsTab(
                                 }
                                 Text(label, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             }
+                            val tierText = when {
+                                isPctConfirm && amount > 0.0 && totalCollectedNfk > 0.0 ->
+                                    "${PrizeCalculator.formatPercent(amount)} (${PrizeCalculator.formatNakfaCompact(totalCollectedNfk * amount / 100.0)})"
+                                isPctConfirm -> PrizeCalculator.formatPercent(amount)
+                                amount > 0.0 && confirmGross > 0.0 ->
+                                    "${PrizeCalculator.formatNakfaCompact(amount)} (${PrizeCalculator.formatPercent(amount * 100.0 / confirmGross)})"
+                                else -> PrizeCalculator.formatNakfaCompact(amount)
+                            }
                             Text(
-                                text = if (isPctConfirm) PrizeCalculator.formatPercent(amount) else PrizeCalculator.formatNakfaCompact(amount),
+                                text = tierText,
                                 fontSize = 13.sp,
                                 fontWeight = FontWeight.Bold,
                                 color = if (amount > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
@@ -3394,9 +3827,16 @@ fun AdminStandingsTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(if (isPctConfirm) "Total Allocated" else "Total Pool", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Player Prizes", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        val totalText = if (isPctConfirm) {
+                            PrizeCalculator.formatPercent(confirmTotal)
+                        } else if (confirmTotal > 0.0 && confirmGross > 0.0) {
+                            "${PrizeCalculator.formatNakfaCompact(confirmTotal)} (${PrizeCalculator.formatPercent(confirmTotal * 100.0 / confirmGross)})"
+                        } else {
+                            PrizeCalculator.formatNakfaCompact(confirmTotal)
+                        }
                         Text(
-                            text = if (isPctConfirm) PrizeCalculator.formatPercent(confirmTotal) else PrizeCalculator.formatNakfaCompact(confirmTotal),
+                            text = totalText,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary
@@ -3407,7 +3847,7 @@ fun AdminStandingsTab(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode)
+                        viewModel.setPrizes(tempFirst, tempSecond, tempThird, tempFourth, tempFifth, tempPrizeMode, tempAdminTake)
                         showConfirmDialog = false
                         coroutineScope.launch {
                             snackbarHostState.showAutoDismissSnackbar("Prizes saved for Game #$selectedMatchweek!")
@@ -3699,16 +4139,21 @@ private fun AdminPrizeTierInputRow(
     badgeTextColor: Color,
     value: String,
     onValueChange: (String) -> Unit,
-    totalPool: Double,
+    grossTotal: Double,
+    totalCollected: Double,
     isPercentMode: Boolean,
     inputTestTag: String
 ) {
     val amount = value.toDoubleOrNull() ?: 0.0
     val shareSubtitle = when {
-        isPercentMode && amount > 0.0 -> "Share of pot"
-        !isPercentMode && amount > 0.0 && totalPool > 0.0 -> {
-            val pct = (amount * 100.0) / totalPool
-            "${PrizeCalculator.formatPercent(pct)} of pool"
+        isPercentMode && amount > 0.0 && totalCollected > 0.0 -> {
+            val nakfaEq = totalCollected * amount / 100.0
+            "${PrizeCalculator.formatNakfaCompact(nakfaEq)} • Users get ${PrizeCalculator.formatPercent(amount)}"
+        }
+        isPercentMode && amount > 0.0 -> "Users get ${PrizeCalculator.formatPercent(amount)} of total"
+        !isPercentMode && amount > 0.0 && grossTotal > 0.0 -> {
+            val pct = (amount * 100.0) / grossTotal
+            "Users get ${PrizeCalculator.formatPercent(pct)} of total"
         }
         else -> "Optional"
     }
@@ -3721,7 +4166,7 @@ private fun AdminPrizeTierInputRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 10.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {

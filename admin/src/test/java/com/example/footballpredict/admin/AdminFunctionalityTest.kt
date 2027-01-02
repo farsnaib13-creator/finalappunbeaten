@@ -3785,4 +3785,160 @@ class AdminFunctionalityTest {
         assertEquals("FP_ALL_PICKS_EXPORT", parsed.getString("type"))
         assertEquals(10, parsed.getJSONArray("allPredictions").length())
     }
+
+    @Test
+    fun adminPrizeCalculation_deductsAdminTakeFrom50NfkTotalCollectedAndExportsFixedPercentages(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(42)
+        viewModel.addMatchFixture("Premier League", "Arsenal", "Chelsea", "28 Dec 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(42).first().size == 1 } }
+        val fId = db.adminDao().getFixturesForMatchweek(42).first().first().id
+
+        // 20 users entered -> 20 × 50 Nfk = 1,000 Nfk total collected
+        // First 2 users predict exact 2-1 (tied for 1st), 3rd predicts 1-0 (margin = 2 pts, rank 3), rest 0-2 (0 pts)
+        for (i in 1..20) {
+            val done = CompletableDeferred<Boolean>()
+            val pick = when (i) {
+                1, 2 -> 2 to 1
+                3 -> 1 to 0
+                else -> 0 to 2
+            }
+            viewModel.placeAdminPrediction("User$i", mapOf(fId to pick)) { ok, _ -> done.complete(ok) }
+            waitUntil { done.isCompleted }
+            assertTrue(done.await())
+        }
+
+        val calcDone = CompletableDeferred<Boolean>()
+        viewModel.saveResultsAndCalculateStandings(
+            listOf(AdminMatchResultEntity(fixtureId = fId, matchweek = 42, homeScore = 2, awayScore = 1, isPending = false))
+        ) { calcDone.complete(true) }
+        waitUntil { calcDone.isCompleted }
+
+        // Admin Take = 200 Nfk (20% of 1,000), Player Prizes = 500 / 200 / 100 (800 Nfk net pool)
+        viewModel.setPrizes(
+            first = "500",
+            second = "200",
+            third = "100",
+            fourth = "",
+            fifth = "",
+            mode = com.example.footballpredict.admin.scoring.PrizePools.MODE_NAKFA,
+            adminTake = "200"
+        )
+
+        val pools = viewModel.buildCurrentPrizePools(20)
+        assertEquals(1000.0, pools.totalCollected, 0.001)
+        assertEquals(200.0, pools.adminTake, 0.001)
+        assertEquals(800.0, pools.availableForPlayers(), 0.001)
+        // User percentages MUST be calculated against total collected (1,000 Nfk), NOT player sum (800 Nfk)!
+        val weights = pools.toPercentageWeights()
+        assertEquals(50.0, weights[0], 0.001)
+        assertEquals(20.0, weights[1], 0.001)
+        assertEquals(10.0, weights[2], 0.001)
+        assertEquals(0.0, weights[3], 0.001)
+        assertEquals(0.0, weights[4], 0.001)
+
+        // All Picks JSON export must carry 50/20/10 and NEVER expose adminTake or totalCollected
+        val allPicksStr = viewModel.generateAllPredictionsExportPayloadJson()
+        assertNotNull(allPicksStr)
+        val allPicksJson = JSONObject(allPicksStr!!)
+        assertFalse("All Picks payload must never expose adminTake", allPicksJson.has("adminTake"))
+        assertFalse("All Picks payload must never expose totalCollected", allPicksJson.has("totalCollected"))
+        val allPicksPct = allPicksJson.getJSONObject("prizePercent")
+        assertEquals(50.0, allPicksPct.getDouble("first"), 0.001)
+        assertEquals(20.0, allPicksPct.getDouble("second"), 0.001)
+        assertEquals(10.0, allPicksPct.getDouble("third"), 0.001)
+
+        // Standings Sync JSON export must carry 50/20/10, 2-way tie for 1st = (50+20)/2 = 35%, 3rd = 10%, and NO adminTake
+        val syncJson = viewModel.generateGameweekSyncJsonPayload(requirePrizes = true)
+        assertNotNull(syncJson)
+        assertFalse("Standings sync payload must never expose adminTake", syncJson!!.has("adminTake"))
+        assertFalse("Standings sync payload must never expose totalCollected", syncJson.has("totalCollected"))
+        val syncPct = syncJson.getJSONObject("prizePercent")
+        assertEquals(50.0, syncPct.getDouble("first"), 0.001)
+        assertEquals(20.0, syncPct.getDouble("second"), 0.001)
+        assertEquals(10.0, syncPct.getDouble("third"), 0.001)
+
+        val lb = syncJson.getJSONArray("leaderboard")
+        val sharesByName = (0 until lb.length()).associate { idx ->
+            val obj = lb.getJSONObject(idx)
+            obj.getString("username") to obj.getDouble("prizePercentShare")
+        }
+        assertEquals(35.0, sharesByName["User1"]!!, 0.001)
+        assertEquals(35.0, sharesByName["User2"]!!, 0.001)
+        assertEquals(10.0, sharesByName["User3"]!!, 0.001)
+        assertEquals(0.0, sharesByName["User4"]!!, 0.001)
+
+        // Verify backup and restore preserves adminTake
+        val backupSummary = com.example.footballpredict.admin.archive.PredictionBackupManager.createBackup(
+            app, db.adminDao(), 42, isAutoBackup = false, reasonTag = "admin_take_test"
+        )
+        assertNotNull(backupSummary)
+        AdminSettings.clearCurrentMatchweekState(42)
+        assertEquals("", AdminSettings.adminTake.value)
+        val restoreRes = com.example.footballpredict.admin.archive.PredictionBackupManager.restoreFromSummary(
+            app, backupSummary!!, db.adminDao(), db.adminDao().getFixturesForMatchweekOnce(42)
+        )
+        assertTrue(restoreRes.success)
+        assertEquals("200", AdminSettings.adminTake.value)
+        assertEquals("500", AdminSettings.firstPrize.value)
+    }
+
+    @Test
+    fun adminStandingsUi_displaysTotalCollected50NfkAndAdminTakeInput(): Unit = runBlocking {
+        val viewModel = AdminViewModel(app)
+        viewModel.selectMatchweek(43)
+        viewModel.addMatchFixture("Premier League", "Liverpool", "Everton", "29 Dec 2026", "15:00")
+        waitUntil { runBlocking(Dispatchers.IO) { db.adminDao().getFixturesForMatchweek(43).first().size == 1 } }
+        val fId = db.adminDao().getFixturesForMatchweek(43).first().first().id
+
+        // 10 users entered -> 10 × 50 Nfk = 500 Nfk total collected
+        for (i in 1..10) {
+            val done = CompletableDeferred<Boolean>()
+            viewModel.placeAdminPrediction("Player$i", mapOf(fId to (2 to 0))) { ok, _ -> done.complete(ok) }
+            waitUntil { done.isCompleted }
+            assertTrue(done.await())
+        }
+
+        composeTestRule.setContent {
+            MaterialTheme {
+                AdminAppContent(
+                    viewModel = viewModel,
+                    isDarkTheme = false,
+                    onToggleTheme = {}
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onAllNodesWithText("Standings")[0].performClick()
+        composeTestRule.waitForIdle()
+
+        // Total Collected summary must show 500 Nfk (10 × 50 Nfk)
+        composeTestRule.onNodeWithTag("admin_prize_collected_summary").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("500 Nfk", substring = true)[0].assertIsDisplayed()
+        composeTestRule.onNodeWithText("10 × 50 Nfk", substring = true).assertIsDisplayed()
+
+        // Enter Admin Take = 100 Nfk -> Player Pool updates to 400 Nfk, 1st = 250 Nfk (50% of total), 2nd = 150 Nfk (30% of total)
+        composeTestRule.onNodeWithTag("admin_prize_take_input").performTextInput("100")
+        composeTestRule.onNodeWithTag("admin_prize_1st_input").performTextInput("250")
+        composeTestRule.onNodeWithTag("admin_prize_2nd_input").performTextInput("150")
+        composeTestRule.waitForIdle()
+
+        composeTestRule.onNodeWithTag("admin_standings_list").performScrollToIndex(0)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_prize_player_pool_summary").assertIsDisplayed()
+        composeTestRule.onAllNodesWithText("400 Nfk", substring = true)[0].assertIsDisplayed()
+        composeTestRule.onNodeWithText("Users get 50% of total", substring = true).assertExists()
+        composeTestRule.onNodeWithText("Users get 30% of total", substring = true).assertExists()
+
+        composeTestRule.onNodeWithTag("admin_standings_list").performTouchInput { swipeUp() }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_save_prizes_button").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("admin_confirm_save_prizes_button").performClick()
+        composeTestRule.waitForIdle()
+
+        assertEquals("100", AdminSettings.adminTake.value)
+        assertEquals("250", AdminSettings.firstPrize.value)
+        assertEquals("150", AdminSettings.secondPrize.value)
+    }
 }
